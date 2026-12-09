@@ -23,7 +23,7 @@ use pin_core::origin::{FileId, Skip};
 use pin_core::report::ReasonClass;
 
 use super::budget;
-use super::value::{Inherit, Map, Scalar, Value, deep_merge, inherit};
+use super::value::{Inherit, MAX_DEPTH, Map, Scalar, Value, deep_merge, inherit};
 
 /// The merged configuration after `extends`, and one error per failing
 /// top-level key, in key order (D315).
@@ -251,6 +251,7 @@ fn resolve_counted(config: &Map) -> (Map, usize, HashSet<(FileId, usize)>) {
         steps: 0,
         reached: HashSet::new(),
         marked: HashSet::new(),
+        depth: 1,
     };
     let mut out = Map::default();
     for (k, v) in config.iter() {
@@ -279,11 +280,12 @@ type Chain = Vec<Vec<String>>;
 /// `failed` holds the values with a failure, keyed by address and chain (the
 /// only state they depend on), so a shared subtree that fails is also walked
 /// once per chain (§K R4). `broke` is set when a failure was produced under
-/// the current node. `steps` counts against `REFERENCE_STEPS` (D318).
+/// the current node. `steps` counts against `REFERENCE_STEPS` (D318). Both
+/// memos also hold the value's height (D555).
 struct Refs<'a> {
     ext: &'a Map,
-    memo: HashMap<*const (), (Value, usize)>,
-    failed: HashMap<(*const (), Chain), (Value, usize)>,
+    memo: HashMap<*const (), (Value, usize, usize)>,
+    failed: HashMap<(*const (), Chain), (Value, usize, usize)>,
     chain: Chain,
     broke: bool,
     steps: usize,
@@ -291,43 +293,65 @@ struct Refs<'a> {
     reached: HashSet<(FileId, usize)>,
     /// The output nodes `reached` holds the scalars of.
     marked: HashSet<*const ()>,
+    /// D555: the output collections above the node being walked (the
+    /// configuration's own is 1); no output collection ends past
+    /// `value::MAX_DEPTH`.
+    depth: usize,
 }
 
 impl Refs<'_> {
-    /// `v` with its references resolved, and its depth. A memo hit is used
-    /// only when `chain + depth` stays within the limit (M2); a value with a
-    /// failure goes to `failed`, and a hit there sets `broke`.
-    fn walk(&mut self, v: &Value) -> (Value, usize) {
+    /// `v` with its references resolved, its depth and its height (the
+    /// collections on its longest path). A memo hit is used only when
+    /// `chain + depth` stays within the limit (M2); a value with a failure
+    /// goes to `failed`, and a hit there sets `broke`. D555: a collection that
+    /// would end past `MAX_DEPTH` levels is a failure, checked before the walk
+    /// descends and on every hit (a memoised value may be reused deeper).
+    fn walk(&mut self, v: &Value) -> (Value, usize, usize) {
         #[cfg(test)]
         super::value::steps::tick();
         let key = match v {
             // T45: past the budget the result is discarded; copy nothing.
-            _ if budget::over() => return (v.clone(), 0),
+            _ if budget::over() => return (v.clone(), 0, 0),
             Value::Map(m) => Rc::as_ptr(m) as *const (),
             Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
             Value::Reference(p, at) => return self.reference(p, at.as_deref()),
-            _ => return (v.clone(), 0),
+            _ => return (v.clone(), 0, 0),
         };
         if !self.chain.is_empty() && self.over_budget() {
             return self.too_large();
         }
         let c = self.chain.len();
-        if let Some((out, d)) = self.memo.get(&key).filter(|(_, d)| c + d <= REFERENCE_MAX) {
-            return (out.clone(), *d);
+        let room = MAX_DEPTH.saturating_sub(self.depth);
+        if let Some((out, d, h)) = self
+            .memo
+            .get(&key)
+            .filter(|(_, d, _)| c + d <= REFERENCE_MAX)
+        {
+            return match *h <= room {
+                true => (out.clone(), *d, *h),
+                false => self.too_deep(),
+            };
         }
         let fkey = (key, self.chain.clone());
-        if let Some((out, d)) = self.failed.get(&fkey) {
+        if let Some((out, d, h)) = self.failed.get(&fkey) {
             self.broke = true;
-            return (out.clone(), *d);
+            return match *h <= room {
+                true => (out.clone(), *d, *h),
+                false => self.too_deep(),
+            };
+        }
+        if room == 0 {
+            return self.too_deep();
         }
         let before = std::mem::replace(&mut self.broke, false);
-        let mut d = 0;
+        let (mut d, mut h) = (0, 0);
+        self.depth += 1;
         let out = match v {
             Value::Map(m) => {
                 let mut n = Map::default();
                 for (k, w) in m.iter() {
-                    let (x, dx) = self.walk(w);
-                    d = d.max(dx);
+                    let (x, dx, hx) = self.walk(w);
+                    (d, h) = (d.max(dx), h.max(hx));
                     n.insert(k.to_string(), x);
                 }
                 Value::Map(Rc::new(n))
@@ -335,29 +359,31 @@ impl Refs<'_> {
             Value::Seq(xs) => {
                 let mut items = Vec::with_capacity(xs.len());
                 for w in xs.iter() {
-                    let (x, dx) = self.walk(w);
-                    d = d.max(dx);
+                    let (x, dx, hx) = self.walk(w);
+                    (d, h) = (d.max(dx), h.max(hx));
                     items.push(x);
                 }
                 Value::Seq(Rc::new(items))
             }
             _ => v.clone(),
         };
+        self.depth -= 1;
+        let h = h + 1;
         let failed = self.broke;
         self.broke = before || failed;
         if failed {
-            self.failed.insert(fkey, (out.clone(), d));
+            self.failed.insert(fkey, (out.clone(), d, h));
         } else {
-            self.memo.insert(key, (out.clone(), d));
+            self.memo.insert(key, (out.clone(), d, h));
         }
-        (out, d)
+        (out, d, h)
     }
 
     /// The target of a reference, resolved with the reference on the chain.
     /// A failure inside the target is reported where it happens (innermost).
     /// A reference in a followed file is named by `at` (`<label>:<line>`,
     /// D550), never by its names.
-    fn reference(&mut self, p: &[String], at: Option<&str>) -> (Value, usize) {
+    fn reference(&mut self, p: &[String], at: Option<&str>) -> (Value, usize, usize) {
         if self.over_budget() {
             return self.too_large();
         }
@@ -382,19 +408,19 @@ impl Refs<'_> {
         let c = self.chain.len();
         self.chain.push(p.to_vec());
         let before = std::mem::replace(&mut self.broke, false);
-        let (val, dt) = self.walk(target);
+        let (val, dt, h) = self.walk(target);
         self.mark(&val);
         self.chain.pop();
         let inner = self.broke;
         self.broke = before || inner;
         if inner {
-            return (val, 0);
+            return (val, 0, h);
         }
         let d = dt + 1;
         if c + d > REFERENCE_MAX {
             return self.broken(&text, "nests more than 10 levels");
         }
-        (val, d)
+        (val, d, h)
     }
 
     /// The scalars of `v` into `reached`, each output node once (so within
@@ -419,10 +445,19 @@ impl Refs<'_> {
         }
     }
 
-    fn broken(&mut self, path: &str, why: &str) -> (Value, usize) {
+    fn broken(&mut self, path: &str, why: &str) -> (Value, usize, usize) {
         self.broke = true;
         let skip = policy(format!("!reference{path} {why}"));
-        (Value::Broken(Rc::new(skip)), 0)
+        (Value::Broken(Rc::new(skip)), 0, 0)
+    }
+
+    /// D555: the failure in place of a collection that would end past
+    /// `MAX_DEPTH` levels; it names no reference (a memoised value may be
+    /// reused deeper than where its references were resolved).
+    fn too_deep(&mut self) -> (Value, usize, usize) {
+        self.broke = true;
+        let text = format!("!reference resolution nests deeper than {MAX_DEPTH} levels");
+        (Value::Broken(Rc::new(policy(text))), 0, 0)
     }
 
     /// Counts one resolution step; `true` past the cap (D318).
@@ -433,10 +468,10 @@ impl Refs<'_> {
 
     /// The failure past the cap: returned at once, nothing more is walked, so
     /// the work after the cap stays bounded (D318).
-    fn too_large(&mut self) -> (Value, usize) {
+    fn too_large(&mut self) -> (Value, usize, usize) {
         self.broke = true;
         let skip = policy("!reference resolution too large".into());
-        (Value::Broken(Rc::new(skip)), 0)
+        (Value::Broken(Rc::new(skip)), 0, 0)
     }
 }
 
@@ -738,6 +773,30 @@ mod tests {
             all.extend(hidden);
             all.concat()
         }
+    }
+
+    /// `.r0.k` nests `n` sequences around `x`; `j.v` references `.r0`, so
+    /// the resolved `j.v` ends `n + 3` levels deep.
+    fn ref_deep(n: usize) -> String {
+        format!(
+            ".r0:\n  k:\n    {}x\nj:\n  v: !reference [.r0]\n",
+            "- ".repeat(n)
+        )
+    }
+
+    /// V1e1a.T29l (D555): a reference whose resolution would end past 256
+    /// levels is `Broken`, value-free; at 256 it resolves.
+    #[test]
+    fn reference_nesting_capped() {
+        let ok = resolve_refs(&cfg(&ref_deep(253)));
+        assert!(matches!(at(&ok, &["j", "v"]), Some(Value::Map(_))));
+        let deep = resolve_refs(&cfg(&ref_deep(254)));
+        let want = "!reference resolution nests deeper than 256 levels";
+        assert_eq!(broken_text(&deep, &["j", "v"]).as_deref(), Some(want));
+        assert_eq!(
+            first_broken(&deep).map(|s| s.text.to_string()).as_deref(),
+            Some(want)
+        );
     }
 
     #[test]

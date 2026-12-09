@@ -168,3 +168,26 @@ fn alias_chain_run_file() {
     let row = ".gitlab-ci.yml:9004  gitlab-ci:image  skipped (the project model exceeds its limit";
     assert!(run.out.stdout.contains(row), "{}", run.out.stdout);
 }
+
+/// `levels` references `.r<i>`, each 250 sequences deep written, the next
+/// one at its bottom: resolved, `.r<levels-1>` is about `levels` × 250 deep.
+fn nested_references(levels: usize) -> String {
+    let deep = |inner: &str| format!("  k:\n    {}{inner}\n", "- ".repeat(250));
+    let mut text = format!(".r0:\n{}", deep("x"));
+    for i in 1..levels {
+        text += &format!(".r{i}:\n{}", deep(&format!("!reference [.r{}]", i - 1)));
+    }
+    text
+}
+
+/// V1e1a.T29l (D555): 10 nested references, each 250 levels deep written,
+/// resolve to a value past 256 levels: the pipeline's uses are skipped with
+/// a value-free reason, never a stack overflow (2 MiB thread).
+#[test]
+fn reference_nesting_is_skipped() {
+    let job = "job:\n  image: registry.example.com/teama/app:$TAG\n  script: !reference [.r9]\n";
+    let run = small_stack("ref-deep", nested_references(10) + job, String::new());
+    assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+    let why = "!reference resolution nests deeper than 256 levels";
+    assert!(run.out.stdout.contains(why), "{}", run.out.stdout);
+}

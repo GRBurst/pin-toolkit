@@ -921,6 +921,15 @@ still followed when it is a link (e.g. Home Manager); a FIFO, a device or a
 file over 1 MiB is refused with the warning. Git's own files are opened without
 blocking and must be regular files. Normal trees do not change.
 
+**Behaviour changes (V1e-1a).** YAML nested deeper than 256 levels:
+
+- a CI file nested deeper than 256 levels, also through aliases, is a parse
+  error: exit `2` for a run file (`<file>:<line>: invalid YAML: nesting
+  deeper than 256 levels[ (through aliases)]`), `could not be read (invalid
+  YAML at line <l>)` for a followed include (GitLab's default limit is 100);
+- a `!reference` whose resolved value would nest deeper than 256 levels is
+  skipped with `!reference resolution nests deeper than 256 levels`.
+
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
 include whose host, project or ref is a variable) used to be skipped
