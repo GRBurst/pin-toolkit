@@ -1,0 +1,428 @@
+//! V1e1b.T16–T17 (`docs/plans/v1e1b-sources-urls.md` §G.1, §G.2; S47, VD66,
+//! VD71, VD59): a `sources` URL read through the binary. One wiremock
+//! stands for every host: GitLab host `H` is served under `/gl/H`, registry
+//! host `H` under `/h/H`, so the request log names the host each request
+//! went to. Every run calls `assert_no_marker` (D502, §G.1b).
+#![cfg(all(feature = "gitlab-ci", feature = "helm"))]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use pin_core::oci::manifest_digest;
+use pin_core::run::ResolverEnv;
+use pin_toolkit::{Process, execute};
+use support::{Run, Scratch, assert_no_marker, ceiling, group, origin, write};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+/// The GitLab hosts the stub serves (`/gl/{host}`).
+const GITLAB_HOSTS: [&str; 5] = [
+    "gitlab.com",
+    "gitlab.example.com",
+    "other.example.com",
+    "gitlab.other.example",
+    "evil.example.com",
+];
+
+/// The registry hosts the stub serves (`/h/{host}`).
+const REGISTRY_HOSTS: [&str; 3] = ["registry.example.com", "evil.example.com", "example.com"];
+
+/// The run's primary GitLab host (`PIN_TOOLKIT_GITLAB_HOST`): the server the
+/// run's own includes are read from.
+const PRIMARY: &str = "gitlab.other.example";
+/// The `sources` URL host of `teama/ci-lib` (its file host).
+const FILE_HOST: &str = "gitlab.example.com";
+
+const APP: &str = include_str!("fixtures/sources-url/.gitlab-ci.yml");
+const LIB: &str = include_str!("fixtures/sources-url/gitlab/teama/ci-lib/templates/lib.yml");
+const X: &str = include_str!("fixtures/sources-url/gitlab/teama/shared/x.yml");
+
+/// The component the followed lib names on another host (row 70, S47).
+const NESTED: &str = "other.example.com/g/p/n@1.0";
+
+/// A followed file the stub serves: (host, project, file, text).
+type Served = (&'static str, &'static str, &'static str, &'static str);
+
+/// The served files: `teama/ci-lib`'s lib on the file host only; `x.yml`
+/// on every GitLab host, so a request to a wrong host would be answered.
+fn served() -> Vec<Served> {
+    let mut v = vec![(FILE_HOST, "teama/ci-lib", "templates/lib.yml", LIB)];
+    for host in GITLAB_HOSTS {
+        v.push((host, "teama/shared", "x.yml", X));
+    }
+    v
+}
+
+/// A 40-hex commit derived from `seed` (the tag lookups' answer).
+fn hex40(seed: &str) -> String {
+    let d = manifest_digest(seed.as_bytes());
+    d.strip_prefix("sha256:").unwrap()[..40].to_string()
+}
+
+/// The stub: registries answer a digest per manifest; GitLab answers a
+/// served file and 404 for everything else.
+struct Stub(Vec<Served>);
+
+impl Respond for Stub {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let path = req.url.path();
+        if let Some(rest) = path.strip_prefix("/h/") {
+            return match rest.split_once("/manifests/") {
+                Some(_) => ResponseTemplate::new(200)
+                    .insert_header("docker-content-digest", manifest_digest(rest.as_bytes())),
+                None => ResponseTemplate::new(404),
+            };
+        }
+        let Some((host, api)) = path.strip_prefix("/gl/").and_then(|r| r.split_once('/')) else {
+            return ResponseTemplate::new(404);
+        };
+        if let Some((project, tag)) = api
+            .strip_prefix("projects/")
+            .and_then(|r| r.split_once("/repository/tags/"))
+        {
+            let commit = hex40(&format!("{}@{tag}", project.replace("%2F", "/")));
+            let body = serde_json::json!({ "commit": { "id": commit } });
+            return ResponseTemplate::new(200).set_body_json(body);
+        }
+        let file = api
+            .strip_prefix("projects/")
+            .and_then(|r| r.strip_suffix("/raw"))
+            .and_then(|r| r.split_once("/repository/files/"))
+            .and_then(|(project, file)| {
+                let (project, file) = (project.replace("%2F", "/"), file.replace("%2F", "/"));
+                self.0
+                    .iter()
+                    .find(|s| s.0 == host && s.1 == project && s.2 == file)
+            });
+        match file {
+            Some(s) => ResponseTemplate::new(200).set_body_string(s.3),
+            None => ResponseTemplate::new(404),
+        }
+    }
+}
+
+/// One request the stub saw.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// `METHOD path` (query left out).
+    line: String,
+}
+
+/// A scene: a scratch folder holding the project `app` and the global
+/// config (`xdg`), the state (`state`) and HOME (`home`).
+struct Scene {
+    dir: Scratch,
+}
+
+impl Scene {
+    fn new(name: &str) -> Self {
+        Self {
+            dir: Scratch(group(&format!("sources-api-{name}"))),
+        }
+    }
+
+    fn app(&self) -> std::path::PathBuf {
+        self.dir.join("app")
+    }
+
+    /// The fixture `sources-url` with `repo` as its `.pin-toolkit.toml` and
+    /// `global` as the global config; the origin is the primary's.
+    fn url(name: &str, repo: &str, global: &str) -> Self {
+        let s = Self::new(name);
+        write(&s.app(), ".gitlab-ci.yml", APP);
+        write(&s.app(), ".pin-toolkit.toml", repo);
+        std::fs::create_dir_all(s.app().join(".git")).unwrap();
+        origin(&s.app(), &format!("https://{PRIMARY}/group/app.git"));
+        write(
+            &s.dir,
+            "xdg/pin-toolkit/config.toml",
+            &format!("version = 1\n{global}"),
+        );
+        s
+    }
+}
+
+/// Extra env pairs and argv of a run.
+#[derive(Default)]
+struct Opts<'a> {
+    argv: &'a [&'a str],
+}
+
+/// A run and every request the stub saw.
+struct Ran {
+    run: Run,
+    seen: Vec<Seen>,
+}
+
+impl Ran {
+    /// The sorted `METHOD path` lines of `host`'s requests (GitLab or
+    /// registry).
+    fn at(&self, host: &str) -> Vec<String> {
+        let (gl, reg) = (format!(" /gl/{host}/"), format!(" /h/{host}/"));
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains(&gl) || s.line.contains(&reg))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The Files API reads sent to GitLab host `host`.
+    fn files_api(&self, host: &str) -> Vec<String> {
+        let at = format!(" /gl/{host}/");
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains(&at) && s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Every Files API read the stub saw, whatever the host.
+    fn all_files_api(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn stdout(&self) -> &str {
+        &self.run.out.stdout
+    }
+
+    fn stderr(&self) -> &str {
+        &self.run.out.stderr
+    }
+}
+
+/// Runs `pin-toolkit {argv}` in the scene's `app` against the stub, with
+/// HOME and the XDG dirs in the scene and the primary from the env; asserts
+/// no marker.
+async fn run(s: &Scene, served: Vec<Served>, o: Opts<'_>) -> Ran {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(Stub(served))
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let tune = {
+        let uri = uri.clone();
+        move |env: &mut ResolverEnv| {
+            for host in REGISTRY_HOSTS {
+                let base = format!("{uri}/h/{host}");
+                env.base_urls.registry.insert(host.to_string(), base);
+            }
+            env.base_urls.hub = Some(format!("{uri}/hub"));
+            for host in GITLAB_HOSTS {
+                let base = format!("{uri}/gl/{host}");
+                env.base_urls.gitlab.insert(host.to_string(), base);
+            }
+        }
+    };
+    let at = |rel: &str| s.dir.join(rel).display().to_string();
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    env.insert("HOME".into(), at("home"));
+    env.insert("XDG_CONFIG_HOME".into(), at("xdg"));
+    env.insert("XDG_STATE_HOME".into(), at("state"));
+    env.insert("PIN_TOOLKIT_GITLAB_HOST".into(), PRIMARY.into());
+    let mut args = vec!["pin-toolkit".into()];
+    args.extend(o.argv.iter().map(std::ffi::OsString::from));
+    let p = Process {
+        args,
+        env,
+        cwd: s.app(),
+        git_ceiling: Some(ceiling()),
+        owner_check: None,
+        terminal: None,
+        store_dir: None,
+    };
+    let out = execute(p, tune).await;
+    let received = server.received_requests().await.unwrap();
+    let mut requests: Vec<String> = (received.iter())
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    requests.sort();
+    let mut files = BTreeMap::new();
+    collect(&s.dir, &s.dir, &mut files);
+    let run = Run {
+        out,
+        requests,
+        files_api: Vec::new(),
+        files,
+    };
+    assert_no_marker(&run);
+    let seen = (received.iter())
+        .map(|r| Seen {
+            line: format!("{} {}", r.method, r.url.path()),
+        })
+        .collect();
+    Ran { run, seen }
+}
+
+/// Every file below `dir` (`.git` left out): relative path → text.
+fn collect(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p.file_name().is_some_and(|n| n != ".git") {
+                collect(base, &p, into);
+            }
+        } else {
+            let rel = p.strip_prefix(base).unwrap().display().to_string();
+            let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).into();
+            into.insert(rel, text);
+        }
+    }
+}
+
+/// The lines of `stderr` holding `needle`.
+fn lines_with(stderr: &str, needle: &str) -> Vec<String> {
+    (stderr.lines())
+        .filter(|l| l.contains(needle))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `repo` text with the repository's `sources` table and hosts.
+fn repo_with(hosts: &str, sources: &str) -> String {
+    format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [{hosts}]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{FILE_HOST}/teama/ci-lib\"\n{sources}"
+    )
+}
+
+/// The GitLab host block that lets the global config read from `host`.
+fn host_on(host: &str) -> String {
+    format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\nremote-reads = true\n")
+}
+
+/// A fixture variant: the repository and global configs' texts.
+struct Variant {
+    name: &'static str,
+    repo: String,
+    global: String,
+}
+
+/// The variants of the `sources-url` fixture that carry a `sources` entry
+/// (T16 (a): a repository or global entry for `teama/shared` at evil).
+fn variants() -> Vec<Variant> {
+    let base_global = host_on(FILE_HOST);
+    let ci_lib_global = format!(
+        "[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{FILE_HOST}/teama/ci-lib\"\n"
+    );
+    let evil_shared = "\"teama/shared\" = \"https://evil.example.com/teama/shared\"\n";
+    vec![
+        Variant {
+            name: "repo-ci-lib",
+            repo: repo_with("\"gitlab.example.com\"", ""),
+            global: base_global.clone(),
+        },
+        Variant {
+            name: "global-ci-lib",
+            repo: "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n"
+                .to_string(),
+            global: format!("{base_global}{ci_lib_global}"),
+        },
+        Variant {
+            name: "repo-shared-evil",
+            repo: repo_with("\"gitlab.example.com\", \"evil.example.com\"", evil_shared),
+            global: base_global.clone(),
+        },
+        Variant {
+            name: "global-shared-evil",
+            repo: repo_with("\"gitlab.example.com\", \"evil.example.com\"", ""),
+            global: format!(
+                "{base_global}{}\
+                 [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{FILE_HOST}/teama/ci-lib\"\n{evil_shared}",
+                host_on("evil.example.com"),
+            ),
+        },
+    ]
+}
+
+/// The §G.1 fixture's argv-independent scene for a variant.
+fn scene_of(v: &Variant, name: &str) -> Scene {
+    Scene::url(&format!("{name}-{}", v.name), &v.repo, &v.global)
+}
+
+// ---------------------------------------------------------------------------
+// T16: S47 main (D471–D477; VD59, row 70)
+// ---------------------------------------------------------------------------
+
+/// S47 (run `--api-sources --api-includes`): `teama/ci-lib` is read through
+/// its `sources` URL on `gitlab.example.com` while the run's server is
+/// `gitlab.other.example`. The lib's nested `teama/shared` is not
+/// same-source (D477) and is read from the file host only, one request per
+/// file; the nested component on `other.example.com` is unreadable with one
+/// warning; nothing reaches `other.example.com` or the primary's Files API.
+#[tokio::test]
+async fn s47_url_file_host() {
+    let v = &variants()[0];
+    let s = scene_of(v, "s47");
+    let r = run(
+        &s,
+        served(),
+        Opts {
+            argv: &["-v", "--check", "--api-sources", "--api-includes"],
+        },
+    )
+    .await;
+    let lib = "GET /gl/gitlab.example.com/projects/teama%2Fci-lib/repository/files/templates%2Flib.yml/raw";
+    let x = "GET /gl/gitlab.example.com/projects/teama%2Fshared/repository/files/x.yml/raw";
+    assert_eq!(r.files_api(FILE_HOST), [lib, x], "{:?}", r.seen);
+    assert_eq!(r.all_files_api().len(), 2, "{:?}", r.seen);
+    assert_eq!(r.at("other.example.com"), Vec::<String>::new());
+    assert_eq!(r.files_api(PRIMARY), Vec::<String>::new());
+    let why = format!(
+        "include {NESTED} could not be read (its host is not the host of the file that names it)"
+    );
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [format!("pin-toolkit: warning: {why}")],
+        "{}",
+        r.stderr()
+    );
+    let row = format!(
+        ".gitlab-ci.yml:6  gitlab-ci:image  skipped ({why})  \
+         registry.example.com/teama/app:$SHARED_TAG -> -  # registry.example.com/teama/app:$SHARED_TAG\n"
+    );
+    assert!(r.stdout().contains(&row), "{}", r.stdout());
+}
+
+/// S47 default (no switch): no Files API request; the `sources` entry is
+/// not used (`api-sources = false`, the `-v` note), and the include is not
+/// read (row 82's note, no warning, no request).
+#[tokio::test]
+async fn s47_default_no_request() {
+    let v = &variants()[0];
+    let s = scene_of(v, "s47-default");
+    let r = run(
+        &s,
+        served(),
+        Opts {
+            argv: &["-v", "--check"],
+        },
+    )
+    .await;
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        ["pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used (api-sources = false)".to_string()],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
+    let not_read = "include teama/ci-lib@v1.0:templates/lib.yml is not read (no local copy; api-includes = false)";
+    assert!(r.stderr().contains(not_read), "{}", r.stderr());
+    assert!(
+        r.stdout().contains(&format!("skipped ({not_read})")),
+        "{}",
+        r.stdout()
+    );
+}

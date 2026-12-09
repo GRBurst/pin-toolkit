@@ -1,0 +1,6 @@
+include:
+  - project: teama/ci-lib
+    ref: v1.0
+    file: templates/lib.yml
+app:
+  image: registry.example.com/teama/app:$SHARED_TAG

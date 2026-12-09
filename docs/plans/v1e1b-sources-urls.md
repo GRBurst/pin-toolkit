@@ -254,7 +254,7 @@ and targets.
 
 ### Serial after Join A
 
-- [ ] V1e1b.T16: First end-to-end read through a URL (S47 main; D471–D477). Fixture `sources-url` (§G.1); new
+- [x] V1e1b.T16: First end-to-end read through a URL (S47 main; D471–D477). Fixture `sources-url` (§G.1); new
   `tests/sources_api.rs`: `s47_url_file_host` (run `--api-sources --api-includes` as V S47 (V:470) does: the nested
   `project: teama/shared` is not same-source (D477) and needs `api-includes`; rev. 2 L6; one Files API request per file, all
   on `gitlab.example.com`; the nested
