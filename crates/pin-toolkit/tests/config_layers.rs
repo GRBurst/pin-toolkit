@@ -2021,6 +2021,42 @@ async fn registry_key_rules() {
     assert_eq!(got, (2, String::new(), want.to_string()));
 }
 
+/// PT-C24 group half (P §6.3, D524): `[hosts]` is global-only, so a
+/// binding with a `registry` key in a trusted group's file is the class
+/// error for every project below it (exit 2, stdout empty), the same
+/// whatever the value — a secret-looking one is never echoed.
+#[tokio::test]
+async fn registry_key_rules_group() {
+    for (i, value) in [
+        "registry.example.com",
+        "docker.io",
+        "glpat-0123456789abcdefghij",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let group = format!(
+            "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nregistry = \"{value}\"\n"
+        );
+        let (_d, a, vars) = group_world(&format!("registry-key-group-{i}"), Some(&group), None, "");
+        let out = run_vars(&a, &["config", "show"], &vars).await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{value}: {}",
+            out.stderr
+        );
+        let want = ".pin-toolkit.toml: `hosts` is a global-only key; it is not allowed in a \
+                    group config\n";
+        assert!(out.stderr.ends_with(want), "{value}: {}", out.stderr);
+        assert!(!out.stderr.contains(value), "{value}: {}", out.stderr);
+    }
+    // A group's own table without `[hosts]` still loads (the refusal is the key).
+    let (_d, a, vars) = group_world("registry-key-group-ok", Some("version = 1\n"), None, "");
+    let out = run_vars(&a, &["config", "show"], &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
 /// M-C.T25b (P §11.2 step 2b): a gitlab binding with `registry` and no
 /// token loads, shows the registry (no token-env line), sends no token.
 #[tokio::test]

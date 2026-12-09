@@ -395,6 +395,44 @@ async fn derived_own_path_registry_key() {
     );
 }
 
+/// PT-C24 M-G (PD44, D522): in CI the default global config is not read,
+/// so its `[hosts]` registry key names no own path (the path is unknown,
+/// nothing is requested, the image stays third-party); named with
+/// `PIN_TOOLKIT_GLOBAL_CONFIG` the same file is read and the key counts.
+#[tokio::test]
+async fn derived_own_path_registry_key_ci() {
+    let reg = registry().await;
+    let api = silent().await;
+    let gitlab = [("gitlab.example.com", &api)];
+    let key = hosts(
+        "gitlab.example.com",
+        "registry = \"registry.example.com\"\n",
+    );
+    let xdg = global("own-path-key-ci-unnamed", &[PRIMARY, API_ON, &key].concat());
+    let ci = [("CI", "true"), ("XDG_CONFIG_HOME", xdg.as_str())];
+
+    // Unnamed: the default file exists but is not read.
+    let root = scratch("own-path-key-ci-unnamed", IMAGE, OWN_RULE, Some(ORIGIN));
+    let out = run(&reg, &gitlab, &root, &["-v"], &ci).await;
+    assert!(!updated(&out.stdout, 1), "{}", out.stdout);
+    assert!(
+        !out.stderr.contains("from [hosts] registry"),
+        "{}",
+        out.stderr
+    );
+    let unknown = "pin-toolkit: note: own registry path of . unknown (";
+    assert!(out.stderr.contains(unknown), "{}", out.stderr);
+
+    // Named by the env: read, the registry key names the own path.
+    let named = format!("{xdg}/pin-toolkit/config.toml");
+    let vars = [&ci[..], &[("PIN_TOOLKIT_GLOBAL_CONFIG", named.as_str())]].concat();
+    let root = scratch("own-path-key-ci-named", IMAGE, OWN_RULE, Some(ORIGIN));
+    let out = run(&reg, &gitlab, &root, &["-v"], &vars).await;
+    assert!(updated(&out.stdout, 1), "{}", out.stdout);
+    let want = note(&format!(": {DERIVED} (from [hosts] registry)"));
+    assert_eq!(out.stderr, format!("{want}{PROJECT_NOTE}"));
+}
+
 /// Rows of [`remote_read_hosts`]: `pin.rules[0]` turns literal
 /// third-party references off, `pin.rules[1]` literal own ones (other
 /// `where`s stay on, so the kinds are still scanned).
