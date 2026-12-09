@@ -14,6 +14,7 @@ use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
 use crate::run::Ctx;
 use crate::run::remote::file_key;
+#[cfg(feature = "yaml")]
 use crate::yaml::{self, MAX_PATH_BYTES, PATHS_TOO_LARGE};
 
 /// Files API requests per pass (VD45, D504); rounds and `externals` parses
@@ -157,6 +158,7 @@ pub(super) async fn phase<'a, P: Plugin>(
 /// D567: what [`MAX_PATH_BYTES`] leaves the followed files after the run
 /// files' paths, in run order: a run file that does not parse takes nothing;
 /// run files past the budget together leave nothing.
+#[cfg(feature = "yaml")]
 fn run_paths_left(files: &dyn ProjectFiles) -> usize {
     let mut left = MAX_PATH_BYTES;
     for text in files
@@ -171,6 +173,13 @@ fn run_paths_left(files: &dyn ProjectFiles) -> usize {
         }
     }
     left
+}
+
+/// D567: without the YAML parser no run file is counted; the plugins'
+/// own budgets (`Plugin::external_ok`) bound the followed files.
+#[cfg(not(feature = "yaml"))]
+fn run_paths_left(_: &dyn ProjectFiles) -> usize {
+    usize::MAX
 }
 
 /// The includes not read at the limit (D504, D546): a count and the first
@@ -684,6 +693,7 @@ mod tests {
     /// budget in want order, whatever order the reads complete in: 100 +
     /// 100 MiB are read, the third file's 100 MiB is `too large`, a later
     /// 50 MiB one still fits; the run files' paths are taken first.
+    #[cfg(feature = "yaml")]
     #[tokio::test]
     async fn phase_path_budget_shared_in_want_order() {
         let body = |f: &str| match f {
