@@ -9,7 +9,8 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use pin_toolkit::Output;
-use support::{global_toml, home_env, home_tree, run_group, write};
+use pin_toolkit::config::Owner;
+use support::{global_toml, home_env, home_tree, run_group, run_group_seamed, write};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -38,6 +39,18 @@ fn ci_file(root: &Path) -> String {
 /// `extra`), `.git` lookups stopped at the scratch root (loose folders
 /// stay loose), Docker Hub answered by a fake serving [`DIGEST`].
 async fn run(cwd: &Path, argv: &[&str], home: &Path, extra: &[(&str, &str)]) -> Output {
+    run_owned(cwd, argv, home, extra, None).await
+}
+
+/// [`run`] with the owner of config files and `.git` entries replaced by
+/// `owner` (the seam of D178, D182), if given.
+async fn run_owned(
+    cwd: &Path,
+    argv: &[&str],
+    home: &Path,
+    extra: &[(&str, &str)],
+    owner: Option<fn(&Path) -> Owner>,
+) -> Output {
     let server = MockServer::start().await;
     Mock::given(path_regex(r"^/v2/.+/manifests/.+$"))
         .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
@@ -48,13 +61,11 @@ async fn run(cwd: &Path, argv: &[&str], home: &Path, extra: &[(&str, &str)]) -> 
     let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut all = vec!["pin-toolkit"];
     all.extend_from_slice(argv);
-    run_group(
-        cwd,
-        &all,
-        &pairs,
-        support::fakes(server.uri(), server.uri()),
-    )
-    .await
+    let tune = support::fakes(server.uri(), server.uri());
+    match owner {
+        Some(owner) => run_group_seamed(cwd, &all, &pairs, tune, owner).await,
+        None => run_group(cwd, &all, &pairs, tune).await,
+    }
 }
 
 /// PT-G1 (P §6.1, §6.2): a trusted group's file applies to every
@@ -457,4 +468,148 @@ async fn repo_dirs_are_not_groups() {
         assert_eq!(s.contains(own), cwd == &q, "{s}");
         assert_eq!(s.contains(group), cwd != &q, "{s}");
     }
+}
+
+/// PT-G3 (P §6.1 conditions 2 and 6, D538): a group folder outside `$HOME`
+/// is never a group. Listed in `trusted-groups` it is the global config's
+/// error (exit 2); unlisted, its file is ignored without a word; with
+/// `HOME=/` any entry is that error.
+#[tokio::test]
+async fn outside_home_ignored() {
+    let (dir, home) = home_tree("outside-home");
+    let outside = dir.join("outside");
+    write(&outside, ".pin-toolkit.toml", &style("off"));
+    let a = repo_at(&outside.join("a"), "alpine:3.19");
+    global_toml(&home, TRUSTED);
+    let show = ["config", "show", "--origin"];
+
+    // Not listed: ignored silently, `$HOME`'s group list is empty.
+    let out = run(&a, &show, &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stderr, "", "{}", out.stderr);
+    assert!(
+        out.stdout.contains("# config.group-files = []"),
+        "{}",
+        out.stdout
+    );
+    assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+    // A run too: no "group config ignored" warning, the file is no group's.
+    let out = run(&a, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!out.stderr.contains("ignored"), "{}", out.stderr);
+    assert!(!out.stderr.contains("warning"), "{}", out.stderr);
+    assert_eq!(ci_file(&a), format!("image: alpine:3.19@{DIGEST}\n"));
+
+    // Listed: the global config's error, naming it.
+    let entry = outside.display().to_string();
+    let listed = format!("version = 1\ntrusted-groups = [\"{entry}\"]\n");
+    global_toml(&home, &listed);
+    let out = run(&a, &show, &home, &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    let why = "trusted-groups entry `{e}` must be a folder below $HOME";
+    let want = format!("config.toml: {}", why.replace("{e}", &entry));
+    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+
+    // `HOME=/`: no folder is below it (D538).
+    global_toml(&home, TRUSTED);
+    let out = run(&a, &show, &home, &[("HOME", "/")]).await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    let want = "trusted-groups entry `~/projects` must be a folder below $HOME";
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+}
+
+/// The current user owns everything but a `.pin-toolkit.toml`, which
+/// another user does (review L13: the repositories' `.git` stay trusted).
+fn foreign_files(path: &Path) -> Owner {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(".pin-toolkit.toml") => Owner::Other,
+        _ => Owner::CurrentUser,
+    }
+}
+
+/// PT-G4 (P §6.4, D520, D542; §L L1): a group file the user does not own,
+/// a symbolic link or no regular file (a FIFO, no hang) is the config
+/// error of every project below its folder, naming the file: exit 2, not
+/// ignored, no trust warning.
+#[tokio::test]
+async fn owner_check_files() {
+    let (_dir, home) = home_tree("owner-check-files");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    let group_file = write_group(&g);
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+    let b = repo_at(&g.join("b"), "node:20");
+
+    // Not owned: each project's error entry names the file.
+    let argv = ["--json", "--dry-run"];
+    let out = run_owned(&g, &argv, &home, &[], Some(foreign_files)).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let roots: Vec<_> = (v["projects"].as_array().unwrap().iter())
+        .map(|p| p["root"].as_str().unwrap())
+        .collect();
+    assert_eq!(roots, [".", "a", "b"], "{v}");
+    // One error entry per project below G (G itself is a loose project).
+    let errors = v["plugins"]["gitlab-ci"]["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), roots.len(), "{v}");
+    for e in errors {
+        assert_eq!(e["file"], ".pin-toolkit.toml", "{v}");
+        let message = e["message"].as_str().unwrap();
+        assert!(message.starts_with("not owned by you or root"), "{v}");
+    }
+    assert!(
+        !out.stderr.contains("group config ignored"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("warning: "), "{}", out.stderr);
+    for (root, image) in [(&a, "alpine:3.19"), (&b, "node:20")] {
+        assert_eq!(ci_file(root), format!("image: {image}\n"));
+    }
+    // A single project: the error is the file's.
+    let out = run_owned(&b, &[], &home, &[], Some(foreign_files)).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    let want = "pin-toolkit: ../.pin-toolkit.toml: not owned by you or root";
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+
+    // A symbolic link, even to a file the user owns.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&group_file).unwrap();
+        write(&home, "real.toml", &style("off"));
+        std::os::unix::fs::symlink(home.join("real.toml"), &group_file).unwrap();
+        let out = run(&b, &[], &home, &[]).await;
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let want = "pin-toolkit: ../.pin-toolkit.toml: is a symbolic link";
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+        assert_eq!(ci_file(&b), "image: node:20\n");
+    }
+
+    // A FIFO: refused before it is opened, so nothing blocks.
+    #[cfg(unix)]
+    {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        std::fs::remove_file(&group_file).unwrap();
+        mknodat(
+            CWD,
+            &group_file,
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let run = run(&b, &[], &home, &[]);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), run)
+            .await
+            .expect("a FIFO group file must not block the run");
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let want = "pin-toolkit: ../.pin-toolkit.toml: not a regular file";
+        assert!(out.stderr.contains(want), "{}", out.stderr);
+    }
+}
+
+/// G's group file (`pin.style = "off"`), returned.
+fn write_group(g: &Path) -> PathBuf {
+    write(g, ".pin-toolkit.toml", &style("off"));
+    g.join(".pin-toolkit.toml")
 }
