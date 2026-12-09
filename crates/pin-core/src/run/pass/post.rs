@@ -8,6 +8,8 @@ use std::sync::Arc;
 use crate::edit::{Splice, coalesce_comments};
 use crate::files::{Overlay, ProjectFiles};
 use crate::follow::{External, Scope, Want};
+use crate::git::is_commit_sha;
+use crate::moved::short_id;
 use crate::origin::{DefId, Definition, FileId, Leaf, Plan, Project, Site, TextEdit, Use};
 use crate::plugin::{Plugin, ProjectEnv};
 use crate::report::{ReasonClass, Skip, Status};
@@ -109,7 +111,7 @@ fn updated<P: Plugin>(
     let ups: Vec<(Rekey, String)> = (changes.into_iter())
         .filter_map(|r| moved_to(m, i.files, &r).map(|to| (r, to)))
         .collect();
-    let Some((up, to)) = ups.first() else {
+    let Some((up, how)) = ups.first() else {
         return out;
     };
     let unread = ups.iter().map(|(r, _)| (r.old.clone(), r.new.clone()));
@@ -136,7 +138,7 @@ fn updated<P: Plugin>(
             out.insert(k);
         }
     }
-    let why = Skip::new(ReasonClass::Follow, update_not_read(&up.label, to));
+    let why = Skip::new(ReasonClass::Follow, update_not_read(&up.label, how));
     for r in &mut m.routed {
         if !r.splices.is_empty() && out.iter().any(|&k| member(k, r.group)) {
             r.splices.clear();
@@ -147,10 +149,11 @@ fn updated<P: Plugin>(
     out
 }
 
-/// D568: the reason of a group whose uses read the old version of include
-/// `label`, which an edit updates to `to`.
-fn update_not_read(label: &str, to: &str) -> String {
-    format!("include {label} is updated to {to}, which was not read in this run; run again")
+/// D568, D570: the reason of a group whose uses read the old version of
+/// include `label`, which an edit moves (`how`: `updated to <version>` or
+/// `re-pinned to <short commit>`).
+fn update_not_read(label: &str, how: &str) -> String {
+    format!("include {label} is {how}, which was not read in this run; run again")
 }
 
 /// One round: the files of `read` with an edit (`E`) applied as they would
@@ -280,19 +283,22 @@ fn rekeys(
     out
 }
 
-/// D568: `None` when the edit of `r` is a pure pin, so the new ref is the
-/// commit the old one resolved to: the finding or group whose splice
-/// first rewrites a scalar ending in the old ref to one ending in the new
-/// one after the include's position
-/// pins, a group recording a version (it pins an unpinned ref; the re-pin of
-/// a moved tag records none, D355). Per-file findings never re-pin a
-/// commit. Else the version it moves to: the recorded one, or the new ref.
+/// D568, D570: `None` when the edit of `r` is a pure pin, so the new ref
+/// is the commit the old one resolved to: the finding or group whose
+/// splice first rewrites a scalar ending in the old ref to one ending in
+/// the new one after the include's position pins a tag or branch name (a
+/// group also records a version). An old ref that is already a commit is
+/// never pinned, only re-pinned (a moved tag, D355: per-file findings and
+/// groups alike), to a commit this run did not read. Else how it moves:
+/// `re-pinned to <short commit>`, or `updated to <version>` (the recorded
+/// one, or the new ref).
 fn moved_to(m: &Merged, files: &dyn ProjectFiles, r: &Rekey) -> Option<String> {
     let git_ref = |e: &External| match e {
         External::Project { git_ref, .. } => git_ref.clone(),
         _ => None,
     };
     let (new, old) = (git_ref(&r.new).unwrap_or_default(), git_ref(&r.old));
+    let repin = old.as_deref().is_some_and(is_commit_sha);
     let (id, at) = r.pos;
     let text = files.file(id).and_then(|f| f.text.as_deref().ok());
     // The ref is the end of the scalar the splice rewrites (`ref:` alone,
@@ -305,25 +311,35 @@ fn moved_to(m: &Merged, files: &dyn ProjectFiles, r: &Rekey) -> Option<String> {
             && s.text.ends_with(&new)
             && old.is_some_and(|o| was(s).is_some_and(|w| w.ends_with(o)))
     };
-    // (start, pure pin, recorded version) of every edit rewriting the ref.
-    let mut owners: Vec<(usize, bool, Option<String>)> = Vec::new();
+    // How an edit moves the ref; `None`: it pins (`named`: a group must
+    // record a version, a per-file finding always has one).
+    let how = |pinned: bool, named: bool, version: Option<&str>| {
+        if pinned && repin {
+            Some(format!("re-pinned to {}", short_id(&new)))
+        } else if pinned && named {
+            None
+        } else {
+            Some(format!("updated to {}", version.unwrap_or(&new)))
+        }
+    };
+    // (start, how) of every edit rewriting the ref.
+    let mut owners: Vec<(usize, Option<String>)> = Vec::new();
     for g in &m.routed {
-        let pure = g.plan.status == Status::Pinned && g.plan.comment.is_some();
+        let (pinned, version) = (g.plan.status == Status::Pinned, g.plan.comment.as_deref());
         let hits = g.splices.iter().filter(|(f, s)| *f == id && rewrites(s));
-        owners.extend(hits.map(|(_, s)| (s.start, pure, g.plan.comment.clone())));
+        owners.extend(hits.map(|(_, s)| (s.start, how(pinned, version.is_some(), version))));
     }
     if let Some(Ok(rows)) = m.per_file.get(&id) {
         for f in rows.iter().map(|p| &p.finding) {
             let comment = f.edits.iter().find_map(|s| s.text.strip_prefix("  # "));
             let hits = f.edits.iter().filter(|s| rewrites(s));
-            let pure = f.status == Status::Pinned;
-            owners.extend(hits.map(|s| (s.start, pure, comment.map(str::to_string))));
+            let pinned = f.status == Status::Pinned;
+            owners.extend(hits.map(|s| (s.start, how(pinned, true, comment))));
         }
     }
     match owners.into_iter().min_by_key(|o| o.0) {
-        Some((_, true, _)) => None,
-        Some((_, false, to)) => Some(to.unwrap_or(new)),
-        None => Some(new),
+        Some((_, how)) => how,
+        None => Some(format!("updated to {new}")),
     }
 }
 
@@ -1497,44 +1513,98 @@ mod tests {
         let sha = "a".repeat(40);
         let text = "include:\n  - project: acme/go\n    ref: v1.0\n    file: t.yml\n";
         let files = MemFiles::new().run("ci.yml", text);
-        let at = text.find("v1.0").unwrap();
+        let at = (text.find("v1.0").unwrap(), 4);
         let r = Rekey {
             new: project("acme/go", &sha, "t.yml"),
             old: project("acme/go", "v1.0", "t.yml"),
             label: "acme/go:t.yml".into(),
             pos: (FileId(0), text.find("project").unwrap()),
         };
-        let group = |status, comment: Option<&str>, at: usize| Routed {
+        let moved = |g: Vec<Routed>| moved_to(&merged(g, Vec::new()), &files, &r);
+        assert_eq!(
+            moved(vec![group(Status::Pinned, Some("v1.0"), at, &sha)]),
+            None
+        );
+        let to = |v: &str| Some(format!("updated to {v}"));
+        let update = group(Status::Updated, Some("v1.1"), at, &sha);
+        assert_eq!(moved(vec![update]), to("v1.1"));
+        assert_eq!(moved(vec![group(Status::Pinned, None, at, &sha)]), to(&sha));
+        assert_eq!(
+            moved(vec![group(Status::Pinned, Some("v1.0"), (0, 4), &sha)]),
+            to(&sha)
+        );
+        assert_eq!(moved(Vec::new()), to(&sha));
+        let row = |status| per_file_row(status, at, &sha, Some("  # v1.0"));
+        assert_eq!(moved_to(&row(Status::Pinned), &files, &r), None);
+        let row = per_file_row(Status::Updated, at, &sha, Some("  # v1.1"));
+        assert_eq!(moved_to(&row, &files, &r), to("v1.1"));
+    }
+
+    /// A group rewriting the ref at `at` (`len` bytes) to `sha`.
+    fn group(
+        status: Status,
+        comment: Option<&str>,
+        (at, len): (usize, usize),
+        sha: &str,
+    ) -> Routed {
+        Routed {
             group: 0,
             plan: Plan {
                 comment: comment.map(str::to_string),
                 ..Plan::new(status)
             },
-            splices: vec![(FileId(0), Splice::replace(at, at + 4, sha.clone()))],
+            splices: vec![(FileId(0), Splice::replace(at, at + len, sha.to_string()))],
             row: None,
+        }
+    }
+
+    /// A per-file finding rewriting the ref at `at` (`len` bytes) to
+    /// `sha`, with a comment edit after it when `comment` is set.
+    fn per_file_row(
+        status: Status,
+        (at, len): (usize, usize),
+        sha: &str,
+        comment: Option<&str>,
+    ) -> Merged {
+        let end = at + len;
+        let mut p = pin(Splice::replace(at, end, sha.to_string()));
+        if let Some(c) = comment {
+            p.finding
+                .edits
+                .push(Splice::replace(end, end, c.to_string()));
+        }
+        p.finding.status = status;
+        merged(Vec::new(), vec![(FileId(0), p)])
+    }
+
+    /// D570 (spot check F1): an old ref that is already a commit (`ref:
+    /// <sha>  # v1.0`) is never a pure pin: a pinned edit of it is the
+    /// re-pin of a moved tag (per-file: no comment edit, the version kept;
+    /// a group: none recorded), to a commit this run did not read. An
+    /// update of it stays an update.
+    #[test]
+    fn moved_to_repin_of_commit_is_no_pin() {
+        let (old, new) = ("4".repeat(40), "a".repeat(40));
+        let text =
+            format!("include:\n  - project: acme/go\n    ref: {old}  # v1.0\n    file: t.yml\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let at = (text.find(&old).unwrap(), 40);
+        let r = Rekey {
+            new: project("acme/go", &new, "t.yml"),
+            old: project("acme/go", &old, "t.yml"),
+            label: "acme/go:t.yml".into(),
+            pos: (FileId(0), text.find("project").unwrap()),
         };
-        let moved = |g: Vec<Routed>| moved_to(&merged(g, Vec::new()), &files, &r);
-        assert_eq!(moved(vec![group(Status::Pinned, Some("v1.0"), at)]), None);
-        let to = |v: &str| Some(v.to_string());
-        let update = group(Status::Updated, Some("v1.1"), at);
-        assert_eq!(moved(vec![update]), to("v1.1"));
-        assert_eq!(moved(vec![group(Status::Pinned, None, at)]), to(&sha));
+        let repinned = Some("re-pinned to aaaaaaaaaaaa".to_string());
+        let row = per_file_row(Status::Pinned, at, &new, None);
+        assert_eq!(moved_to(&row, &files, &r), repinned);
+        let g = |status, comment| merged(vec![group(status, comment, at, &new)], Vec::new());
+        assert_eq!(moved_to(&g(Status::Pinned, None), &files, &r), repinned);
         assert_eq!(
-            moved(vec![group(Status::Pinned, Some("v1.0"), 0)]),
-            to(&sha)
+            moved_to(&g(Status::Pinned, Some("v1.0")), &files, &r),
+            repinned
         );
-        assert_eq!(moved(Vec::new()), to(&sha));
-        let row = |status, comment: &str| {
-            let mut p = pin(Splice::replace(at, at + 4, sha.clone()));
-            let comment = Splice::replace(at + 4, at + 4, format!("  # {comment}"));
-            p.finding.edits.push(comment);
-            p.finding.status = status;
-            merged(Vec::new(), vec![(FileId(0), p)])
-        };
-        assert_eq!(moved_to(&row(Status::Pinned, "v1.0"), &files, &r), None);
-        assert_eq!(
-            moved_to(&row(Status::Updated, "v1.1"), &files, &r),
-            to("v1.1")
-        );
+        let up = Some("updated to v1.1".to_string());
+        assert_eq!(moved_to(&g(Status::Updated, Some("v1.1")), &files, &r), up);
     }
 }

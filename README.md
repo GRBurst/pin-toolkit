@@ -966,7 +966,10 @@ control them arrive in this version. What a run prints changes:
   another version, that version is not read in the same run. The include's
   update is written; each use whose value comes from the old version's file
   is `skipped (include <label> is updated to <version>, which was not read
-  in this run; run again)`, class `follow`.
+  in this run; run again)`, class `follow`. A read include already pinned
+  to a commit whose tag moved is re-pinned the same way (with or without
+  `--update`): its uses are `skipped (include <label> is re-pinned to
+  <short commit>, which was not read in this run; run again)`.
 - **Limits.** At most 150 included files are requested per project and plugin
   pass, in include order. Each include past that is `could not be read
   (include limit 150 reached)`, and one warning says `include limit 150 reached: <n> include(s)

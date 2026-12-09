@@ -903,6 +903,65 @@ async fn include_update_skips_uses_of_the_old_read() {
     assert!(written.contains("GO_VERSION: \"1\"\n"), "{written}");
 }
 
+/// T46e (D570, spot check F1): a read include already pinned to a commit
+/// whose tag moved (`ref: <old>  # v1.0`, `moved-tags.floating = quiet`)
+/// is re-pinned to the tag's new commit without `--update`. That commit
+/// was not read in this run: the re-pin is written, the image use that
+/// read the old commit's file is skipped and names the re-pin, never
+/// pinned from the old text (red: the image `pinned`, step 7 aliased the
+/// new commit to the old read).
+#[tokio::test]
+async fn include_repin_skips_uses_of_the_old_read() {
+    static GO: [Served; 1] = [(
+        "gitlab.example.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text(".go:\n  script: [go build]\n"),
+    )];
+    let s = Scene::new("t46e-repin");
+    let old = hex40("acme/go@old");
+    let ci = format!(
+        "include:\n  - project: acme/go\n    ref: {old}  # v1.0\n    file: templates/build.yml\n\
+         variables:\n  GO_VERSION: \"1\"\ngo:\n  extends: .go\n  image: golang:$GO_VERSION\n"
+    );
+    s.files(&[(".gitlab-ci.yml", &ci)]);
+    let argv = [
+        "-v",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let o = Opts {
+        argv: &argv,
+        served: &GO,
+        ..Opts::default()
+    };
+    let r = run(&s, o).await;
+    assert_eq!(r.files_api("gitlab.example.com").len(), 1, "{:?}", r.seen);
+    let new = hex40("acme/go@v1.0");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  {old} -> {new}");
+    let why = format!(
+        "skipped (include acme/go@{old}:templates/build.yml is re-pinned to {}, which was not \
+         read in this run; run again)",
+        &new[..12]
+    );
+    let out = r.stdout();
+    assert!(out.contains(&include), "{out}");
+    let image: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("gitlab-ci:image"))
+        .collect();
+    assert_eq!(image.len(), 1, "{out}");
+    assert!(image[0].contains(&why), "{out}");
+    assert!(!out.contains("internal:"), "{out}");
+    let written = &r.run.files["app/.gitlab-ci.yml"];
+    assert!(
+        written.contains(&format!("ref: {new}  # v1.0")),
+        "{written}"
+    );
+    assert!(written.contains("GO_VERSION: \"1\"\n"), "{written}");
+}
+
 /// S69 (c): (a) plus `[hosts."gitlab.example.com"] remote-reads = false`:
 /// no Files API request at all; the project include is not read for its
 /// host either (the first unread include names the skip).
