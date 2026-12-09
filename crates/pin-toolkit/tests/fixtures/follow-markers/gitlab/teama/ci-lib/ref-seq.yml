@@ -1,0 +1,2 @@
+variables:
+  A: !reference [.glpat-secret, k]

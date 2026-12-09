@@ -1,0 +1,6 @@
+variables:
+  A: glpat-secret
+  REG: registry.example.com/glpat-secret
+  B: "$glpat_secret"
+lib:
+  image: registry.example.com/glpat-secret:$TAG

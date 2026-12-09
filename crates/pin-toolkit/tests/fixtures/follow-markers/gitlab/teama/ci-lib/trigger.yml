@@ -1,0 +1,5 @@
+variables:
+  A: "1"
+bridge:
+  trigger:
+    project: glpat-secret/x

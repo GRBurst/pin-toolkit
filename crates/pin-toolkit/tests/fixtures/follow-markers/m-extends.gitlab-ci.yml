@@ -1,0 +1,9 @@
+include:
+  - project: teama/ci-lib
+    file: extends.yml
+variables:
+  TAG: "1"
+a:
+  image: evil.example.com/a:$A-1
+f:
+  image: evil.example.com/f:$TAG
