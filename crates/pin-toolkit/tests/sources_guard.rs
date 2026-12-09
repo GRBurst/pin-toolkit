@@ -51,9 +51,7 @@ type Served = (String, String, String, String);
 #[derive(Clone, Debug)]
 struct Seen {
     line: String,
-    #[allow(dead_code)] // used by T25
     private: Option<String>,
-    #[allow(dead_code)] // used by T25
     job: Option<String>,
 }
 
@@ -294,7 +292,6 @@ fn collect(base: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
 }
 
 /// The lines of `text` holding `needle`.
-#[allow(dead_code)] // used by T25
 fn lines_with(text: &str, needle: &str) -> Vec<String> {
     (text.lines())
         .filter(|l| l.contains(needle))
@@ -692,4 +689,263 @@ async fn guard_sources_nested_local_label() {
             assert!(all.contains(want), "{what}: {all}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// T25: credentials per host (D31, D37, D45, D547; VD59)
+// ---------------------------------------------------------------------------
+
+/// The URL host of the credential scenes: a non-primary host with its own
+/// bound token; the primary has another.
+const MIRROR: &str = "mirror.example.com";
+const PRIMARY_TOKEN: &str = "tok-primary-AAA";
+const MIRROR_TOKEN: &str = "tok-mirror-BBB";
+const JOB_TOKEN: &str = "tok-job-CCC";
+
+/// The run file: `teama/ci-lib` through its entry, `teama/plain` through
+/// the primary (no entry).
+const CREDS_APP: &str = "include:
+  - project: teama/ci-lib
+    ref: v1.0
+    file: templates/lib.yml
+  - project: teama/plain
+    file: p.yml
+app:
+  image: registry.example.com/teama/app:$A.$B.$C
+";
+
+/// The files of the credential scenes: the lib and its nested file on
+/// `url_host`, the plain include on the primary.
+fn creds_served(url_host: &str) -> Vec<Served> {
+    let file = |h: &str, p: &str, f: &str, t: &str| {
+        (h.to_string(), p.to_string(), f.to_string(), t.to_string())
+    };
+    vec![
+        file(
+            url_host,
+            "teama/ci-lib",
+            "templates/lib.yml",
+            "include:\n  - project: teama/shared\n    file: x.yml\nvariables:\n  A: \"1\"\n",
+        ),
+        file(
+            url_host,
+            "teama/shared",
+            "x.yml",
+            "variables:\n  B: \"2\"\n",
+        ),
+        file(PRIMARY, "teama/plain", "p.yml", "variables:\n  C: \"3\"\n"),
+    ]
+}
+
+/// The scene: `teama/ci-lib` mapped to `url_host`; the global config lets
+/// the primary and `url_host` be read, `url_host` bound to `MIRROR_TOKEN`
+/// (`token_env`, if any).
+fn creds_scene(name: &str, url_host: &str, token_env: bool) -> Scene {
+    let repo = format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{url_host}\"]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{url_host}/teama/ci-lib\"\n"
+    );
+    let files = vec![
+        (".gitlab-ci.yml".to_string(), CREDS_APP.to_string()),
+        (".pin-toolkit.toml".to_string(), repo),
+    ];
+    let mut global = host_on(PRIMARY);
+    if url_host != PRIMARY {
+        global += &host_on(url_host);
+        if token_env {
+            global += "token-env = \"MIRROR_TOKEN\"\n";
+        }
+    }
+    Scene::new(name, &files, &global)
+}
+
+/// Every Files API read as (host, `PRIVATE-TOKEN`, `JOB-TOKEN`), sorted
+/// (`gitlab.other.example` before `mirror.example.com`).
+fn reads(r: &Ran) -> Vec<(String, Option<String>, Option<String>)> {
+    let mut v: Vec<_> = (r.files_api().into_iter())
+        .map(|q| {
+            let host = q
+                .line
+                .split(" /gl/")
+                .nth(1)
+                .and_then(|t| t.split('/').next());
+            (
+                host.unwrap_or_default().to_string(),
+                q.private.clone(),
+                q.job.clone(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// No token value reaches stdout, stderr, a written file or a request line.
+fn assert_no_token(what: &str, r: &Ran, tokens: &[&str]) {
+    for (name, text) in sinks(r) {
+        for t in tokens {
+            assert!(!text.contains(t), "{what}: {t} in {name}:\n{text}");
+        }
+    }
+}
+
+const CREDS_ARGV: [&str; 5] = [
+    "-v",
+    "--debug",
+    "--check",
+    "--api-sources",
+    "--api-includes",
+];
+
+/// D547, S5: with the primary's `GITLAB_TOKEN` and a token bound to the URL
+/// host, the URL host's reads (the lib and its nested file) carry the URL
+/// host's token and the primary's include its own: a token bound to the
+/// include host is never sent to the URL host, nor the URL host's to the
+/// primary.
+#[tokio::test]
+async fn sources_token_bound_to_url_host_only() {
+    let s = creds_scene("tok-bound", MIRROR, true);
+    let vars = [
+        ("GITLAB_TOKEN", PRIMARY_TOKEN),
+        ("MIRROR_TOKEN", MIRROR_TOKEN),
+    ];
+    let o = Opts {
+        argv: &CREDS_ARGV,
+        vars: &vars,
+        ..Opts::default()
+    };
+    let r = run(&s, creds_served(MIRROR), o).await;
+    assert_no_marker(&r.run);
+    let (m, p) = (MIRROR.to_string(), PRIMARY.to_string());
+    let (mt, pt) = (
+        Some(MIRROR_TOKEN.to_string()),
+        Some(PRIMARY_TOKEN.to_string()),
+    );
+    assert_eq!(
+        reads(&r),
+        [(p, pt, None), (m.clone(), mt.clone(), None), (m, mt, None)],
+        "{:?}",
+        r.seen
+    );
+    assert_no_token("bound", &r, &[PRIMARY_TOKEN, MIRROR_TOKEN]);
+    // The same, the mirror unbound: its reads are anonymous, the primary's
+    // token does not follow the URL.
+    let s = creds_scene("tok-unbound", MIRROR, false);
+    let o = Opts {
+        argv: &CREDS_ARGV,
+        vars: &vars[..1],
+        ..Opts::default()
+    };
+    let r = run(&s, creds_served(MIRROR), o).await;
+    let anon = |h: &str| (h.to_string(), None, None);
+    let pt = Some(PRIMARY_TOKEN.to_string());
+    let got = reads(&r);
+    assert_eq!(
+        got,
+        [(PRIMARY.to_string(), pt, None), anon(MIRROR), anon(MIRROR)],
+        "{:?}",
+        r.seen
+    );
+    assert_no_token("unbound", &r, &[PRIMARY_TOKEN]);
+}
+
+/// D31, D547: `GITLAB_TOKEN` is the primary host's: through an entry whose
+/// URL host is the primary it is sent; through one whose URL host is
+/// another host it is not (no binding, no token).
+#[tokio::test]
+async fn sources_gitlab_token_primary_only() {
+    let vars = [("GITLAB_TOKEN", PRIMARY_TOKEN)];
+    let o = || Opts {
+        argv: &CREDS_ARGV,
+        vars: &vars,
+        ..Opts::default()
+    };
+    let s = creds_scene("tok-prim-url", PRIMARY, false);
+    let r = run(&s, creds_served(PRIMARY), o()).await;
+    let pt = Some(PRIMARY_TOKEN.to_string());
+    let want = (PRIMARY.to_string(), pt, None);
+    assert_eq!(
+        reads(&r),
+        [want.clone(), want.clone(), want],
+        "{:?}",
+        r.seen
+    );
+    assert_no_token("primary url", &r, &[PRIMARY_TOKEN]);
+    let s = creds_scene("tok-other-url", MIRROR, false);
+    let r = run(&s, creds_served(MIRROR), o()).await;
+    for (host, private, job) in reads(&r) {
+        assert_eq!(private.is_some(), host == PRIMARY, "{host}: {:?}", r.seen);
+        assert_eq!(job, None, "{host}");
+    }
+    assert_no_token("other url", &r, &[PRIMARY_TOKEN]);
+}
+
+/// D37, D45: `CI_JOB_TOKEN` (`JOB-TOKEN`) is sent only to the CI host: a
+/// URL host that is the CI host gets it, any other URL host gets none.
+#[tokio::test]
+async fn sources_job_token_ci_host_only() {
+    let at = |ci: &str| -> [(&str, String); 2] {
+        [
+            ("CI_JOB_TOKEN", JOB_TOKEN.to_string()),
+            ("CI_SERVER_HOST", ci.to_string()),
+        ]
+    };
+    for (ci, to_mirror) in [(MIRROR, true), ("ci.other.example", false)] {
+        let pairs = at(ci);
+        let vars: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let s = creds_scene("tok-job", MIRROR, false);
+        let o = Opts {
+            argv: &CREDS_ARGV,
+            vars: &vars,
+            ..Opts::default()
+        };
+        let r = run(&s, creds_served(MIRROR), o).await;
+        let got = reads(&r);
+        assert_eq!(got.len(), 3, "{ci}: {:?}", r.seen);
+        for (host, private, job) in got {
+            let want = (host == MIRROR && to_mirror).then(|| JOB_TOKEN.to_string());
+            assert_eq!(job, want, "{ci}: {host}: {:?}", r.seen);
+            assert_eq!(private, None, "{ci}: {host}");
+        }
+        assert_no_token(ci, &r, &[JOB_TOKEN]);
+    }
+}
+
+/// D453: a 401 from a URL host without a binding carries the hint that
+/// names the global config (`bind it in <path>`), not the URL; the warning
+/// holds neither the URL host nor a token.
+#[tokio::test]
+async fn sources_anonymous_hint() {
+    let s = creds_scene("tok-hint", MIRROR, false);
+    let vars = [("GITLAB_TOKEN", PRIMARY_TOKEN)];
+    let o = Opts {
+        argv: &CREDS_ARGV,
+        vars: &vars,
+        need_token: &[MIRROR],
+        ..Opts::default()
+    };
+    let r = run(&s, creds_served(MIRROR), o).await;
+    let config = s
+        .dir
+        .join("xdg/pin-toolkit/config.toml")
+        .display()
+        .to_string();
+    let warn = format!(
+        "pin-toolkit: warning: include teama/ci-lib@v1.0:templates/lib.yml could not be read (HTTP 401; bind it in {config})"
+    );
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [warn],
+        "{}",
+        r.stderr()
+    );
+    let seen = r.gitlab(MIRROR);
+    assert_eq!(seen.len(), 1, "{:?}", r.seen);
+    assert_eq!(
+        (seen[0].private.as_deref(), seen[0].job.as_deref()),
+        (None, None)
+    );
+    let hint = lines_with(r.stderr(), "bind it in");
+    assert!(hint.iter().all(|l| !l.contains(MIRROR)), "{hint:?}");
+    assert_no_token("hint", &r, &[PRIMARY_TOKEN]);
 }

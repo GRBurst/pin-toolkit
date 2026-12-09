@@ -404,7 +404,7 @@ fixture into its own directory, never edit it.
   **URL** project, `pipeline/external.rs:116`, origin = read-as; the label is config text, holds no marker, and matches
   §D 7). Planted: treat URL-read files as run files (`in_run = true` in `insert_as`) → `guard_sources_markers_every_sink` red.
   files: crates/pin-toolkit/tests/sources_guard.rs, crates/pin-toolkit/tests/fixtures/sources-a2-markers/** · verify: TT guard_sources && OPT0 · check: `grep -q 'fn guard_sources_markers_every_sink' crates/pin-toolkit/tests/sources_guard.rs` · depends: Join A, T17
-- [ ] V1e1b.T25: Credentials per host (D31, D37, D45, D547; VD59). `sources_token_bound_to_url_host_only` (a token bound to the
+- [x] V1e1b.T25: Credentials per host (D31, D37, D45, D547; VD59). `sources_token_bound_to_url_host_only` (a token bound to the
   include host is not sent to the URL host; one bound to the URL host is), `sources_gitlab_token_primary_only`,
   `sources_job_token_ci_host_only` (`CI_JOB_TOKEN` only when the URL host is the CI host), `sources_anonymous_hint`
   (401 without a binding: the D453 hint names the global config, not the URL). The URL host is a non-primary host
