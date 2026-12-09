@@ -357,7 +357,8 @@ fn f3e() -> String {
 /// The rows of the image and service beside an include of `g/p@<at>`:
 /// a project include is not followed in this version.
 fn beside(image: usize, at: &str) -> [String; 2] {
-    let why = format!("skipped (include g/p@{at} is not followed in this version)");
+    let why =
+        format!("skipped (include g/p@{at} is not read (no local copy; api-includes = false))");
     [
         format!(".gitlab-ci.yml:{image} image {why}"),
         format!(".gitlab-ci.yml:{} service {why}", image + 1),

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use pin_core::files::{Globbed, ProjectFiles};
+use pin_core::follow::External;
 use pin_core::origin::FileId;
 use pin_core::yaml::Doc;
 
@@ -41,6 +42,10 @@ pub(crate) struct Loader<'f> {
     cache: HashMap<String, Result<Rc<FileModel>, LoadError>>,
     /// The `glob` answers, per pattern (M-1, T45).
     globs: HashMap<String, Rc<Globbed>>,
+    /// `follow` and `api-includes` (D456): what an include nothing records
+    /// says.
+    follow: bool,
+    api_includes: bool,
 }
 
 impl<'f> Loader<'f> {
@@ -49,7 +54,32 @@ impl<'f> Loader<'f> {
             files,
             cache: HashMap::new(),
             globs: HashMap::new(),
+            follow: true,
+            api_includes: false,
         }
+    }
+
+    /// Sets `follow` and `api-includes` (D456); the defaults are on and off.
+    pub(crate) fn with_follow(mut self, follow: bool, api_includes: bool) -> Self {
+        self.follow = follow;
+        self.api_includes = api_includes;
+        self
+    }
+
+    pub(crate) fn follows(&self) -> bool {
+        self.follow
+    }
+
+    pub(crate) fn api_includes(&self) -> bool {
+        self.api_includes
+    }
+
+    /// The tail the follow phase stored for the last of `alts` it recorded
+    /// unread (D459: the first alternative a 404 sent on is overridden by
+    /// the next one's answer).
+    pub(crate) fn unread_tail(&self, alts: &[External]) -> Option<String> {
+        let unread = |e| self.files.external(e)?.text.as_ref().err().cloned();
+        alts.iter().filter_map(unread).last()
     }
 
     /// The files `pattern` matches, globbed once per evaluation; the first

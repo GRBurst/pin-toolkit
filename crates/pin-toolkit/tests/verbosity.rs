@@ -994,7 +994,8 @@ async fn s66_row86_verbose_notes() {
     )
     .await;
     let notes = notes_of(&verbose.stderr);
-    let include = "include teama/shared-ci:ci/unread.yml is not followed in this version";
+    let include =
+        "include teama/shared-ci:ci/unread.yml is not read (no local copy; api-includes = false)";
     let artifacts = "$TAG is used for different artifacts: \
                      registry.example.com/teama-docker-dev-local/tools:$TAG (.gitlab-ci.yml:10), \
                      registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:18)";

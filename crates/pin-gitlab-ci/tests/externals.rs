@@ -1,0 +1,213 @@
+//! External includes over `MemFiles` + `Followed` (V1e-1a; V §6.1, §6.8 rows
+//! 43–43c, 63, 82; D442, D457, D463, D467): the reasons the model gives
+//! (T15), the wants (T16, T17), merged followed files (T18), nested includes
+//! (T19), the node budget (T20) and value-free errors (T21).
+
+use pin_core::files::{Followed, MemFiles, ProjectFiles};
+use pin_core::follow::External;
+use pin_gitlab_ci::pipeline::{Inputs, evaluate};
+use pin_gitlab_ci::vars::Computed;
+
+/// The §6.5 server the run's `project:` includes are addressed to.
+const SERVER: &str = "gitlab.example.com";
+
+/// Default inputs (follow on, `api-includes` off) with a known server.
+fn inputs() -> Inputs {
+    Inputs::new(Computed::new().with("CI_SERVER_FQDN", Ok(SERVER.into())))
+}
+
+/// One line per use, in project order: `<label>:<line> <context> <kind>: ok
+/// <text>` or `skip (<class>) <reason>`; a followed file's label is its
+/// display (VD42).
+fn rows(files: &dyn ProjectFiles, inputs: &Inputs) -> Vec<String> {
+    let e = evaluate(files, inputs);
+    e.project
+        .uses
+        .iter()
+        .map(|u| {
+            let at = format!(
+                "{}:{}",
+                files.file(u.at.file).expect("a known file").display,
+                u.at.line + 1
+            );
+            let kind = u.kind.to_lowercase();
+            match &u.value {
+                Ok(c) => format!("{at} {} {kind}: ok {}", u.context, c.text()),
+                Err(f) => format!(
+                    "{at} {} {kind}: skip ({}) {}",
+                    u.context,
+                    f.reason.class.as_str(),
+                    f.reason.text
+                ),
+            }
+        })
+        .collect()
+}
+
+/// A run file whose `build` job reads `$TAG` after the `include:` entry.
+fn app(entry: &str) -> MemFiles {
+    let text = format!("include:\n{entry}variables:\n  TAG: \"1\"\nbuild:\n  image: app:$TAG\n");
+    MemFiles::new().run(".gitlab-ci.yml", &text)
+}
+
+/// The use line of `app`'s `build` job when the pipeline is skipped for `why`.
+fn skipped(line: usize, why: &str) -> String {
+    format!(".gitlab-ci.yml:{line} job build image: skip (follow) {why}")
+}
+
+const PROJECT: &str = "  - project: teama/ci-lib\n    file: build.yml\n";
+const COMPONENT: &str = "  - component: gitlab.example.com/g/p/c@1.0.0\n";
+const REMOTE: &str = "  - remote: https://example.com/x.yml\n";
+const TEMPLATE: &str = "  - template: Security/SAST.gitlab-ci.yml\n";
+
+fn project(file: &str, git_ref: Option<&str>) -> External {
+    External::Project {
+        host: SERVER.into(),
+        project: "teama/ci-lib".into(),
+        git_ref: git_ref.map(Into::into),
+        file: file.into(),
+    }
+}
+
+fn template(name: &str) -> External {
+    External::Project {
+        host: SERVER.into(),
+        project: "g/p".into(),
+        git_ref: Some("1.0.0".into()),
+        file: name.into(),
+    }
+}
+
+#[test]
+fn default_reason_row_82() {
+    // `api-includes` off (the default): row 82 for `project:` and `component:`.
+    let off = "is not read (no local copy; api-includes = false)";
+    let files = app(PROJECT);
+    assert_eq!(
+        rows(&files, &inputs()),
+        [skipped(7, &format!("include teama/ci-lib:build.yml {off}"))]
+    );
+    let files = app(COMPONENT);
+    assert_eq!(
+        rows(&files, &inputs()),
+        [skipped(
+            6,
+            &format!("include gitlab.example.com/g/p/c@1.0.0 {off}")
+        )]
+    );
+}
+
+#[test]
+fn follow_off_reason_row_43c() {
+    // `follow = false` (D457): every external kind, whatever the switch.
+    for (entry, label) in [
+        (PROJECT, "teama/ci-lib:build.yml"),
+        (COMPONENT, "gitlab.example.com/g/p/c@1.0.0"),
+        (REMOTE, "remote:https://example.com/x.yml"),
+        (TEMPLATE, "template:Security/SAST.gitlab-ci.yml"),
+    ] {
+        let files = app(entry);
+        let line = 5 + entry.lines().count();
+        for api_includes in [false, true] {
+            let inputs = Inputs {
+                follow: false,
+                api_includes,
+                ..inputs()
+            };
+            assert_eq!(
+                rows(&files, &inputs),
+                [skipped(
+                    line,
+                    &format!("include {label} is not followed (follow = false)")
+                )],
+                "{label}, api-includes {api_includes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn template_keeps_d301() {
+    // VD51: `remote:` and `template:` keep BA's text whatever the switch
+    // (the S40 warning is the phase's).
+    for (entry, label) in [
+        (REMOTE, "remote:https://example.com/x.yml"),
+        (TEMPLATE, "template:Security/SAST.gitlab-ci.yml"),
+    ] {
+        let files = app(entry);
+        let line = 5 + entry.lines().count();
+        for api_includes in [false, true] {
+            let inputs = Inputs {
+                api_includes,
+                ..inputs()
+            };
+            assert_eq!(
+                rows(&files, &inputs),
+                [skipped(
+                    line,
+                    &format!("include {label} is not followed in this version")
+                )],
+                "{label}, api-includes {api_includes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn phase_tail_rendered() {
+    // The tail the phase stored is rendered as `include <label> <tail>`.
+    let base = app(PROJECT);
+    let mut files = Followed::new(&base);
+    let tail = "is not read (no local copy; remote reads to gitlab.example.com are not allowed)";
+    files.insert(
+        project("build.yml", None),
+        "teama/ci-lib:build.yml",
+        Err(tail.into()),
+    );
+    assert_eq!(
+        rows(&files, &inputs()),
+        [skipped(
+            7,
+            &format!("include teama/ci-lib:build.yml {tail}")
+        )]
+    );
+    // A component: the last recorded alternative's tail (the first said 404).
+    let base = app(COMPONENT);
+    let mut files = Followed::new(&base);
+    let label = "gitlab.example.com/g/p/c@1.0.0";
+    let a = "could not be read (HTTP 404)";
+    let b = "could not be read (HTTP 403)";
+    files.insert(template("templates/c.yml"), label, Err(a.into()));
+    assert_eq!(
+        rows(&files, &inputs()),
+        [skipped(6, &format!("include {label} {a}"))]
+    );
+    files.insert(template("templates/c/template.yml"), label, Err(b.into()));
+    assert_eq!(
+        rows(&files, &inputs()),
+        [skipped(6, &format!("include {label} {b}"))]
+    );
+}
+
+#[test]
+fn unrecorded_with_switch_on_says_limit() {
+    // D513: with the switch on, nothing recorded is the include limit,
+    // never the `api-includes = false` text.
+    let inputs = Inputs {
+        api_includes: true,
+        ..inputs()
+    };
+    for (entry, label, line) in [
+        (PROJECT, "teama/ci-lib:build.yml", 7),
+        (COMPONENT, "gitlab.example.com/g/p/c@1.0.0", 6),
+    ] {
+        let files = app(entry);
+        assert_eq!(
+            rows(&files, &inputs),
+            [skipped(
+                line,
+                &format!("include {label} could not be read (include limit 150 reached)")
+            )]
+        );
+    }
+}

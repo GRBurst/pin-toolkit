@@ -409,6 +409,8 @@ pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
         } else {
             NoMatch::GitLab
         },
+        follow: env.follow,
+        api_includes: env.api_includes,
         ..Inputs::new(predefined::computed(&facts_of(env)))
     }
 }

@@ -69,13 +69,19 @@ pub struct Root {
 }
 
 /// What `evaluate` reads besides the files (V1c extends it, D294).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Inputs {
     pub computed: Computed,
     /// The plugin's `image-paths` (V1c, D334): the own-scope targets they match.
     pub image_paths: ImagePaths,
     /// What a glob include with no match does (D348); `Strict` by default.
     pub no_match: NoMatch,
+    /// `plugins.gitlab-ci.follow` (D456): external includes are followed;
+    /// on by default.
+    pub follow: bool,
+    /// `api-includes` (D456): says why an include nothing recorded is not
+    /// read; off by default.
+    pub api_includes: bool,
 }
 
 impl Inputs {
@@ -86,7 +92,15 @@ impl Inputs {
             computed,
             image_paths: ImagePaths::default(),
             no_match: NoMatch::Strict,
+            follow: true,
+            api_includes: false,
         }
+    }
+}
+
+impl Default for Inputs {
+    fn default() -> Self {
+        Self::new(Computed::default())
     }
 }
 
@@ -300,7 +314,7 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
 pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
     let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
-    let mut loader = Loader::new(files);
+    let mut loader = Loader::new(files).with_follow(inputs.follow, inputs.api_includes);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
     let main = files.get(MAIN).map(|f| f.rel.clone());
     let g = edges(&mut loader, &walked, main.as_deref(), &inputs.computed);
@@ -1420,7 +1434,11 @@ mod tests {
             match u.target {
                 Target::Image => {
                     let f = u.value.as_ref().unwrap_err();
-                    assert!(f.reason.text.ends_with("is not followed in this version"));
+                    assert!(
+                        f.reason
+                            .text
+                            .ends_with("is not read (no local copy; api-includes = false)")
+                    );
                 }
                 _ => assert!(u.value.is_ok(), "{:?}", u.value),
             }

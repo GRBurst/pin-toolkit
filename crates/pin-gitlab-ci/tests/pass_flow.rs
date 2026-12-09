@@ -761,7 +761,8 @@ async fn foreign_files_are_not_run_files_of_the_pass() {
 }
 
 /// F1 (X1 lane): `$IMG` fails in both models with a reason that quotes the
-/// include ref (`include <ref> is not followed in this version`). An edit
+/// include ref (`include <ref> is not read (no local copy; api-includes =
+/// false)`). An edit
 /// of that ref changes only the reason, so the post-check (D399) must not
 /// count the failed use as changed: the include and the literal image are
 /// written as per file, the failed use keeps its `skipped` row.
@@ -788,7 +789,7 @@ async fn f1_failed_use_beside_include_edit(test: &str, include: &str) {
     let failed = failed.unwrap_or_else(|| panic!("{test}: no $IMG row: {report:?}"));
     assert_eq!(failed.status, Status::Skipped, "{test}: {failed:?}");
     let reason = failed.reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("is not followed"), "{test}: {reason}");
+    assert!(reason.contains("is not read"), "{test}: {reason}");
 }
 
 /// F1: the component's first pin.

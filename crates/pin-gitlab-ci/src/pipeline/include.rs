@@ -1,5 +1,6 @@
 //! Header and include entries (V §6.1 Header, Local includes; D300, D317).
 
+use pin_core::follow::{External, FOLLOW_OFF};
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 use pin_core::yaml::{Doc, Tree};
@@ -202,8 +203,61 @@ pub(crate) enum Cause {
     /// followed in no mode, its files stay edges (review R-2).
     Incomplete(Vec<String>),
     Invalid,
-    /// `project`, `component`, `remote` or `template` (D301).
-    External,
+    /// The tail the follow phase stored (`is not read (…)`, `could not be
+    /// read (…)`), rendered `include <label> <tail>` (D467).
+    Phase(String),
+    /// `follow = false`: no external include is read (D457, row 43c).
+    FollowOff,
+    /// A `remote:` or `template:` include (VD51, D301's text).
+    NotFollowed,
+}
+
+/// The §6.5 server value of `computed`: the host a run file's `project:`
+/// include is addressed to; `None` when it cannot be computed.
+pub(crate) fn server_of(computed: &Computed) -> Option<String> {
+    computed.get("CI_SERVER_FQDN")?.ok()
+}
+
+impl IncTarget {
+    /// The reads this include stands for, in lookup order (D459; V §6.1):
+    /// a `project:` file at the run's §6.5 `server` (`None` at `HEAD`); a
+    /// component's `templates/<name>.yml`, then `templates/<name>/template.yml`,
+    /// at its version on its own host. Empty: not a read (local, `remote:`,
+    /// `template:`, an unknown server).
+    pub(crate) fn alternatives(&self, server: Option<&str>) -> Vec<External> {
+        let at =
+            |host: &str, project: &str, git_ref: Option<&String>, file: String| External::Project {
+                host: host.into(),
+                project: project.into(),
+                git_ref: git_ref.cloned(),
+                file,
+            };
+        match (self, server) {
+            (
+                IncTarget::Project {
+                    project,
+                    git_ref,
+                    file,
+                },
+                Some(host),
+            ) => vec![at(host, project, git_ref.as_ref(), file.clone())],
+            (
+                IncTarget::Component {
+                    host,
+                    project,
+                    name,
+                    version,
+                },
+                _,
+            ) => {
+                let v = Some(version);
+                let one = format!("templates/{name}.yml");
+                let two = format!("templates/{name}/template.yml");
+                vec![at(host, project, v, one), at(host, project, v, two)]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// What a glob include with no match does (owner round 9, D348, §F.10): the
@@ -299,9 +353,15 @@ pub(crate) fn glob_targets(
 pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
     let label = &u.label;
     let msg = match &u.cause {
-        Cause::External => {
+        Cause::NotFollowed => {
             let text = format!("include {label} is not followed in this version");
             return Skip::new(ReasonClass::Follow, text);
+        }
+        Cause::FollowOff => {
+            return Skip::new(ReasonClass::Follow, format!("include {label} {FOLLOW_OFF}"));
+        }
+        Cause::Phase(tail) => {
+            return Skip::new(ReasonClass::Follow, format!("include {label} {tail}"));
         }
         Cause::NotFound => "not found".to_owned(),
         Cause::Read(m) | Cause::Parse(m) => m.clone(),
@@ -690,7 +750,19 @@ mod tests {
                 "include a.yml cannot be followed (not a valid include entry)",
             ),
             (
-                Cause::External,
+                Cause::Phase("is not read (no local copy; api-includes = false)".into()),
+                "include a.yml is not read (no local copy; api-includes = false)",
+            ),
+            (
+                Cause::Phase("could not be read (HTTP 404)".into()),
+                "include a.yml could not be read (HTTP 404)",
+            ),
+            (
+                Cause::FollowOff,
+                "include a.yml is not followed (follow = false)",
+            ),
+            (
+                Cause::NotFollowed,
                 "include a.yml is not followed in this version",
             ),
         ];

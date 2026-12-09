@@ -546,7 +546,7 @@ fn external_include_not_followed() {
             "include:\n  - component: gitlab.com/g/p/c@1.0\nvariables:\n  X: a:1\nbuild:\n  image: $X\n",
         ),
         &lines(&[
-            ".gitlab-ci.yml:6 job build image: skip (follow) include gitlab.com/g/p/c@1.0 is not followed in this version",
+            ".gitlab-ci.yml:6 job build image: skip (follow) include gitlab.com/g/p/c@1.0 is not read (no local copy; api-includes = false)",
         ]),
     );
 }

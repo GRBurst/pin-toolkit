@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use pin_core::follow::{LIMIT, NOT_READ_OFF};
 use pin_core::origin::FileId;
 
 use super::budget;
 use super::include::{
-    Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets,
+    Cause, IncTarget, NoMatch, Unfollowable, glob_targets, includes, local_targets, server_of,
 };
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Scalar, Value, deep_merge};
@@ -94,6 +95,30 @@ impl Walk<'_, '_> {
         self.out.broken.push(Unfollowable { label, cause });
     }
 
+    /// Why an external include is not read (D457, D467, D513; §F.5 "plugin
+    /// side"): `follow = false` first, `remote:`/`template:` never followed,
+    /// else the tail the phase stored for the last alternative it tried; with
+    /// nothing stored, the switch's text, or the include limit when it is on.
+    fn external_cause(&self, target: &IncTarget) -> Cause {
+        if !self.loader.follows() {
+            return Cause::FollowOff;
+        }
+        if matches!(target, IncTarget::Remote(_) | IncTarget::Template(_)) {
+            return Cause::NotFollowed;
+        }
+        let server = server_of(self.computed);
+        match self
+            .loader
+            .unread_tail(&target.alternatives(server.as_deref()))
+        {
+            Some(tail) => Cause::Phase(tail),
+            None if !self.loader.api_includes() => {
+                Cause::Phase(format!("is not read ({NOT_READ_OFF})"))
+            }
+            None => Cause::Phase(format!("could not be read ({LIMIT})")),
+        }
+    }
+
     /// One include toward `MAX_INCLUDES`; past it, `label` is recorded and the
     /// walk stops. T43 M2: a failed or no-match entry counts too, as GitLab
     /// counts entries; a glob counts once per file it includes.
@@ -127,7 +152,8 @@ impl Walk<'_, '_> {
                 | IncTarget::Remote(_)
                 | IncTarget::Template(_) => {
                     if self.count(&inc.written) {
-                        self.broken(&inc.written, Cause::External);
+                        let cause = self.external_cause(&inc.target);
+                        self.broken(&inc.written, cause);
                     }
                     continue;
                 }
@@ -502,7 +528,7 @@ mod tests {
                     Cause::Parse(_) => "parse",
                     Cause::Empty => "empty",
                     Cause::NotMapping => "not-mapping",
-                    Cause::External => "external",
+                    Cause::NotFollowed | Cause::Phase(_) => "external",
                     Cause::Invalid => "invalid",
                     Cause::NoMatch => "no-match",
                     Cause::Outside => "outside",
