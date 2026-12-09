@@ -2657,12 +2657,12 @@ mod tests {
     /// `<<` segment of every node (the review's 40 KB shape, 250 levels, took
     /// 7.6 s in release). Also ≈ 200 KB at 50 levels. The work runs on a
     /// thread so a quadratic one fails after the bound instead of after
-    /// minutes. The bound is 20 s: linear takes ≈ 0.75 s, so load does not
-    /// reach it; the quadratic 250-level shape takes ≈ 38 s of CPU in a
-    /// debug build.
+    /// minutes. The bound is 20 s: linear takes ≈ 1.6 s of CPU (the 250-level
+    /// shape, 12 000 keys ≈ 120 KB), so load does not reach it; the quadratic
+    /// one takes ≈ 98 s of CPU there (debug build), ≈ 5 times the bound.
     #[test]
     fn merge_scan_is_linear() {
-        for (depth, keys, size) in [(250, 4_000, 40_000), (50, 20_000, 200_000)] {
+        for (depth, keys, size) in [(250, 12_000, 100_000), (50, 20_000, 200_000)] {
             let keys: Vec<String> = (0..keys).map(|i| format!("k{i}: 1")).collect();
             let t = format!(
                 "x: {}{{{}}}{}\n",
