@@ -218,6 +218,8 @@ pub mod name {
     /// The remote-read switch `api-sources` (its key: `plugins.gitlab-ci.api-sources`; D481).
     pub const API_SOURCES: &str = "api-sources";
     pub const GITLAB_CI_API_SOURCES: &str = "plugins.gitlab-ci.api-sources";
+    /// One `[plugins.gitlab-ci.sources]` entry (D479).
+    pub const GITLAB_CI_SOURCES: &str = "plugins.gitlab-ci.sources.<project>";
     pub const SEND_FOLLOWED_TEXT: &str = "send-followed-text";
     pub const REPO_REMOTE_READS_MODE: &str = "repo-remote-reads.mode";
     pub const REPO_REMOTE_READS_ALLOW: &str = "repo-remote-reads.allow";
@@ -661,6 +663,16 @@ pub static KEYS: &[Key] = &[
     .env("PIN_TOOLKIT_API_SOURCES")
     .flags(&["--api-sources", "--no-api-sources"])
     .class(Class::Leak),
+    // D479, D480, VD74: per project key; a repository file names URLs only (S27).
+    Key::new(
+        name::GITLAB_CI_SOURCES,
+        Kind::Url,
+        Dflt::Unset,
+        G.or(R),
+        "URL of a project's GitLab source, or a local path (global config only)",
+    )
+    .class(Class::Leak)
+    .merge(Merge::Replace),
     // P §11.5, §11.6: global only; the one text that may reach a registry
     // from a followed file.
     Key::new(
@@ -1251,6 +1263,7 @@ mod tests {
         "plugins.<id>.follow",
         "plugins.gitlab-ci.api-includes",
         "plugins.gitlab-ci.api-sources",
+        "plugins.gitlab-ci.sources.<project>",
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
         "plugins.gitlab-ci.strict-resolution",
@@ -1308,7 +1321,7 @@ mod tests {
     }
 
     fn kebab(seg: &str) -> bool {
-        let template = ["<host>", "<id>", "<kind>", "<name>"].contains(&seg);
+        let template = ["<host>", "<id>", "<kind>", "<name>", "<project>"].contains(&seg);
         let word = |w: &str| {
             !w.is_empty()
                 && w.bytes()

@@ -66,6 +66,20 @@
           ],
           "x-pin-merge": "last"
         },
+        "sources": {
+          "additionalProperties": {
+            "description": "URL of a project's GitLab source, or a local path (global config only)",
+            "type": "string",
+            "x-pin-class": "leak",
+            "x-pin-flags": [],
+            "x-pin-layers": [
+              "global",
+              "repo"
+            ],
+            "x-pin-merge": "replace"
+          },
+          "type": "object"
+        },
         "strict-resolution": {
           "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
           "type": "boolean",

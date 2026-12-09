@@ -146,6 +146,7 @@ in
           send-followed-text = nullOpt lib.types.bool "Look up uses whose text comes from followed files even when the registry is not trusted (default false; a trust warning names the hosts).";
           plugins.gitlab-ci.api-includes = nullOpt lib.types.bool "Read included files of other projects through the GitLab Files API (default false).";
           plugins.gitlab-ci.api-sources = nullOpt lib.types.bool "Read included files through the URL entries of [plugins.gitlab-ci.sources] (default false).";
+          plugins.gitlab-ci.sources = nullOpt (lib.types.attrsOf lib.types.str) "Per project path: the URL of its GitLab source, or a local path.";
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
           "repo-remote-reads" = {
             mode = nullOpt (lib.types.enum [ "allow" "ask" "ask-once" "deny" ]) "What a repository's own config may switch on (remote reads): allow (default), ask, ask-once or deny.";

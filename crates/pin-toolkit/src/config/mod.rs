@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pin_core::diag::Level;
+use pin_core::follow::Slot;
 use pin_core::keys;
 use pin_core::moved::{MoveAction, MovedSpec, RuleSpec};
 use pin_core::plugin::ImagePaths;
@@ -328,7 +329,7 @@ pub struct Effective {
     pub api_includes: bool,
     /// `plugins.gitlab-ci.api-sources` (D481): `sources` URL entries are read.
     pub api_sources: bool,
-    /// `[plugins.gitlab-ci.sources]` per slot (D472; T14 folds them).
+    /// `[plugins.gitlab-ci.sources]` per slot, nearest layer per key (D472).
     pub sources: EffSources,
     /// `send-followed-text` (P §11.5): text of followed files may reach an
     /// untrusted registry.
@@ -433,7 +434,7 @@ impl Effective {
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
             api_sources: acc.api_sources.unwrap_or(defaults::API_SOURCES),
-            sources: EffSources::default(),
+            sources: fold_sources(layers),
             send_followed_text: acc
                 .send_followed_text
                 .unwrap_or(defaults::SEND_FOLLOWED_TEXT),
@@ -835,6 +836,39 @@ pub fn state_path(env: &BTreeMap<String, String>) -> Option<(PathBuf, Origin)> {
 pub struct EffSources {
     pub repo: BTreeMap<String, (String, value::SourceValue)>,
     pub trusted: BTreeMap<String, (String, value::SourceValue, Origin)>,
+}
+
+/// The `[plugins.gitlab-ci.sources]` slot of a layer of `origin` (D472);
+/// `None`: the layer cannot set the table. Exhaustive, no `_`: a new
+/// `Origin` (M-G's group layer) must decide here (§N).
+fn slot_of(o: Origin) -> Option<Slot> {
+    match o {
+        Origin::Repo => Some(Slot::Repo),
+        Origin::Global => Some(Slot::Trusted),
+        Origin::Default | Origin::Env | Origin::Cli => None,
+    }
+}
+
+/// The effective `sources` of `layers` (lowest first): per slot and folded
+/// key the nearest layer's entry (V §9 "merge per key", D472).
+fn fold_sources(layers: &[Layer]) -> EffSources {
+    let mut out = EffSources::default();
+    for l in layers.iter().rev() {
+        for (key, (written, v)) in &l.sources {
+            match slot_of(l.origin) {
+                Some(Slot::Repo) => {
+                    let entry = (written.clone(), v.clone());
+                    out.repo.entry(key.clone()).or_insert(entry);
+                }
+                Some(Slot::Trusted) => {
+                    let entry = (written.clone(), v.clone(), l.origin);
+                    out.trusted.entry(key.clone()).or_insert(entry);
+                }
+                None => {}
+            }
+        }
+    }
+    out
 }
 
 /// Where a configuration value comes from (`config show --origin`): the
@@ -2368,6 +2402,91 @@ mod tests {
         );
     }
 
+    /// A layer of `origin` with the `sources` entries `(key, value)`, folded as
+    /// `value::sources_table` folds them.
+    fn with_sources(origin: Origin, entries: &[(&str, value::SourceValue)]) -> Layer {
+        let entry = |(k, v): &(&str, value::SourceValue)| {
+            (k.to_ascii_lowercase(), (k.to_string(), v.clone()))
+        };
+        Layer {
+            origin,
+            sources: entries.iter().map(entry).collect(),
+            ..Layer::default()
+        }
+    }
+
+    fn source_url(project: &str) -> value::SourceValue {
+        value::SourceValue::Url {
+            host: "gitlab.example.com".into(),
+            project: project.into(),
+        }
+    }
+
+    /// V1e1b.T14 (V §9 "merge per key", D472): per slot and folded key the
+    /// nearest layer's entry wins; the other keys of a lower layer stay.
+    #[test]
+    fn sources_merge_per_key_nearest() {
+        use value::SourceValue::Local;
+        let low = with_sources(
+            Origin::Global,
+            &[
+                ("a/b", Local("/low/ab".into())),
+                ("c/d", Local("/low/cd".into())),
+            ],
+        );
+        let high = with_sources(Origin::Global, &[("A/b", Local("/high/ab".into()))]);
+        let repo_low = with_sources(Origin::Repo, &[("e/f", source_url("low/ef"))]);
+        let repo_high = with_sources(
+            Origin::Repo,
+            &[("E/F", source_url("high/ef")), ("g/h", source_url("g/h"))],
+        );
+        let eff = Effective::fold(&[low, high, repo_low, repo_high]);
+        let trusted = |k: &str, v: &str| {
+            let entry = (k.to_string(), Local(v.into()), Origin::Global);
+            (k.to_ascii_lowercase(), entry)
+        };
+        let want: BTreeMap<_, _> = [trusted("A/b", "/high/ab"), trusted("c/d", "/low/cd")].into();
+        assert_eq!(eff.sources.trusted, want);
+        let repo = |k: &str, p: &str| (k.to_ascii_lowercase(), (k.to_string(), source_url(p)));
+        let want: BTreeMap<_, _> = [repo("E/F", "high/ef"), repo("g/h", "g/h")].into();
+        assert_eq!(eff.sources.repo, want);
+    }
+
+    /// V1e1b.T14 (D472, row 73): a repository entry does not replace the
+    /// global entry of the same project, each keeps its slot; layers of no
+    /// slot (`slot_of` → `None`) add nothing.
+    #[test]
+    fn sources_repo_keeps_trusted_slot() {
+        use value::SourceValue::Local;
+        let global = with_sources(Origin::Global, &[("Team/Lib", Local("/src/lib".into()))]);
+        let repo = with_sources(Origin::Repo, &[("team/lib", source_url("team/lib"))]);
+        let stray = |o| with_sources(o, &[("x/y", source_url("x/y"))]);
+        let layers = [
+            stray(Origin::Default),
+            global,
+            repo,
+            stray(Origin::Env),
+            stray(Origin::Cli),
+        ];
+        let eff = Effective::fold(&layers);
+        let trusted = (
+            "Team/Lib".to_string(),
+            Local("/src/lib".into()),
+            Origin::Global,
+        );
+        assert_eq!(
+            eff.sources.trusted,
+            [("team/lib".to_string(), trusted)].into()
+        );
+        let repo = ("team/lib".to_string(), source_url("team/lib"));
+        assert_eq!(eff.sources.repo, [("team/lib".to_string(), repo)].into());
+        assert_eq!(slot_of(Origin::Repo), Some(Slot::Repo));
+        assert_eq!(slot_of(Origin::Global), Some(Slot::Trusted));
+        for o in [Origin::Default, Origin::Env, Origin::Cli] {
+            assert_eq!(slot_of(o), None, "{o}");
+        }
+    }
+
     /// The built-in moved-tag settings are pin-core's constants (D80).
     #[test]
     fn fold_moved_defaults_are_the_constants() {
@@ -2537,6 +2656,7 @@ mod tests {
             ("plugins.<id>.follow", Last),
             ("plugins.gitlab-ci.api-includes", Last),
             ("plugins.gitlab-ci.api-sources", Last),
+            ("plugins.gitlab-ci.sources.<project>", Replace),
             ("send-followed-text", Last),
             ("repo-remote-reads.mode", Last),
             ("repo-remote-reads.allow", Never),
@@ -2765,6 +2885,22 @@ mod tests {
                     let options = e.plugins["helm"].options.as_ref();
                     let aliases = options.and_then(|o| o.get("aliases")?.as_table().cloned());
                     aliases.map_or_else(Vec::new, |t| t.keys().cloned().collect())
+                },
+            },
+            // Replace per project key (V §9): the items are one project's
+            // value; `sources_merge_per_key_nearest` covers several keys.
+            Coll {
+                name: keys::name::GITLAB_CI_SOURCES,
+                set: |l, items| {
+                    let v = value::SourceValue::Local(items.join(" "));
+                    l.origin = Origin::Global;
+                    l.sources = [("g/p".to_string(), ("g/p".to_string(), v))].into();
+                },
+                get: |e| match e.sources.trusted.get("g/p") {
+                    Some((_, value::SourceValue::Local(p), _)) => {
+                        p.split(' ').map(String::from).collect()
+                    }
+                    _ => Vec::new(),
                 },
             },
         ]);

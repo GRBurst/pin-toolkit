@@ -15,6 +15,7 @@
 //! first, the order the patterns concatenate in), joined by `+`.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt::Display;
 
 use pin_core::keys::{self, name};
@@ -27,6 +28,7 @@ use pin_core::run::{AgePolicy, Undated};
 use pin_core::term::is_unsafe;
 
 use crate::config::global::HostBinding;
+use crate::config::value::SourceValue;
 use crate::config::{self, Effective, Layer, Loaded, Origin, PluginLayer, origin_of, origins_of};
 use crate::defaults;
 use crate::enable::{files, selection};
@@ -579,6 +581,7 @@ fn plugin(
         if built.is_some() || sources != Origin::Default {
             out.push(name::GITLAB_CI_API_SOURCES, l.eff.api_sources, sources);
         }
+        source_entries(out, &l.eff.sources);
     }
     // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
     // built helm, else only when a layer sets it.
@@ -599,6 +602,26 @@ fn plugin(
             value,
             options,
         );
+    }
+}
+
+/// Each effective `[plugins.gitlab-ci.sources]` entry (D485, VD74: the one
+/// place its value is printed): by folded key, the global entry before the
+/// repository's; the key as written, a URL as `https://<host>/<project>`.
+fn source_entries(out: &mut Lines, s: &config::EffSources) {
+    let text = |v: &SourceValue| match v {
+        SourceValue::Url { host, project } => format!("https://{host}/{project}"),
+        SourceValue::Local(path) => path.clone(),
+    };
+    let k = |written: &str| key(name::GITLAB_CI_SOURCES, &[written]);
+    let keys: BTreeSet<&String> = s.trusted.keys().chain(s.repo.keys()).collect();
+    for folded in keys {
+        if let Some((written, v, origin)) = s.trusted.get(folded) {
+            out.push(&k(written), text(v), *origin);
+        }
+        if let Some((written, v)) = s.repo.get(folded) {
+            out.push(&k(written), text(v), Origin::Repo);
+        }
     }
 }
 
@@ -1860,6 +1883,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// V1e1b.T14 (D485, VD74): each effective `[plugins.gitlab-ci.sources]`
+    /// entry, both slots, key as written, value and origin; the one place
+    /// the value is printed.
+    #[cfg(feature = "gitlab-ci")]
+    #[test]
+    fn config_show_sources_lines() {
+        use crate::config::value::SourceValue::{Local, Url};
+        let url = |host: &str, project: &str| Url {
+            host: host.into(),
+            project: project.into(),
+        };
+        let sources = |origin, entries: Vec<(&str, crate::config::value::SourceValue)>| {
+            layer_of(|l| {
+                l.origin = origin;
+                l.sources = (entries.into_iter())
+                    .map(|(k, v)| (k.to_ascii_lowercase(), (k.to_string(), v)))
+                    .collect();
+            })
+        };
+        let global = sources(
+            Origin::Global,
+            vec![
+                ("Team/Lib", Local("/src/team lib".into())),
+                ("g/p", url("gitlab.example.com:8443", "g/p")),
+            ],
+        );
+        let repo = sources(Origin::Repo, vec![("G/P", url("other.example", "x/Y"))]);
+        let l = loaded(
+            None,
+            None,
+            vec![(Origin::Global, global), (Origin::Repo, repo)],
+        );
+        let want = [
+            r#"plugins.gitlab-ci.sources."g/p" = "https://gitlab.example.com:8443/g/p"  # global"#,
+            r#"plugins.gitlab-ci.sources."G/P" = "https://other.example/x/Y"  # repo"#,
+            r#"plugins.gitlab-ci.sources."Team/Lib" = "/src/team lib"  # global"#,
+        ];
+        let text = render(&l, "gitlab.com", true);
+        assert_eq!(under(&text, "plugins.gitlab-ci.sources."), want);
+        for line in want {
+            assert_eq!(key_of(line).name, name::GITLAB_CI_SOURCES, "{line}");
+        }
+        let plain = render(&l, "gitlab.com", false);
+        let want: Vec<&str> = want
+            .iter()
+            .map(|w| w.split("  # ").next().unwrap())
+            .collect();
+        assert_eq!(under(&plain, "plugins.gitlab-ci.sources."), want);
+        let none = loaded(None, None, vec![(Origin::Global, Layer::default())]);
+        let text = render(&none, "gitlab.com", true);
+        assert!(
+            under(&text, "plugins.gitlab-ci.sources").is_empty(),
+            "{text}"
+        );
     }
 
     /// Plugin options and the `[hosts]` map are replaced as a whole by the

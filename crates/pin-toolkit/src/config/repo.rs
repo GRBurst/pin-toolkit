@@ -279,7 +279,6 @@ struct GitlabCiTable {
     api_sources: Option<bool>,
     /// D479: `"group/project" = "<url>"` (URLs only here, S27).
     #[serde(default)]
-    #[schemars(skip)] // build-up: V1e1b.T14 (its registry row and schema)
     sources: BTreeMap<String, String>,
 }
 
