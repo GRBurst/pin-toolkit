@@ -1157,4 +1157,31 @@ mod tests {
         assert_eq!(got.id, id);
         assert!(std::ptr::eq(o.external(&old, false).expect("old key"), got));
     }
+
+    /// D560, D575 (T19c, spot check L2, probe P2-sha): step 7's aliases
+    /// are edits of run files, so they never answer a lookup of a key
+    /// written in a followed file: the run file includes `v1.0`, the pin
+    /// edits it to the commit, and the followed file's own include of that
+    /// commit keeps its own read.
+    #[test]
+    fn overlay_alias_run_files_only() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let at = |git_ref: String| External::Project {
+            host: "gitlab.example.com".into(),
+            project: "teama/shared".into(),
+            git_ref: Some(git_ref),
+            file: "x.yml".into(),
+        };
+        let (old, new) = (at("v1.0".into()), at("a".repeat(40)));
+        let label = "project:teama/shared:x.yml";
+        f.insert(old.clone(), false, label, Ok(Arc::from("run\n")));
+        let nested = f.insert(new.clone(), true, label, Ok(Arc::from("nested\n")));
+        let o = Overlay::new(&f, &[]).with_aliases(BTreeMap::from([(new.clone(), old)]));
+        let got = o
+            .external(&new, true)
+            .expect("the followed file's own read");
+        assert_eq!(got.id, nested);
+        assert_eq!(got.text.as_deref(), Ok("nested\n"));
+    }
 }

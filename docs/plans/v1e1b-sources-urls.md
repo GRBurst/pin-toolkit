@@ -319,6 +319,12 @@ and targets.
   (tests/sources_api.rs; URL `https://gitlab.example.com/jdoe-private/ci-lib`, `remote-read-paths = ["teama"]`, `-v
   --api-sources`: the exact note; stderr holds neither the host nor `jdoe`; no Files API request).
   files: crates/pin-core/src/follow.rs, crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` && TT route_prefix_passed_over && OPT0 · check: `grep -q 'fn row91_sources_note_names_entry_only' crates/pin-toolkit/tests/sources_api.rs` · depends: T19a
+- [x] V1e1b.T19c: Spot check (fix-a) L2: D575's step-7 rule had no committed test. `Overlay::external` aliases
+  (D560) answer run-file keys only; a key written in a followed file is never aliased. Test only, a pin-core unit
+  test (the reviewer's probe P2-sha at its cheapest): `overlay_alias_run_files_only` (`files.rs`; the run file's
+  `teama/shared@v1.0`, the followed file's own `@<hex40>` read, the alias `hex40 -> v1.0`: the followed lookup of
+  `hex40` keeps its own file). Plant: alias both scopes (`true | false => self.aliases.get(e)…`) → red (`None`).
+  files: crates/pin-core/src/files.rs · verify: TC overlay_alias · check: `grep -q 'fn overlay_alias_run_files_only' crates/pin-core/src/files.rs` · depends: T19b
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2 first, then A3 ∥ A4): test-only lanes; the planted violation is each task's
 red; lane controls §G.3. Each lane owns one new test file and its fixtures, named per lane (rev. 2 L9):
