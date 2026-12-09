@@ -582,9 +582,8 @@ fn show_extras(
     );
     let pr = Project::new(p, root.to_path_buf(), Ok(loaded.clone()));
     let ctx = gate::HostCtx::of(loaded, &run_eff, &pr, &auth.primary, &p.env);
-    let id = gate::identity(&pr);
     show::Extras {
-        annotation: gate::preview(loaded, &ctx, &g, id.as_ref(), diag),
+        annotation: gate::preview(loaded, &ctx, &g, &pr, diag),
         notice: gate::notice_count(&g, &run_eff.remote_allow, &run_eff.remote_deny, diag),
     }
 }

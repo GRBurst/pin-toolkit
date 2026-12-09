@@ -192,6 +192,18 @@ pub struct GateInputs<'a> {
     pub ci: bool,
 }
 
+/// D469 (N1): the step of a project without identity (D274). Its raw
+/// canonical `root` and `origin` (`""` without one) name it for the deny
+/// entries only; allow entries and remembered answers never name it.
+pub fn decide_unidentified(root: &Path, origin: &str, r: &Request, g: &GateInputs) -> Step {
+    let raw = Identity {
+        root: root.to_path_buf(),
+        origin: origin.to_string(),
+    };
+    let none = GateInputs { allow: &[], ..*g };
+    decide(&raw, r, &none, Vec::new)
+}
+
 /// What decided: the mode, a global entry or a remembered answer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Why {
@@ -1534,5 +1546,30 @@ mod tests {
         }
         let loose = parse(ROOT, "", Answer::Never, None, None, date);
         assert_eq!(loose.map(|m| m.id), Ok(id(ROOT, "")));
+    }
+
+    /// D469 (N1): a root-only deny entry applies to a project without
+    /// identity (D274), matched on its raw canonical root and no origin.
+    #[test]
+    fn deny_root_entry_applies_without_identity() {
+        let deny = vec![entry(None, None, None)];
+        let g = inputs((Allow, Global), &[], &deny, false);
+        let r = request(&[NAMES[0]], &[HOSTS[0]]);
+        let step = decide_unidentified(Path::new(ROOT), "", &r, &g);
+        assert_eq!(step, Step::Denied(Why::Global));
+    }
+
+    /// D469 (N1): another deny entry (its origin, its reads or hosts)
+    /// applies to a project without identity when it names its raw origin.
+    #[test]
+    fn deny_other_entry_applies_without_identity() {
+        let deny = vec![entry(Some(ORIGIN), Some(strings(&[NAMES[0]])), None)];
+        let g = inputs((Allow, Global), &[], &deny, false);
+        let r = request(&[NAMES[0]], &[HOSTS[0]]);
+        let step = decide_unidentified(Path::new(ROOT), ORIGIN, &r, &g);
+        assert_eq!(step, Step::Denied(Why::Global));
+        // Another origin is not named by it.
+        let other = decide_unidentified(Path::new(ROOT), "x.example/g/b", &r, &g);
+        assert_eq!(other, Step::Allowed(Why::Mode));
     }
 }

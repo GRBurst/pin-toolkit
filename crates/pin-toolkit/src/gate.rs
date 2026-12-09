@@ -17,7 +17,8 @@ use pin_core::git::Remote;
 use pin_core::keys::name;
 use pin_core::policy::remote_gate::{
     Answer, Entry, GateInputs, GateMode, Identity, ModeSource, REMOTE_READ_SWITCHES, Remembered,
-    RemoteRead, Reply, Request, Step, Why, decide, identity_origin, in_config, widened,
+    RemoteRead, Reply, Request, Step, Why, decide, decide_unidentified, identity_origin, in_config,
+    widened,
 };
 use pin_core::policy::{OwnPath, OwnPathInputs, RemoteReads, derive_own_path};
 use pin_core::registry_host::host_key;
@@ -389,21 +390,11 @@ pub fn apply(
             continue;
         };
         let id = identity(pr);
+        let (root, origin) = raw_identity(pr);
         let step = match &id {
             Some(id) => decide(id, &req, &g.inputs(), || g.remembered(diag)),
-            // D274: no identity, so no entry and no state can name it.
-            None => {
-                let empty = GateInputs {
-                    allow: &[],
-                    deny: &[],
-                    ..g.inputs()
-                };
-                decide(&placeholder(pr), &req, &empty, Vec::new)
-            }
-        };
-        let (root, origin) = match &id {
-            Some(id) => (id.root.clone(), id.origin.clone()),
-            None => raw_identity(pr),
+            // D274, D469: no identity; only the deny entries name it, by its raw identity.
+            None => decide_unidentified(&root, &origin, &req, &g.inputs()),
         };
         let shown = Shown {
             id: id.as_ref(),
@@ -426,15 +417,6 @@ pub fn apply(
     }
 }
 
-/// The identity `decide` gets when the project has none (D274): its root
-/// and no origin; it matches no entry, as the entry lists are empty.
-fn placeholder(pr: &Project) -> Identity {
-    Identity {
-        root: pr.root.clone(),
-        origin: String::new(),
-    }
-}
-
 /// What the gate would decide for the project of `l` (`ctx` its host
 /// context, `id` its identity, [`identity`]), as `config show` annotates
 /// the widened switch (P §6.6, §9.10; D256, D265, F.29): the same
@@ -446,24 +428,16 @@ pub fn preview(
     l: &Loaded,
     ctx: &HostCtx,
     g: &RunGate,
-    id: Option<&Identity>,
+    pr: &Project,
     diag: &Diagnostics,
 ) -> Option<String> {
     let (_, req) = request(l, ctx, SWITCH_FIELDS)?;
-    let step = match id {
-        Some(id) => decide(id, &req, &g.inputs(), || g.remembered(diag)),
-        // D274: no identity, so no entry and no state can name it.
+    let step = match identity(pr) {
+        Some(id) => decide(&id, &req, &g.inputs(), || g.remembered(diag)),
+        // D274, D469: no identity; only the deny entries name it.
         None => {
-            let empty = GateInputs {
-                allow: &[],
-                deny: &[],
-                ..g.inputs()
-            };
-            let nobody = Identity {
-                root: PathBuf::new(),
-                origin: String::new(),
-            };
-            decide(&nobody, &req, &empty, Vec::new)
+            let (root, origin) = raw_identity(pr);
+            decide_unidentified(&root, &origin, &req, &g.inputs())
         }
     };
     let path = |why: &Why| escape(&why_path(g, why)).into_owned();
