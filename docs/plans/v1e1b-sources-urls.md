@@ -413,7 +413,7 @@ fixture into its own directory, never edit it.
   of `auth_for_key(a.host())` (`run/remote.rs:44`) → `sources_token_bound_to_url_host_only` red (the mirror stub sees the
   primary's token).
   files: crates/pin-toolkit/tests/sources_guard.rs · verify: TT sources_token && TT sources_job && OPT0 · check: `grep -q 'fn sources_token_bound_to_url_host_only' crates/pin-toolkit/tests/sources_guard.rs` · depends: T24
-- [ ] V1e1b.T26: Redirects (PD71, VD76, D474 rev. 2, row 91). `sources_url_301_project_moved` (one request to the URL
+- [x] V1e1b.T26: Redirects (PD71, VD76, D474 rev. 2, row 91). `sources_url_301_project_moved` (one request to the URL
   host; the note `sources entry teama/ci-lib (repository config) is not used (project moved)`; no request to the redirect
   target; with `--api-includes` one request to the include host, which then decides; without it row 82's note and no
   second request). Planted: a client that follows redirects for URL reads → `sources_url_301_project_moved` red (a

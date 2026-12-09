@@ -949,3 +949,128 @@ async fn sources_anonymous_hint() {
     assert!(hint.iter().all(|l| !l.contains(MIRROR)), "{hint:?}");
     assert_no_token("hint", &r, &[PRIMARY_TOKEN]);
 }
+
+// ---------------------------------------------------------------------------
+// T26: redirects (PD71, VD76, D474 rev. 2, row 91)
+// ---------------------------------------------------------------------------
+
+/// The run file of the redirect scenes: its variable comes from the lib.
+const MOVED_APP: &str = "include:
+  - project: teama/ci-lib
+    ref: v1.0
+    file: templates/lib.yml
+app:
+  image: registry.example.com/teama/app:$A
+";
+
+/// The `moved` scene: `teama/ci-lib` mapped to `MIRROR`, whose reads answer
+/// `301` (to `moved.example.com`); the primary may or may not serve the lib.
+fn moved_scene(name: &str) -> Scene {
+    let repo = format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{MIRROR}\"]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{MIRROR}/teama/ci-lib\"\n"
+    );
+    let files = vec![
+        (".gitlab-ci.yml".to_string(), MOVED_APP.to_string()),
+        (".pin-toolkit.toml".to_string(), repo),
+    ];
+    Scene::new(name, &files, &(host_on(PRIMARY) + &host_on(MIRROR)))
+}
+
+/// The lib on `host` (the primary: the include host that decides).
+fn lib_on(host: &str) -> Vec<Served> {
+    let text = "variables:\n  A: \"1\"\n";
+    let lib = (host.to_string(), "teama/ci-lib".to_string());
+    vec![(
+        lib.0,
+        lib.1,
+        "templates/lib.yml".to_string(),
+        text.to_string(),
+    )]
+}
+
+/// The URL host's read: its 301 passes the entry over (row 91's
+/// `project moved`), no redirect is followed (the target host gets no
+/// request, and no output names it) and the include goes to the next
+/// source: with `--api-includes` the include host is asked, once, and
+/// decides; without it row 82's note and no second request.
+#[tokio::test]
+async fn sources_url_301_project_moved() {
+    let moved = [(MIRROR, "teama/ci-lib")];
+    let note = "pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used (project moved)";
+    let row82 = "include teama/ci-lib@v1.0:templates/lib.yml is not read (no local copy; api-includes = false)";
+    let url_read = format!(
+        "GET /gl/{MIRROR}/projects/teama%2Fci-lib/repository/files/templates%2Flib.yml/raw"
+    );
+    let own_read = format!(
+        "GET /gl/{PRIMARY}/projects/teama%2Fci-lib/repository/files/templates%2Flib.yml/raw"
+    );
+    // (the lib is served by the include host, whether it is asked or not)
+    for (includes, served, reads) in [
+        (false, lib_on(PRIMARY), vec![url_read.clone()]),
+        (
+            true,
+            lib_on(PRIMARY),
+            vec![own_read.clone(), url_read.clone()],
+        ),
+        (true, vec![], vec![own_read.clone(), url_read.clone()]),
+    ] {
+        let s = moved_scene("301");
+        let mut argv = vec!["-v", "--debug", "--check", "--api-sources"];
+        argv.extend(includes.then_some("--api-includes"));
+        let o = Opts {
+            argv: &argv,
+            moved: &moved,
+            ..Opts::default()
+        };
+        let decides = served.is_empty();
+        let r = run(&s, served, o).await;
+        let what = format!("includes={includes} decides={decides}");
+        assert_no_marker(&r.run);
+        let mut got: Vec<String> = r.files_api().iter().map(|q| q.line.clone()).collect();
+        got.sort();
+        let mut want = reads.clone();
+        want.sort();
+        assert_eq!(got, want, "{what}: {:?}", r.seen);
+        // The redirect target is never asked, never printed.
+        assert!(
+            r.gitlab("moved.example.com").is_empty(),
+            "{what}: {:?}",
+            r.seen
+        );
+        for (name, text) in sinks(&r) {
+            assert!(
+                !text.contains("moved.example.com"),
+                "{what}: {name}:\n{text}"
+            );
+        }
+        assert_eq!(
+            lines_with(r.stderr(), "sources entry"),
+            [note],
+            "{what}: {}",
+            r.stderr()
+        );
+        let redirected = lines_with(r.stderr(), "-> 301");
+        assert_eq!(redirected.len(), 1, "{what}: {}", r.stderr());
+        let warnings = lines_with(r.stderr(), "warning: ");
+        if !includes {
+            // Row 82's note, no warning, no second request.
+            assert!(r.stderr().contains(row82), "{what}: {}", r.stderr());
+            assert_eq!(warnings, Vec::<String>::new(), "{what}");
+        } else if decides {
+            // The include host decides: its 404 is the include's warning.
+            assert_eq!(warnings.len(), 1, "{what}: {}", r.stderr());
+            assert!(
+                warnings[0]
+                    .contains("teama/ci-lib@v1.0:templates/lib.yml could not be read (HTTP 404"),
+                "{what}: {warnings:?}"
+            );
+        } else {
+            // The include host serves the lib: it is read, nothing to warn.
+            assert_eq!(warnings, Vec::<String>::new(), "{what}: {}", r.stderr());
+            assert!(!r.stderr().contains("could not be read"), "{what}");
+            let read = "$A is defined in teama/ci-lib@v1.0:templates/lib.yml, an external include (read only)";
+            assert!(r.stdout().contains(read), "{what}: {}", r.stdout());
+        }
+    }
+}
