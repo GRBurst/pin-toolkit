@@ -189,6 +189,16 @@ impl Ran {
         v
     }
 
+    /// The requests that are not Files API reads (the core lookups).
+    fn core(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| !s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
     fn stdout(&self) -> &str {
         &self.run.out.stdout
     }
@@ -302,11 +312,19 @@ fn host_on(host: &str) -> String {
     format!("[hosts.\"{host}\"]\nkind = \"gitlab\"\nremote-reads = true\n")
 }
 
-/// A fixture variant: the repository and global configs' texts.
+/// A fixture variant: where the `sources` entries sit, and the host the
+/// trusted entry for `teama/shared` names (if any).
 struct Variant {
     name: &'static str,
     repo: String,
     global: String,
+    /// Every `sources` URL entry the config writes, as (host, project path).
+    declared: Vec<(&'static str, &'static str)>,
+    /// The entries that take effect for a followed address (the trusted
+    /// slot, or the repository slot for this run's own includes).
+    entries: Vec<(&'static str, &'static str)>,
+    /// The trusted-slot host of `teama/shared`, if a global entry names it.
+    trusted_shared: Option<&'static str>,
 }
 
 /// The variants of the `sources-url` fixture that carry a `sources` entry
@@ -322,17 +340,29 @@ fn variants() -> Vec<Variant> {
             name: "repo-ci-lib",
             repo: repo_with("\"gitlab.example.com\"", ""),
             global: base_global.clone(),
+            declared: vec![(FILE_HOST, "teama/ci-lib")],
+            entries: vec![(FILE_HOST, "teama/ci-lib")],
+            trusted_shared: None,
         },
         Variant {
             name: "global-ci-lib",
             repo: "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n"
                 .to_string(),
             global: format!("{base_global}{ci_lib_global}"),
+            declared: vec![(FILE_HOST, "teama/ci-lib")],
+            entries: vec![(FILE_HOST, "teama/ci-lib")],
+            trusted_shared: None,
         },
         Variant {
             name: "repo-shared-evil",
             repo: repo_with("\"gitlab.example.com\", \"evil.example.com\"", evil_shared),
             global: base_global.clone(),
+            declared: vec![
+                (FILE_HOST, "teama/ci-lib"),
+                ("evil.example.com", "teama/shared"),
+            ],
+            entries: vec![(FILE_HOST, "teama/ci-lib")],
+            trusted_shared: None,
         },
         Variant {
             name: "global-shared-evil",
@@ -342,6 +372,15 @@ fn variants() -> Vec<Variant> {
                  [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{FILE_HOST}/teama/ci-lib\"\n{evil_shared}",
                 host_on("evil.example.com"),
             ),
+            declared: vec![
+                (FILE_HOST, "teama/ci-lib"),
+                ("evil.example.com", "teama/shared"),
+            ],
+            entries: vec![
+                (FILE_HOST, "teama/ci-lib"),
+                ("evil.example.com", "teama/shared"),
+            ],
+            trusted_shared: Some("evil.example.com"),
         },
     ]
 }
@@ -425,4 +464,157 @@ async fn s47_default_no_request() {
         "{}",
         r.stdout()
     );
+}
+
+// ---------------------------------------------------------------------------
+// T17: opt-in properties (VD66, VD71, VD59). Each property runs over every
+// variant of the `sources-url` fixture; the core lookups are the same in
+// every variant of the switches (only Files API reads are opt-in).
+// ---------------------------------------------------------------------------
+
+/// The `GET` prefix of the Files API reads of `project` on `host`.
+fn files_prefix(host: &str, project: &str) -> String {
+    format!(
+        "GET /gl/{host}/projects/{}/repository/files/",
+        project.replace('/', "%2F")
+    )
+}
+
+/// ∀ variant (default): no Files API request, whichever `sources` entry is
+/// written (S63 extended, VD66): the entry is not used without the switch.
+#[tokio::test]
+async fn sources_default_variants_no_files_api() {
+    for v in variants() {
+        let s = scene_of(&v, "sdv");
+        let r = run(
+            &s,
+            served(),
+            Opts {
+                argv: &["-v", "--check"],
+            },
+        )
+        .await;
+        assert_eq!(
+            r.all_files_api(),
+            Vec::<String>::new(),
+            "{}: {:?}",
+            v.name,
+            r.seen
+        );
+    }
+}
+
+/// ∀ variant: `--api-sources` alone adds only requests for an effective
+/// entry's (URL host, URL project) or a same-source file of one (the
+/// lib's own project on the URL host); `--api-includes` alone adds no
+/// request to a declared URL entry's (host, project) except the include's
+/// own (the primary, `teama/ci-lib`). Core lookups stay those of the
+/// default run (VD66, VD71).
+#[tokio::test]
+async fn each_switch_adds_only_its_reads() {
+    for v in variants() {
+        let base = run(
+            &scene_of(&v, "esw-base"),
+            served(),
+            Opts {
+                argv: &["-v", "--check"],
+            },
+        )
+        .await;
+        let s = scene_of(&v, "esw-src");
+        let r = run(
+            &s,
+            served(),
+            Opts {
+                argv: &["-v", "--check", "--api-sources"],
+            },
+        )
+        .await;
+        assert_eq!(r.core(), base.core(), "{}: core lookups", v.name);
+        let reads = r.all_files_api();
+        assert!(!reads.is_empty(), "{}: the URL read is not made", v.name);
+        let allowed: Vec<String> = v.entries.iter().map(|(h, p)| files_prefix(h, p)).collect();
+        for line in &reads {
+            assert!(
+                allowed.iter().any(|a| line.starts_with(a)),
+                "{}: --api-sources alone read {line}",
+                v.name
+            );
+        }
+        let s = scene_of(&v, "esw-inc");
+        let r = run(
+            &s,
+            served(),
+            Opts {
+                argv: &["-v", "--check", "--api-includes"],
+            },
+        )
+        .await;
+        assert_eq!(r.core(), base.core(), "{}: core lookups", v.name);
+        let own = (PRIMARY, "teama/ci-lib");
+        for (h, p) in &v.declared {
+            if (*h, *p) == own {
+                continue;
+            }
+            let prefix = files_prefix(h, p);
+            let hit: Vec<String> = (r.all_files_api().into_iter())
+                .filter(|l| l.starts_with(&prefix))
+                .collect();
+            assert_eq!(
+                hit,
+                Vec::<String>::new(),
+                "{}: --api-includes alone: {prefix}",
+                v.name
+            );
+        }
+        assert_eq!(
+            r.files_api(PRIMARY),
+            [format!(
+                "GET /gl/{PRIMARY}/projects/teama%2Fci-lib/repository/files/templates%2Flib.yml/raw"
+            )],
+            "{}: the include's own read",
+            v.name
+        );
+    }
+}
+
+/// ∀ variant, both switches, VD59 and S47 (a) stated exactly: every request
+/// for an address written in the followed lib (`teama/shared`, `x.yml`)
+/// goes to the lib's file host `gitlab.example.com`, or to the URL host of
+/// the trusted-slot entry for that project (a global entry); never to a
+/// repository-slot entry's host. Expectations come from the variant's
+/// config. The nested component is never requested.
+#[tokio::test]
+async fn every_followed_address_to_its_file_host() {
+    for v in variants() {
+        let s = scene_of(&v, "efa");
+        let r = run(
+            &s,
+            served(),
+            Opts {
+                argv: &["-v", "--check", "--api-sources", "--api-includes"],
+            },
+        )
+        .await;
+        let want = v.trusted_shared.unwrap_or(FILE_HOST);
+        let nested: Vec<String> = (r.all_files_api().into_iter())
+            .filter(|l| l.contains("teama%2Fshared"))
+            .collect();
+        assert_eq!(
+            nested,
+            [format!(
+                "GET /gl/{want}/projects/teama%2Fshared/repository/files/x.yml/raw"
+            )],
+            "{}: {:?}",
+            v.name,
+            r.seen
+        );
+        assert!(
+            r.all_files_api()
+                .iter()
+                .all(|l| !l.contains("other.example.com")),
+            "{}: the component is requested",
+            v.name
+        );
+    }
 }

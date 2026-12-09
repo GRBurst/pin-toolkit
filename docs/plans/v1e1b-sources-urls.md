@@ -263,7 +263,7 @@ and targets.
   config) is not used (api-sources = false)` and row 82's note). Test-only; the red is the plant. Planted: `insert` for URL
   reads → `s47_url_file_host` red (the nested request goes to the include host).
   files: crates/pin-toolkit/tests/sources_api.rs, crates/pin-toolkit/tests/fixtures/sources-url/** · verify: TT s47_ && OPT0 · check: `grep -q 'fn s47_url_file_host' crates/pin-toolkit/tests/sources_api.rs` · depends: Join A
-- [ ] V1e1b.T17: Opt-in properties (VD66, VD71, VD59). In `tests/sources_api.rs`: `sources_default_variants_no_files_api`
+- [x] V1e1b.T17: Opt-in properties (VD66, VD71, VD59). In `tests/sources_api.rs`: `sources_default_variants_no_files_api`
   (∀ fixture with a `sources` entry, default variant: the GitLab logs hold no Files API request; S63 extended),
   `each_switch_adds_only_its_reads` (∀ fixture: `--api-sources` alone adds only requests to URL hosts for URL projects or
   their same-source files; `--api-includes` alone adds no request to a URL host for a mapped project). Requests are told
