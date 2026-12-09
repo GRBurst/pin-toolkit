@@ -103,7 +103,7 @@ outcomes (S60 script-reader variant); `Failed.as_seen` property (only case E set
 
 V1e-1a D441–D470, V1e-1b D471–D485, V1e-1c D486–D500. A part that runs out asks main for the next
 block; numbers are never reused. (Plan review, 2026-12-08) V1e-1a ran out: its plan-review decisions
-are D501–D513, the block after V1e-1c's; the next free number is D514.
+are D501–D513, the block after V1e-1c's; the next free number is D566 (D514–D543 are M-G's; D544–D565 are V1e-1a's).
 
 
 The V1e-1a plan is `docs/plans/v1e1a-follow-api.md`.

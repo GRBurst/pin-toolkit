@@ -617,7 +617,7 @@ fn readme_behaviour_changes_v1e1a() {
         "`follow`",
         "`send-followed-text`",
         "follow = false",
-        "one `-v` note per include of a run file",
+        "gets one `-v` note (`include <label> is not read (…)`)",
         "nested includes get no note",
         "the variable at <label>:<line> is not defined",
         "nests more than 10 levels",

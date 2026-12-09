@@ -944,26 +944,26 @@ control them arrive in this version. What a run prints changes:
   default), each `project:` or `component:` include of a run file is not
   read. Every variable use of its pipeline is skipped with `skipped (include
   <label> is not read (no local copy; api-includes = false))`, class `follow`,
-  and there is no warning. Each such include gets one `-v` note per include
-  of a run file (`include <label> is not read (…)`); nested includes get no
-  note. With `--api-includes` the file is read through the GitLab Files API
+  and there is no warning. Each such include of a run file gets one `-v` note
+  (`include <label> is not read (…)`), unless a variable note already carries
+  that text; nested includes get no note. With `--api-includes` the file is read through the GitLab Files API
   (see [Remote reads](#remote-reads)); a file that cannot be read gives
   `include <label> could not be read (<why>)`, one warning per include and
   text.
 - **`remote:` and `template:` includes.** A pipeline whose variables are read
-  and that holds one of them gets one warning per label, `include <label> is
+  and that holds one of them gets one warning per label and project, `include <label> is
   not followed in this version; variable uses of this pipeline are skipped`.
 - **`follow = false`.** `plugins.<id>.follow` (`--no-follow`,
-  `PIN_TOOLKIT_FOLLOW`) reads no include, local or remote. Each external
-  include is `include <label> is not followed (follow = false)`, with no
+  `PIN_TOOLKIT_FOLLOW`) reads no `project:` or `component:` include, local or
+  remote (`local:` includes are still read). Each such external include is `include <label> is not followed (follow = false)`, with no
   warning, also when `--api-includes` is given; its pipeline's variable uses
   are skipped.
 - **A definition in a followed file.** A variable defined in a followed file
   is read only and not pinned in this version. Its row reads `$TAG is defined
   in <label>, an external include (read only)`, class `outside`. Pinning such
   a definition comes with V1e-1c.
-- **Limits.** At most 150 included files are requested per run, in include
-  order. Each include past that is `could not be read (include limit 150
+- **Limits.** At most 150 included files are requested per project and plugin
+  pass, in include order. Each include past that is `could not be read (include limit 150
   reached)`, and one warning says `include limit 150 reached: <n> include(s)
   not read, first <label>`. At most 50 distinct `follow` warnings are printed;
   the rest end with `<n> more follow warning(s) not shown; each skipped use
@@ -973,7 +973,8 @@ control them arrive in this version. What a run prints changes:
   defined …`, never by its name. Run-file uses keep `$NAME`.
 - **Reference chains.** A `!reference` or `extends:` chain may go 10 references
   deep. The 11th reference is skipped with `nests more than 10 levels`, as
-  GitLab stops there too.
+  GitLab stops there too. An `extends:` chain past 11 levels is `extends:
+  nesting too deep (more than 11 levels)`.
 - **The three keys.** `plugins.<id>.follow` (default on),
   `plugins.gitlab-ci.api-includes` (default off, `--api-includes`) and
   `send-followed-text` (default off, global file, environment or flag) are in
@@ -2019,7 +2020,7 @@ limits where they may go.
 - **`plugins.<id>.follow`** (default on; `--follow`, `--no-follow`,
   `PIN_TOOLKIT_FOLLOW`) is the switch of the reads that a run's files ask for:
   `follow = false` reads no `project:` or `component:` include, local or
-  remote, and skips the variable uses of such pipelines.
+  remote (`local:` includes are still read), and skips the variable uses of such pipelines.
 - **`plugins.gitlab-ci.api-includes`** (default off; `--api-includes`,
   `--no-api-includes`, `PIN_TOOLKIT_API_INCLUDES`) reads the `project:` and
   `component:` includes of a run file, and the includes inside them, with
@@ -2030,8 +2031,8 @@ limits where they may go.
   not followed, and a run asks at most 150 files.
 - **`send-followed-text`** (default off; global file, environment or flag)
   lets registry lookups whose text comes from followed files go to registries
-  that are not trusted. A run that sends such text prints a `trust` warning
-  naming the hosts it was sent to.
+  that are not trusted. A run with the switch on prints a `trust` warning at
+  the end: the hosts it was sent to, or that none was sent.
 
 - **`own-path-api`** (default off; `own-path-api` in the global or the
   repository file, `PIN_TOOLKIT_OWN_PATH_API`, `--own-path-api` and
@@ -3152,6 +3153,7 @@ common reasons:
 | `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `one comment on this line for tags 3.12 and 3.13; put the images on separate lines`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
 | `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
 | `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
+| `include <label> is not read (no local copy; api-includes = false)`, `include <label> is not followed (follow = false)`, `include <label> could not be read (<why>)`, `$TAG is defined in <label>, an external include (read only)` | a followed include is not read (class `follow`), or a followed definition is not pinned (class `outside`); see Behaviour changes (V1e-1a) |
 | `the project model exceeds its limit (raise limits.project-units)` | see Limits |
 | `unresolved (internal: …)` | the tool's own check refused the edit: `edit changes another reference`, `uses route differently`, `overlapping edits`, `edit outside the run files` (a splice would land in a file the run does not write), `reference not modelled`; exit `1`, nothing is written for it |
 
