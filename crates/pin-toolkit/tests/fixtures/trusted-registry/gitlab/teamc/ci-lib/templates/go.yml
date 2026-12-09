@@ -1,0 +1,3 @@
+variables:
+  REG: registry.example.com/teamc-docker-virtual
+  UNUSED: glpat-secret

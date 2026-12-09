@@ -268,3 +268,133 @@ async fn markers_four_placements() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// T35: S29, S52, S46's guard half (rows 62, 71; D511)
+// ---------------------------------------------------------------------------
+
+/// A `.git/config` whose `origin` is `url` (the run folder is a project).
+fn origin(url: &str) -> String {
+    format!("[remote \"origin\"]\n\turl = {url}\n")
+}
+
+/// `fixture`'s run files and `.git/config` with the origin `url`.
+fn with_origin<'a>(fx: &'a Fixture, git: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut files = fx.files();
+    files.push((".git/config", git));
+    files
+}
+
+/// S29 (row 62): a followed component defines `REG`; the global
+/// `trusted-registries` names its registry path, so the use is pinned at
+/// its site, with no warning.
+#[tokio::test]
+async fn s29_trusted_registry_pinned() {
+    let fx = Fixture::load("trusted-registry");
+    let git = origin("https://gitlab.example.com/teamc/app.git");
+    let global =
+        "version = 1\ntrusted-registries = [\"registry.example.com/teamc-docker-virtual\"]\n";
+    let opts = StubOpts {
+        global: Some(global),
+        ..StubOpts::default()
+    };
+    for mode in MODES {
+        let flags = [&HOST[..], mode].concat();
+        let r = run("s29", &with_origin(&fx, &git), fx.served, &flags, &opts).await;
+        let what = format!("{mode:?}");
+        assert_no_marker(&r);
+        let lookup = "HEAD /h/registry.example.com/v2/teamc-docker-virtual/golang/manifests/1.26";
+        assert!(
+            r.requests.iter().any(|q| q == lookup),
+            "{what}: {:?}",
+            r.requests
+        );
+        assert!(
+            !r.out.stderr.contains("warning:"),
+            "{what}: {}",
+            r.out.stderr
+        );
+        let want = "  image: $REG/golang:1.26@sha256:";
+        assert!(
+            r.files[".gitlab-ci.yml"].contains(want),
+            "{what}: {:?}",
+            r.files
+        );
+        assert!(
+            !r.out.stdout.contains("leak guard"),
+            "{what}: {}",
+            r.out.stdout
+        );
+    }
+}
+
+/// S52 (row 71): S28 with the repository's `pin.own = ["evil.example.com/x"]`:
+/// `pin.own` is no trust (P PD45), so the use is still skipped by the
+/// guard and the evil stub gets no request.
+#[tokio::test]
+async fn s52_pin_own_still_guarded() {
+    let fx = Fixture::load("pin-own-guard");
+    let git = origin("https://gitlab.example.com/teama/app.git");
+    for mode in MODES {
+        let flags = [&HOST[..], mode].concat();
+        let r = run(
+            "s52",
+            &with_origin(&fx, &git),
+            fx.served,
+            &flags,
+            &StubOpts::default(),
+        )
+        .await;
+        let what = format!("{mode:?}");
+        assert!(evil(&r).is_empty(), "{what}: {:?}", r.requests);
+        assert_no_marker(&r);
+        assert_eq!(r.files_api.len(), 1, "{what}: {:?}", r.files_api);
+        if mode == ["--json"] {
+            let rows = json_rows(&r);
+            assert_eq!(
+                rows[0]["reason"],
+                S28_REASON[9..S28_REASON.len() - 1],
+                "{rows:?}"
+            );
+            assert_eq!(rows[0]["reason_class"], "trust", "{rows:?}");
+        } else {
+            assert!(
+                r.out.stdout.starts_with(&s28_row(S28_REASON)),
+                "{}",
+                r.out.stdout
+            );
+            let own = "policy .gitlab-ci.yml:5 gitlab-ci:image where=literal whose=own ";
+            assert!(r.out.stderr.contains(own), "{}", r.out.stderr);
+        }
+    }
+}
+
+/// S46's guard half (D511): origin `evil.example.com/a/p`, the repository's
+/// `gitlab-hosts = ["evil.example.com"]`, `--own-path-api`, a followed
+/// component defining `SECRET`, `image: evil.example.com/a/p:$SECRET-1`: no
+/// request reaches `evil.example.com` (no projects API call, no registry
+/// request) and the use carries the guard text. (Without `sources`, the
+/// followed file is a component on the primary host: a `project:` include
+/// would be read from the origin host, which reads nothing remote.)
+#[tokio::test]
+async fn s46_derived_path_not_trusted() {
+    let fx = Fixture::load("exfil-derived-path");
+    let git = origin("https://evil.example.com/a/p.git");
+    let opts = StubOpts {
+        gitlab: &["evil.example.com"],
+        ..StubOpts::default()
+    };
+    let reason = "text from gitlab.example.com/teama/ci-lib/vars@main would be sent to evil.example.com, which is not a trusted registry (leak guard; allow with trusted-registries, or send-followed-text to send anyway)";
+    for mode in MODES {
+        let flags = [&HOST[..], &["--own-path-api"], mode].concat();
+        let r = run("s46", &with_origin(&fx, &git), fx.served, &flags, &opts).await;
+        let what = format!("{mode:?}");
+        assert!(evil(&r).is_empty(), "{what}: {:?}", r.requests);
+        assert_no_marker(&r);
+        assert_eq!(r.files_api.len(), 1, "{what}: {:?}", r.files_api);
+        let all = format!("{}{}", r.out.stdout, r.out.stderr);
+        assert!(all.contains(reason), "{what}: {all}");
+        let own = "own registry path of . unknown (evil.example.com is not the primary GitLab host or bound in the global [hosts])";
+        assert!(all.contains(own), "{what}: {all}");
+    }
+}

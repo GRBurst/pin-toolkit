@@ -1,0 +1,5 @@
+version = 1
+[pin]
+own = ["evil.example.com/x"]
+# a rule that needs `whose`, so the policy debug line shows it
+rules = [{ whose = "own", style = "digest" }]

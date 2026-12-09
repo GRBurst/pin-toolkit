@@ -1,0 +1,4 @@
+include:
+  - component: gitlab.example.com/teamc/ci-lib/go@0123456789abcdef0123456789abcdef01234567
+app:
+  image: $REG/golang:1.26
