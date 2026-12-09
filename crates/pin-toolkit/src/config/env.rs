@@ -91,6 +91,8 @@ pub const FOLLOW: &str = env_of(name::PLUGINS_FOLLOW);
 pub const API_INCLUDES: &str = env_of(name::GITLAB_CI_API_INCLUDES);
 /// `plugins.gitlab-ci.api-sources` (D481): a boolean.
 pub const API_SOURCES: &str = env_of(name::GITLAB_CI_API_SOURCES);
+/// `group-config-in-ci` (PD44, D522): a boolean.
+pub const GROUP_CONFIG_IN_CI: &str = env_of(name::GROUP_CONFIG_IN_CI);
 /// `send-followed-text` (P §11.5): a boolean.
 pub const SEND_FOLLOWED_TEXT: &str = env_of(name::SEND_FOLLOWED_TEXT);
 /// `repo-remote-reads.mode` (P §9.10): an ENV_EXCEPTIONS name.
@@ -101,6 +103,9 @@ pub const MOVED_TAGS_IMAGE_EXACT: &str = env_of(name::MOVED_TAGS_IMAGE_EXACT);
 pub const MOVED_TAGS_FLOATING: &str = env_of(name::MOVED_TAGS_FLOATING);
 /// The repo config path (below `--config`); not a [`Layer`] field.
 pub const CONFIG: &str = env_of(name::CONFIG_REPO_FILE);
+/// The global config path (below `--global-config`; PD44); not a
+/// [`Layer`] field.
+pub const GLOBAL_CONFIG: &str = env_of(name::CONFIG_GLOBAL_FILE);
 /// Debug lines on stderr (design §5); not a [`Layer`] field.
 pub const DEBUG: &str = env_of(name::DEBUG);
 
@@ -242,6 +247,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         api_includes: boolean(vars, API_INCLUDES)?,
         api_sources: boolean(vars, API_SOURCES)?,
         send_followed_text: boolean(vars, SEND_FOLLOWED_TEXT)?,
+        group_config_in_ci: boolean(vars, GROUP_CONFIG_IN_CI)?,
         repo_remote_reads: choice(vars, REPO_REMOTE_READS, GATE_VALUES)?,
         ..Layer::default()
     })
@@ -259,6 +265,11 @@ pub fn unknown_vars(vars: &BTreeMap<String, String>) -> Vec<String> {
 /// `PIN_TOOLKIT_CONFIG`, if set.
 pub fn config_path(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
     get(vars, CONFIG).map(PathBuf::from)
+}
+
+/// `PIN_TOOLKIT_GLOBAL_CONFIG`, if set (PD44, D522).
+pub fn global_config_path(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
+    get(vars, GLOBAL_CONFIG).map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -828,6 +839,8 @@ mod tests {
             MOVED_TAGS_IMAGE_EXACT,
             MOVED_TAGS_FLOATING,
             CONFIG,
+            GLOBAL_CONFIG,
+            GROUP_CONFIG_IN_CI,
             DEBUG,
             VARIABLES,
             STRICT_RESOLUTION,
@@ -914,6 +927,29 @@ mod tests {
         }
         let bad = format!("{STRICT_RESOLUTION}: expected true, false, 1 or 0");
         assert_eq!(one(STRICT_RESOLUTION, "junk"), Err(Fatal(bad)));
+    }
+
+    /// MG.T6 (PD44, PD64, D522): `PIN_TOOLKIT_GROUP_CONFIG_IN_CI` is the env
+    /// layer's boolean; `PIN_TOOLKIT_GLOBAL_CONFIG` names the global file
+    /// (no layer field), unset when empty.
+    #[test]
+    fn env_group_config_in_ci() {
+        let var = "PIN_TOOLKIT_GROUP_CONFIG_IN_CI";
+        let one = |v: &str| layer(&vars(&[(var, v)])).map(|l| l.group_config_in_ci);
+        assert_eq!(one("true"), Ok(Some(true)));
+        assert_eq!(one("0"), Ok(Some(false)));
+        assert_eq!(one(""), Ok(None));
+        assert_eq!(layer(&vars(&[])).map(|l| l.group_config_in_ci), Ok(None));
+        let bad = format!("{var}: expected true, false, 1 or 0");
+        assert_eq!(one("junk"), Err(Fatal(bad)));
+        let named = |v: &str| global_config_path(&vars(&[("PIN_TOOLKIT_GLOBAL_CONFIG", v)]));
+        assert_eq!(named("ci/global.toml"), Some("ci/global.toml".into()));
+        assert_eq!(named(""), None);
+        assert_eq!(global_config_path(&vars(&[(CONFIG, "x.toml")])), None);
+        assert_eq!(
+            config_path(&vars(&[("PIN_TOOLKIT_GLOBAL_CONFIG", "g.toml")])),
+            None
+        );
     }
 
     #[test]

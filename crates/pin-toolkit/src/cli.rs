@@ -154,11 +154,11 @@ pub struct Opts {
     pub send_followed_text: bool,
     #[arg(long, global = true, overrides_with = "send_followed_text")]
     pub no_send_followed_text: bool,
-    // PD44, D522: inert until MG.T6 maps the pair.
+    // PD44, D522.
     #[arg(long, global = true, overrides_with = "no_group_config_in_ci")]
-    pub group_config_in_ci: bool, // build-up: MG.T6
+    pub group_config_in_ci: bool,
     #[arg(long, global = true, overrides_with = "group_config_in_ci")]
-    pub no_group_config_in_ci: bool, // build-up: MG.T6
+    pub no_group_config_in_ci: bool,
     // `repo-remote-reads.mode` (P §9.10): text, checked in [`layer`]: clap
     // would quote a bad value in its error (D275, security review L1).
     #[arg(long, global = true, value_name = "MODE")]
@@ -462,6 +462,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         api_includes: pair(o.api_includes, o.no_api_includes),
         api_sources: pair(o.api_sources, o.no_api_sources),
         send_followed_text: pair(o.send_followed_text, o.no_send_followed_text),
+        group_config_in_ci: pair(o.group_config_in_ci, o.no_group_config_in_ci),
         repo_remote_reads: gate_mode(&o.repo_remote_reads)?,
         min_age_days: int_flag("--min-age-days", &o.min_age_days)?,
         accept_moved: flag(o.accept_moved),
@@ -984,9 +985,6 @@ mod tests {
             ]
         );
         for k in pairs {
-            if k.name == name::GROUP_CONFIG_IN_CI {
-                continue; // build-up: MG.T6 (the pair is inert until mapped)
-            }
             let get = |args: &[&str]| {
                 let l = layer(&parsed(args).0).unwrap();
                 match k.name {
@@ -1002,6 +1000,7 @@ mod tests {
                     name::GITLAB_CI_API_INCLUDES => l.api_includes,
                     name::GITLAB_CI_API_SOURCES => l.api_sources,
                     name::SEND_FOLLOWED_TEXT => l.send_followed_text,
+                    name::GROUP_CONFIG_IN_CI => l.group_config_in_ci,
                     other => panic!("{other}: no layer field mapped"),
                 }
             };
@@ -1012,6 +1011,36 @@ mod tests {
             assert_eq!(get(&[no_x]), Some(false), "{no_x}");
             assert_eq!(get(&[]), None, "{}", k.name);
         }
+    }
+
+    /// MG.T6 (PD44, PD64, D522): `--group-config-in-ci`/`--no-…` map to
+    /// the cli layer, the last one wins; `--global-config FILE` is parsed
+    /// into `Opts::global_config` (read by `load_run`, no layer field).
+    #[test]
+    fn cli_group_flags() {
+        let get = |args: &[&str]| layer(&parsed(args).0).unwrap().group_config_in_ci;
+        let (on, off) = ("--group-config-in-ci", "--no-group-config-in-ci");
+        assert_eq!(get(&[on]), Some(true));
+        assert_eq!(get(&[off]), Some(false));
+        assert_eq!(get(&[on, off]), Some(false));
+        assert_eq!(get(&[off, on]), Some(true));
+        assert_eq!(get(&[]), None);
+        for args in [
+            &["--global-config", "ci/global.toml"][..],
+            &["config", "show", "--global-config", "ci/global.toml"],
+        ] {
+            let cli = parsed(args).0;
+            assert_eq!(
+                cli.opts.global_config,
+                Some(PathBuf::from("ci/global.toml"))
+            );
+            assert_eq!(
+                layer(&cli).unwrap(),
+                layer(&parsed(&[]).0).unwrap(),
+                "{args:?}"
+            );
+        }
+        assert_eq!(parsed(&[]).0.opts.global_config, None);
     }
 
     /// V1d2a.T13 (D288, P l.2464): `--variables`/`--no-variables` is a
