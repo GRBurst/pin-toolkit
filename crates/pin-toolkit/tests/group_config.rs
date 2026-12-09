@@ -621,15 +621,6 @@ fn write_group(g: &Path) -> PathBuf {
     g.join(".pin-toolkit.toml")
 }
 
-/// A repository `dir` (`.git`) whose CI file includes `teama/ci-lib`.
-fn repo_including(dir: &Path) -> PathBuf {
-    std::fs::create_dir_all(dir.join(".git")).unwrap();
-    let ci = "include:\n  - project: teama/ci-lib\n    ref: v1.0\n    file: templates/lib.yml\n\
-              app:\n  image: registry.example.com/teama/app:$SHARED_TAG\n";
-    write(dir, ".gitlab-ci.yml", ci);
-    dir.to_path_buf()
-}
-
 /// A group file with global-only `hosts` (PT-G5), a trust key and
 /// `send-followed-text` / `trusted-groups` (PT-G14), each alone.
 const GLOBAL_ONLY: [(&str, &str); 3] = [
@@ -953,4 +944,157 @@ async fn config_show_group_origin() {
     let files = "# config.group-files = [\"../../.pin-toolkit.toml\", \"../.pin-toolkit.toml\"]\n";
     assert!(out.stdout.contains(files), "{}", out.stdout);
     assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+}
+
+/// A CI file with two jobs: `alpine:3.19` and `node:20`.
+const TWO_IMAGES: &str = "a:\n  image: alpine:3.19\nn:\n  image: node:20\n";
+
+/// A group file (G) with a `[plugins.gitlab-ci]` body.
+fn gitlab_ci(body: &str) -> String {
+    format!("version = 1\n[plugins.gitlab-ci]\n{body}")
+}
+
+/// PT-G12 (D515; P §6.2): a nearer file's list replaces the farther
+/// file's: a group's `ignore` and `image-paths` give way to a
+/// repository's, and the command line's `--image-path` adds to either.
+#[tokio::test]
+async fn nearer_list_replaces() {
+    let (_dir, home) = home_tree("nearer-list-replaces");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    let a = g.join("a");
+    let (alpine, node) = ("alpine:3.19", "node:20");
+    let (pinned_alpine, pinned_node) = (format!("{alpine}@{DIGEST}"), format!("{node}@{DIGEST}"));
+    let ci = |alpine: &str, node: &str| format!("a:\n  image: {alpine}\nn:\n  image: {node}\n");
+    let reset = || write(&a, ".gitlab-ci.yml", TWO_IMAGES);
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        &gitlab_ci("ignore = [\"alpine*\"]\n"),
+    );
+
+    // The group's list alone: alpine is left alone, node pinned.
+    reset();
+    let out = run(&a, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(ci_file(&a), ci(alpine, &pinned_node), "{}", out.stderr);
+
+    // The repository's empty list replaces it: alpine is pinned.
+    write(&a, ".pin-toolkit.toml", &gitlab_ci("ignore = []\n"));
+    reset();
+    let out = run(&a, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        ci_file(&a),
+        ci(&pinned_alpine, &pinned_node),
+        "{}",
+        out.stderr
+    );
+
+    // The repository's `node*` replaces it: node is left, alpine pinned.
+    write(
+        &a,
+        ".pin-toolkit.toml",
+        &gitlab_ci("ignore = [\"node*\"]\n"),
+    );
+    reset();
+    let out = run(&a, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(ci_file(&a), ci(&pinned_alpine, node), "{}", out.stderr);
+
+    // `image-paths`: the repository's list replaces the group's; the
+    // flag adds to whichever file's list.
+    let doc = "spec:\n  inputs:\n    image:\n      default: alpine:3.19\n    tool:\n      default: node:20\n---\njob:\n  script: [\"true\"]\n";
+    let spec = |image: &str, tool: &str| {
+        format!(
+            "spec:\n  inputs:\n    image:\n      default: {image}\n    tool:\n      default: {tool}\n---\njob:\n  script: [\"true\"]\n"
+        )
+    };
+    let (image, tool) = ("spec.inputs.image.default", "spec.inputs.tool.default");
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        &gitlab_ci(&format!("image-paths = [\"{image}\"]\n")),
+    );
+    let start = || {
+        write(&a, ".gitlab-ci.yml", doc);
+        write(&a, ".pin-toolkit.toml", "version = 1\n");
+    };
+    let go = |argv: Vec<&'static str>| {
+        let (a, home) = (a.clone(), home.clone());
+        async move { run(&a, &argv, &home, &[]).await }
+    };
+    // The group's list reaches a repository without one.
+    start();
+    let out = go(vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(ci_file(&a), spec(&pinned_alpine, node), "{}", out.stderr);
+    // The repository's list replaces the group's.
+    start();
+    write(
+        &a,
+        ".pin-toolkit.toml",
+        &gitlab_ci(&format!("image-paths = [\"{tool}\"]\n")),
+    );
+    let out = go(vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(ci_file(&a), spec(alpine, &pinned_node), "{}", out.stderr);
+    // The flag adds to the repository's list, and to the group's.
+    start();
+    write(
+        &a,
+        ".pin-toolkit.toml",
+        &gitlab_ci(&format!("image-paths = [\"{tool}\"]\n")),
+    );
+    let out = go(vec!["--image-path", image]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        ci_file(&a),
+        spec(&pinned_alpine, &pinned_node),
+        "{}",
+        out.stderr
+    );
+    start();
+    let out = go(vec!["--image-path", tool]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        ci_file(&a),
+        spec(&pinned_alpine, &pinned_node),
+        "{}",
+        out.stderr
+    );
+}
+
+/// PG1 (P §6.1; D537): the group files of a git repository's project do
+/// not depend on where the run starts: from the nested groups' folder, from
+/// the repository or from a folder in it, `--json` lists the same files
+/// (shown from the cwd), outermost first.
+#[tokio::test]
+async fn walk_start_irrelevant() {
+    let (_dir, home) = home_tree("walk-start-irrelevant");
+    global_toml(&home, TRUSTED);
+    let h = home.join("projects");
+    let g = h.join("g");
+    write(&h, ".pin-toolkit.toml", &style("off"));
+    write(&g, ".pin-toolkit.toml", &style("digest"));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+    write(&a, "sub/x.gitlab-ci.yml", "image: node:20\n");
+    let a = a.canonicalize().unwrap();
+    let want = [h.join(".pin-toolkit.toml"), g.join(".pin-toolkit.toml")];
+
+    for cwd in [h.clone(), g.clone(), a.clone(), a.join("sub")] {
+        let out = run(&cwd, &["--json", "--dry-run"], &home, &[]).await;
+        assert_eq!(out.code, 0, "{}: {}", cwd.display(), out.stderr);
+        let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        let mine = |root: &serde_json::Value| cwd.join(root.as_str().unwrap()).canonicalize().ok();
+        let project = (v["projects"].as_array().unwrap().iter())
+            .find(|p| mine(&p["root"]) == Some(a.clone()))
+            .unwrap_or_else(|| panic!("{}: {v}", cwd.display()));
+        let files: Vec<PathBuf> = (project["group_files"].as_array().unwrap().iter())
+            .map(|f| cwd.join(f.as_str().unwrap()).canonicalize().unwrap())
+            .collect();
+        let want: Vec<PathBuf> = want.iter().map(|f| f.canonicalize().unwrap()).collect();
+        assert_eq!(files, want, "from {}: {v}", cwd.display());
+    }
 }
