@@ -475,7 +475,7 @@ fixture into its own directory, never edit it.
   `pub(crate) fn admit`, `file_raw(` only in `run/remote.rs`); `assert_no_marker` call counts per new test file ≥ the §G.1b
   list; every §E/§G.2 box ticked; log `$RD/acceptance-1.md`.
   files: docs/plans/v1e1b-sources-urls.md (boxes) · verify: GATE && NIX && OPT0 && SPEC0 · check: `! grep -q '^|.*\[ \]' docs/plans/v1e1b-sources-urls.md && grep -q '^|.*\[x\]' docs/plans/v1e1b-sources-urls.md` · depends: Join B, T18*, T19*
-- [ ] V1e1b.T35: README. "Behaviour changes (V1e-1b)" (§D), "Remote reads" (`api-sources` line, host = URL host, the gate,
+- [x] V1e1b.T35: README. "Behaviour changes (V1e-1b)" (§D), "Remote reads" (`api-sources` line, host = URL host, the gate,
   the passed-over notes), a `[plugins.gitlab-ci.sources]` section (URL form, layers, S27, local paths from V1e-2, row 73's
   rule in one sentence, credentials per URL host), Security (R20 for `sources` URLs); `scripts/check-readme-anchors.sh`.
   Also state (T18/T19 reviews): (a) a global `sources` entry's URL host also needs the repository's `gitlab-hosts` (or

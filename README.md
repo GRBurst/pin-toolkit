@@ -998,6 +998,49 @@ control them arrive in this version. What a run prints changes:
   the [settings reference](#settings-reference); they are described in
   [Remote reads](#remote-reads).
 
+**Behaviour changes (V1e-1b).** A `sources` URL is read in this version (see
+[Project sources](#project-sources)). What a run prints changes:
+
+- **A URL that is not valid.** A host with a trailing dot, a URL that is not
+  `https`, or one with credentials, a query, a fragment or a `.git` suffix is
+  a config error: exit `2`, naming the file and the key, never the URL, e.g.
+  `a sources URL has an invalid host`. A global file is named relative to the
+  folder the run starts in, e.g. `../xdg/pin-toolkit/config.toml`.
+- **Passed-over notes.** With `-v`, an entry that is not used gets a note
+  `sources entry <K> (<layer> config) is not used (<why>)`, where `<layer>` is
+  `repository` or `global`, and `<why>` is `api-sources = false`, `remote
+  reads to <h> are not allowed` (the host from your config, in host-key form),
+  `project moved` (a `3xx`: no second request) or `local paths are not read in
+  this version`. The next source is tried. The notes name the key only, never
+  the URL or its path.
+- **Host not enabled.** A URL host that is neither the primary host nor in the
+  repository's `gitlab-hosts` gives `include <label> could not be read
+  (sources entry <K> (<layer> config): host not enabled: <h>)`, with no request.
+  The global file has no `gitlab-hosts` key, so a global entry also needs the
+  repository to list its host.
+- **Not found.** A `404` through an entry is the generic `include <label>
+  could not be read (HTTP 404; …)`, with no note naming the entry.
+- **Transport errors.** Through an entry: `include <label> could not be read
+  (sources entry <K> (<layer> config): <class>)`, where `<class>` is the error
+  without its request URL (`: TLS: <why>` when TLS is the cause).
+- **Paths that still show.** A project path can name a user, so the notes
+  leave it out, but three places still show the URL's project path, and that
+  is accepted: the warnings, rows, JSON and `--debug` lines of a nested include
+  of a file read through a URL (e.g. `include jdoe-glpat-secret/ci-lib@v1.0:y.yml
+  could not be read (HTTP 404; …)`); a transport error of a nested read in the
+  same source as its parent, which is read through the URL without an entry; and
+  the `--debug` HTTP trace, which shows the request URL of every read through a
+  `sources` URL, with the project path in it.
+- **A nested include can be the one not read.** When the same address is read
+  through an entry from the run file and is also included from a followed file,
+  a row `include <label> is not read (…)` can refer to the nested include, not
+  the run file's own.
+- **`config show`.** A URL is printed normalised as `https://<host>/<project>`,
+  the key as written.
+- **Global `api-sources = true`.** It turns on the repository's entries and
+  `gitlab-hosts` without a prompt, as `api-includes` does. The hosts stay
+  bounded by the global remote-reads list.
+
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
 include whose host, project or ref is a variable) used to be skipped
@@ -2038,8 +2081,8 @@ with a short version of this section.
 A *remote read* is a request pin-toolkit makes only because the files it
 reads ask for it, to a GitLab host those files point at, with the
 credential [Credentials](#credentials) gives that host. This build has
-two: the projects API request of `own-path-api`, and the GitLab Files API
-requests of `api-includes`. Their switches are off by default and a host list
+three: the projects API request of `own-path-api`, the GitLab Files API
+requests of `api-includes`, and those of `api-sources` for `sources` URLs. Their switches are off by default and a host list
 limits where they may go.
 
 - **`plugins.<id>.follow`** (default on; `--follow`, `--no-follow`,
@@ -2054,6 +2097,14 @@ limits where they may go.
   allowed (below). A file of more than 1 MiB, one that is not UTF-8, or one
   that fails gives `include <label> could not be read (<why>)`. A redirect is
   not followed, and a run asks at most 150 files.
+- **`plugins.gitlab-ci.api-sources`** (default off; `--api-sources`,
+  `--no-api-sources`, `PIN_TOOLKIT_API_SOURCES`) reads the included files of
+  a `sources` URL from that URL's host, with `GET /projects/{path}/repository/
+  files/{file}/raw?ref={ref}` and that host's credential. The host is the URL's
+  host, and it must be allowed (below). A redirect is not followed: a `3xx`
+  passes the entry over. A repository's `true` applies only as
+  `repo-remote-reads` decides; a global `true` applies without a prompt, as
+  `api-includes` does. See [Project sources](#project-sources).
 - **`send-followed-text`** (default off; global file, environment or flag)
   lets registry lookups whose text comes from followed files go to registries
   that are not trusted. A run with the switch on prints a `trust` warning at
@@ -2119,8 +2170,8 @@ limits where they may go.
 
 #### Remote reads a repository turns on
 
-A repository's own `.pin-toolkit.toml` can switch a remote read on (today
-only `own-path-api`). Whether that applies is your decision, made in the
+A repository's own `.pin-toolkit.toml` can switch a remote read on (`own-path-api`,
+`api-includes` and `api-sources`). Whether that applies is your decision, made in the
 global config file or at the prompt, and it is `allow` by default: with the
 default, a repository that sets `own-path-api = true` gets the request, as it
 did before this setting existed.
@@ -3041,6 +3092,44 @@ other targets in the file are still written:
   `$XDG_CONFIG_HOME/pin-toolkit/config.toml` when set, else
   `$HOME/.config/pin-toolkit/config.toml` (or `~/.config/…` when neither
   variable is set to an absolute path)
+
+### Project sources
+
+`[plugins.gitlab-ci.sources]` says where a run reads a project's included files
+from, instead of the GitLab API of the primary host:
+
+```toml
+[plugins.gitlab-ci.sources]
+"teama/ci-lib" = "https://gitlab.example.com/teama/ci-lib"
+```
+
+- **Key.** The project path, compared case-insensitively.
+- **Value.** An `https` URL, `host[:port]/project/path`, with no credentials,
+  query, fragment or `.git` suffix. A local path is accepted in the global file
+  only; in a repository file it is a config error (exit `2`). A global local
+  path is noted and not read in this version (reading it comes with V1e-2).
+- **Layers.** The repository's `.pin-toolkit.toml` and the global config can
+  each name a project. An include written in the repository's own files uses the
+  repository's entry if it has one, else the global one. An include written
+  inside a followed file uses the global entry only, so a repository cannot
+  point another project's nested includes at a host of its choice.
+- **Order.** An entry is tried before the API fallback. An entry that is not
+  used (the switch is off, the host is not allowed or not enabled, a `3xx`, a
+  local path) is passed over: the include goes to the next source, with a `-v`
+  note (see Behaviour changes (V1e-1b)).
+- **Switch.** The URL is read only with `api-sources` on (see
+  [Remote reads](#remote-reads)).
+- **Host.** The URL's host must be the primary host or in the repository's
+  `gitlab-hosts`, and allowed for remote reads. A global entry's host needs the
+  same, because the global file has no `gitlab-hosts` key.
+- **Credential.** The URL host's own credential: a `[hosts]` binding for that
+  host (`token-env` or `registry`), or `CI_JOB_TOKEN` when it is the CI server.
+  `GITLAB_TOKEN` goes only to the primary host; any other host is read
+  anonymously (see [Credentials](#credentials)).
+
+**Security.** A `sources` URL is a remote read. The host gets only its own
+credential, and a repository's entries serve only its own files. On a shared
+host, limit the reads with `remote-read-paths` (see [Remote reads](#remote-reads)).
 
 ### CI variables
 

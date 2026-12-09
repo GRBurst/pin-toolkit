@@ -631,3 +631,50 @@ fn readme_behaviour_changes_v1e1a() {
         );
     }
 }
+
+/// The "Behaviour changes (V1e-1b)" entry: from its bold lead to the next `## `.
+fn v1e1b_entry(text: &str) -> &str {
+    let start = text
+        .find("**Behaviour changes (V1e-1b).**")
+        .expect("V1e-1b entry");
+    let entry = &text[start..];
+    &entry[..entry.find("\n## ").unwrap_or(entry.len())]
+}
+
+/// T35 (plan §E; security N1–N3, L3, L4, D477 note; T18/T19 reviews): the
+/// V1e-1b entry names the trailing-dot config error, the 404 warning, the
+/// passed-over and not-enabled notes, the global file named relative to the
+/// folder, the N2 nested paths (warnings, rows, JSON and `--debug`), the
+/// global `api-sources` switch, the global entry's need for `gitlab-hosts`,
+/// the `config show` form, the `include <label> is not read` note of a nested
+/// include, and the same-source transport error (planted: drop one of them
+/// from the README → red).
+#[test]
+fn readme_behaviour_changes_v1e1b() {
+    let text = readme();
+    let flat = v1e1b_entry(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let entry = flat.as_str();
+    for name in [
+        "a sources URL has an invalid host",
+        "could not be read (HTTP 404",
+        "sources entry <K> (<layer> config) is not used",
+        "project moved",
+        "host not enabled",
+        "gitlab-hosts",
+        "api-sources = true",
+        "relative to the folder",
+        "https://<host>/<project>",
+        "--debug",
+        "include <label> is not read",
+        "could not be read (sources entry",
+        "the URL's project path",
+    ] {
+        assert!(
+            entry.contains(name),
+            "the V1e-1b entry does not name `{name}`"
+        );
+    }
+}
