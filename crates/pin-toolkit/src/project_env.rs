@@ -321,7 +321,6 @@ mod tests {
             layers: vec![(Origin::Repo, repo)],
             env_primary: false,
             ignored_gitlab_host: None,
-            ignored_repo_file: None,
             state_file: None,
             ci: false,
         };

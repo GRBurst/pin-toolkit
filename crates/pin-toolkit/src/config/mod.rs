@@ -917,12 +917,6 @@ pub struct Loaded {
     /// The global file's `gitlab-host`, dropped from its layer because
     /// `CI_SERVER_HOST` is set (decision 20, security review M1).
     pub ignored_gitlab_host: Option<String>,
-    /// A project root's config file the owner check refuses (a loose
-    /// root's, or one whose `.git` entry neither the current user nor root
-    /// owns; the file not the current user's or root's, or a symbolic
-    /// link) or that is not a regular file, as shown in messages, and
-    /// why: ignored, no repo layer (D178, D182, D178a).
-    pub ignored_repo_file: Option<(String, owner::Refusal)>,
     /// The state file of remembered remote-read answers, with its origin
     /// (`None`: no absolute `XDG_STATE_HOME` or `HOME`); shown by `config
     /// show` (P §6.6, F.12).
@@ -1496,12 +1490,11 @@ pub fn load_project(
     root: &Path,
     cli: &Cli,
 ) -> Result<Loaded, ErrorEntry> {
-    let (repo, ignored_repo_file) = match &run.named {
-        Some(named) => (Some(named.clone()), None),
+    let repo = match &run.named {
+        Some(named) => Some(named.clone()),
         None => match root_layer(p, root, cli)? {
-            RootFile::Absent => (None, None),
-            RootFile::Foreign(shown, why) => (None, Some((shown, why))),
-            RootFile::Read(shown, layer) => (Some((shown, *layer)), None),
+            RootFile::Absent => None,
+            RootFile::Read(shown, layer) => Some((shown, *layer)),
         },
     };
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
@@ -1519,7 +1512,6 @@ pub fn load_project(
         layers,
         env_primary: run.env_primary,
         ignored_gitlab_host: run.ignored_gitlab_host.clone(),
-        ignored_repo_file,
         state_file: state_path(&p.env),
         ci: pin_core::ci::is_ci(&p.env),
     })
@@ -1586,9 +1578,6 @@ fn named_layer(p: &Process, cli: &Cli) -> Result<Option<(String, Layer)>, Fatal>
 enum RootFile {
     /// None there, or `--no-config`.
     Absent,
-    /// Refused by the owner check, or not a regular file (D178a):
-    /// ignored; as shown in messages, and why.
-    Foreign(String, owner::Refusal),
     /// Read: as shown in messages, and its layer.
     Read(String, Box<Layer>),
 }
@@ -1596,9 +1585,9 @@ enum RootFile {
 /// `<root>/.pin-toolkit.toml`, if it exists; none with `--no-config`.
 /// Opened once by [`owner::open_config`]: not through a symbolic link
 /// where the owner check ([`owner_checked`], D178, D182) applies, never
-/// blocking; a refused file is ignored (D178a). The owner check sees the
-/// open handle, and that handle is read (T11 review L1). A read or parse
-/// error is the project's [`ErrorEntry`].
+/// blocking. The owner check sees the open handle, and that handle is
+/// read (T11 review L1). A refused file (D178a, D520, D521) and a read or
+/// parse error are the project's [`ErrorEntry`].
 fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntry> {
     if cli.opts.no_config {
         return Ok(RootFile::Absent);
@@ -1615,21 +1604,37 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
             message,
         }
     };
+    let refused = |why| entry(Fatal(refusal_message(why).to_string()));
     let checked = owner_checked(p, root);
     let mut handle = match owner::open_config(&path, checked) {
         Ok(owner::Opened::File(handle)) => handle,
         Ok(owner::Opened::Absent) => return Ok(RootFile::Absent),
-        Ok(owner::Opened::Refused(why)) => return Ok(RootFile::Foreign(file, why)),
+        Ok(owner::Opened::Refused(why)) => return Err(refused(why)),
         Err(e) => return Err(entry(read_error(&e, &display))),
     };
     if checked && !owner(p, &path, || owner_of(&handle)).trusted() {
-        return Ok(RootFile::Foreign(file, owner::Refusal::NotOwned));
+        return Err(refused(owner::Refusal::NotOwned));
     }
     let mut text = String::new();
     std::io::Read::read_to_string(&mut handle, &mut text)
         .map_err(|e| entry(read_error(&e, &display)))?;
     let layer = repo::parse(&display, &text).map_err(entry)?;
     Ok(RootFile::Read(file, Box::new(layer)))
+}
+
+/// The project's config error for a refused root file, after `"{file}: "`
+/// (D520, D521; P §6.4).
+fn refusal_message(why: owner::Refusal) -> &'static str {
+    match why {
+        owner::Refusal::NotOwned => {
+            "not owned by you or root (a config file outside a git repository must be; \
+             use --config to read it anyway)"
+        }
+        owner::Refusal::Symlink => {
+            "is a symbolic link (a config file outside a git repository must not be)"
+        }
+        owner::Refusal::NotRegular => "not a regular file",
+    }
 }
 
 /// A config file that must exist, named `display` in messages.

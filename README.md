@@ -558,16 +558,17 @@ each by its own rules:
 - **Who may configure a project (Unix).** A `.pin-toolkit.toml` is read only
   when you or root own it, or when you or root own the `.git` entry of its
   folder (git's `safe.directory` rule; a symlink another user made does not
-  count). Otherwise it is ignored with
-  `pin-toolkit: warning: {file}: not owned by you or root; ignored (…)`. In a
-  shared folder such as `/tmp` another user could plant a config that adds
-  `gitlab-hosts` or weakens guards. Where this check applies, a
-  `.pin-toolkit.toml` that is a symbolic link is ignored too (`… is a symbolic
-  link; ignored (…)`), and at any project root one that is not a regular
-  file (a FIFO, a folder) is ignored with `… not a regular file; ignored (…)`.
-  A file named with `--config` or
-  `PIN_TOOLKIT_CONFIG` is never checked: you chose it, so that is the way to
-  use a file someone else owns. Other platforms read the file.
+  count). Otherwise it is a config error of that project (exit 2; other
+  projects still run):
+  `pin-toolkit: {file}: not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)`.
+  In a shared folder such as `/tmp` another user could plant a config that
+  adds `gitlab-hosts` or weakens guards. Where this check applies, a
+  `.pin-toolkit.toml` that is a symbolic link is a config error too
+  (`{file}: is a symbolic link (a config file outside a git repository must not be)`),
+  and at any project root one that is not a regular file (a FIFO, a folder)
+  is a config error `{file}: not a regular file`. A file named with
+  `--config` or `PIN_TOOLKIT_CONFIG` is never checked: you chose it, so that
+  is the way to read a file someone else owns. Other platforms read the file.
 - **GitLab hosts.** A project's `gitlab-hosts` enable those hosts for that
   project's files only. A host you bound in the global `[hosts]` keeps its
   token for the lookups a project's files trigger there; a repository file

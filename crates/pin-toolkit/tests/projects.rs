@@ -610,9 +610,10 @@ mod gitlab {
         assert!(f.registry.received_requests().await.unwrap().is_empty());
     }
 
-    /// The D178/D182 warning, true for a loose folder and for a folder
-    /// whose `.git` another user owns (T17, orchestrator decision 4).
-    const FOREIGN: &str = "pin-toolkit: warning: .pin-toolkit.toml: not owned by you or root; ignored (a config file is read only if you or root own it, or own the .git entry of its folder)\n";
+    /// The D178/D182 refusal, a config error since MG.T0b (D520, P §6.4),
+    /// for a loose folder and for a folder whose `.git` another user owns:
+    /// the project's error line in a run, the fatal line of `config show`.
+    const FOREIGN: &str = ".pin-toolkit.toml: not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)";
 
     /// Loose G holding a config ignoring `alpine*` and a CI file with it.
     fn foreign_tree(name: &str) -> std::path::PathBuf {
@@ -622,21 +623,22 @@ mod gitlab {
         g
     }
 
-    /// D178 (P §6.4 owner part): a loose root's config file the current
-    /// user does not own is ignored with one warning, in a run and in
-    /// `config show`; the real check reads the test's own file.
+    /// D178, D520 (P §6.4 owner part, MG.T0b): a loose root's config file
+    /// the current user does not own is the project's config error (exit
+    /// 2, nothing resolved), in a run and in `config show`; the real check
+    /// reads the test's own file.
     #[tokio::test]
-    async fn foreign_loose_root_config_is_ignored() {
+    async fn foreign_loose_root_config_is_a_config_error() {
         let f = start_fakes().await;
         let g = foreign_tree("proj-foreign");
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
-        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, FOREIGN));
-        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let want = format!("pin-toolkit: {FOREIGN}\n");
+        assert_eq!((out.code, no_summary(&out.stderr)), (2, want.clone()));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+        assert!(f.registry.received_requests().await.unwrap().is_empty());
         let show = ["pin-toolkit", "config", "show"];
         let out = run_group_seamed(&g, &show, &[], |_| {}, |_| Owner::Other).await;
-        assert_eq!((out.code, out.stderr.as_str()), (0, FOREIGN));
-        let none = "# config.repo-file = \"none\"\n";
-        assert!(out.stdout.contains(none), "{}", out.stdout);
+        assert_eq!((out.code, out.stderr, out.stdout), (2, want, String::new()));
         let out = run_group(&g, &DRY_JSON, &[], tune(&f)).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
@@ -684,9 +686,9 @@ mod gitlab {
         let g = foreign_tree("proj-foreign-dotgit");
         std::fs::create_dir_all(g.join(".git")).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Other).await;
-        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, FOREIGN));
-        assert!(!out.stderr.contains("outside a git repository"));
-        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let want = format!("pin-toolkit: {FOREIGN}\n");
+        assert_eq!((out.code, no_summary(&out.stderr)), (2, want));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
     /// D182: a root-owned config file is read (no non-root user can plant
@@ -721,10 +723,10 @@ mod gitlab {
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
-    /// D178: the folder of an explicit file outside every repository is a
-    /// loose root: its foreign config file is ignored.
+    /// D178, D520: the folder of an explicit file outside every repository
+    /// is a loose root: its foreign config file is its config error.
     #[tokio::test]
-    async fn foreign_explicit_folder_config_is_ignored() {
+    async fn foreign_explicit_folder_config_is_a_config_error() {
         let f = start_fakes().await;
         let g = group("proj-foreign-explicit");
         git(&g, &["a"]);
@@ -737,12 +739,9 @@ mod gitlab {
             "../loose/x.gitlab-ci.yml",
         ];
         let out = run_group_seamed(&g.join("a"), &argv, &[], tune(&f), |_| Owner::Other).await;
-        let want = FOREIGN.replace(" .pin-toolkit.toml", " ../loose/.pin-toolkit.toml");
-        assert_eq!(
-            (out.code, no_summary(&out.stderr).as_str()),
-            (0, want.as_str())
-        );
-        assert_eq!(rows(&out.stdout), ["../loose/x.gitlab-ci.yml:1"]);
+        let want = format!("pin-toolkit: ../loose/{FOREIGN}\n");
+        assert_eq!((out.code, no_summary(&out.stderr)), (2, want));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
     /// D178: a `--config` file is the user's choice: never owner-checked.
@@ -758,10 +757,10 @@ mod gitlab {
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
-    /// D178a (MG.T0a, F1): a loose root's config file that is a symbolic
-    /// link is ignored with a warning naming why, though its target passes
-    /// the owner check (as root-owned store content does); named with
-    /// `--config`, the target is read (a named file is never checked).
+    /// D178a, D520 (MG.T0a, T0b, F1): a loose root's config file that is a
+    /// symbolic link is the project's config error, though its target
+    /// passes the owner check (as root-owned store content does); named
+    /// with `--config`, the target is read (a named file is never checked).
     #[cfg(unix)]
     #[tokio::test]
     async fn loose_root_symlink_refused() {
@@ -771,21 +770,22 @@ mod gitlab {
         write(&g, "x.gitlab-ci.yml", ALPINE);
         std::os::unix::fs::symlink("real.toml", g.join(".pin-toolkit.toml")).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::Root).await;
-        let want = "pin-toolkit: warning: .pin-toolkit.toml: is a symbolic link; ignored (a config file is read through a symbolic link only if you or root own the .git entry of its folder)\n";
-        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, want));
-        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let want = "pin-toolkit: .pin-toolkit.toml: is a symbolic link (a config file outside a git repository must not be)\n";
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (2, want));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
+        assert!(f.registry.received_requests().await.unwrap().is_empty());
         let argv = [DRY_JSON.as_slice(), &["--config", "real.toml"]].concat();
         let out = run_group_seamed(&g, &argv, &[], tune(&f), |_| Owner::Root).await;
         assert_eq!((out.code, out.stderr.as_str()), (0, ""));
         assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
-    /// D178a: a root's `.pin-toolkit.toml` that is not a regular file (a
-    /// FIFO without writer) is ignored with a warning, at a git root too,
-    /// and does not block the run.
+    /// D178a, D521 (MG.T0b): a root's `.pin-toolkit.toml` that is not a
+    /// regular file (a FIFO without writer) is the project's config error,
+    /// at a git root too, and does not block the run.
     #[cfg(unix)]
     #[tokio::test]
-    async fn root_fifo_config_is_ignored() {
+    async fn root_fifo_config_is_a_config_error() {
         use rustix::fs::{CWD, FileType, Mode, mknodat};
         let f = start_fakes().await;
         let g = group("proj-root-fifo");
@@ -794,9 +794,9 @@ mod gitlab {
         let fifo = g.join(".pin-toolkit.toml");
         mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::CurrentUser).await;
-        let want = "pin-toolkit: warning: .pin-toolkit.toml: not a regular file; ignored (a config file is read only if it is a regular file)\n";
-        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (0, want));
-        assert_eq!(rows(&out.stdout), ["x.gitlab-ci.yml:1"]);
+        let want = "pin-toolkit: .pin-toolkit.toml: not a regular file\n";
+        assert_eq!((out.code, no_summary(&out.stderr).as_str()), (2, want));
+        assert!(rows(&out.stdout).is_empty(), "{}", out.stdout);
     }
 
     /// The `root` of each JSON `projects` entry.

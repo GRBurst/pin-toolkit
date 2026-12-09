@@ -365,12 +365,6 @@ async fn run_mode(
         );
         diag.note(None, None, text);
     }
-    // D178: once per project, after the walk warnings.
-    for project in &projects {
-        if let Ok(loaded) = &project.loaded {
-            foreign_warning(loaded, diag);
-        }
-    }
     projects::gitignore_warnings(&projects, &root, opts.gitignore, diag);
     // I-PROMPT (D245): the remote-read gate decides every project before
     // `prepare` and before any request of the run.
@@ -540,7 +534,6 @@ fn config_mode(
     let loaded = config::load_project(p, &run_cfg, root, cli)
         .map_err(|e| Fatal(format!("{}: {}", e.file, e.message)))?;
     end.level = Some(loaded.eff.level());
-    foreign_warning(&loaded, diag);
     let eff = &loaded.eff;
     let ignored = loaded.ignored_gitlab_host.as_deref();
     let renv = resolver_env(p, eff, gitlab_hosts(eff), ignored, diag, debug)?;
@@ -746,33 +739,6 @@ fn global_shown(p: &Process) -> String {
         || pin_core::run::DEFAULT_GLOBAL_CONFIG.to_string(),
         |g| g.display().to_string(),
     )
-}
-
-/// D178, D182: the warning (class trust, file the config file) for a
-/// project's config file that neither the current user nor root owns while
-/// its folder has no `.git` entry of theirs (ignored); nothing without one.
-/// One text for a loose folder and for a folder whose `.git` another user
-/// owns. A symbolic link there, or a file that is not a regular file at
-/// any root, is ignored the same way, the warning naming why (D178a).
-fn foreign_warning(loaded: &config::Loaded, diag: &Diagnostics) {
-    use config::owner::Refusal;
-    if let Some((file, why)) = loaded.ignored_repo_file.as_ref() {
-        let text = match why {
-            Refusal::NotOwned => {
-                "not owned by you or root; ignored (a config file is read only if you or \
-                 root own it, or own the .git entry of its folder)"
-            }
-            Refusal::Symlink => {
-                "is a symbolic link; ignored (a config file is read through a symbolic \
-                 link only if you or root own the .git entry of its folder)"
-            }
-            Refusal::NotRegular => {
-                "not a regular file; ignored (a config file is read only if it is a \
-                 regular file)"
-            }
-        };
-        diag.warn(WarnClass::Trust, Some(file.clone()), None, text);
-    }
 }
 
 /// The resolver env of every mode, from the run-level settings in `eff`

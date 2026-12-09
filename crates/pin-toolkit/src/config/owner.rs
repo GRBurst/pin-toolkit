@@ -2,6 +2,7 @@
 //! opener, MG.T0a): where the owner check applies the file is never read
 //! through a symbolic link (the owner of a link's root-owned target would
 //! pass, D182), and no root file blocks the run (a FIFO without writer).
+//! A refused file is the project's config error (D520, MG.T0b).
 
 use std::io;
 use std::path::Path;
