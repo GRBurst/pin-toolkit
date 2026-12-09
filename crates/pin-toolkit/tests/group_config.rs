@@ -513,16 +513,18 @@ async fn outside_home_ignored() {
     global_toml(&home, &listed);
     let out = run(&a, &show, &home, &[]).await;
     assert_eq!(out.code, 2, "{}", out.stdout);
-    let why = "trusted-groups entry `{e}` must be a folder below $HOME";
-    let want = format!("config.toml: {}", why.replace("{e}", &entry));
-    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    // D599: the entry is named by its index, its value is not echoed.
+    let want = "config.toml: trusted-groups[0] must be a folder below $HOME";
+    assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    assert!(!out.stderr.contains(&entry), "{}", out.stderr);
 
     // `HOME=/`: no folder is below it (D538).
     global_toml(&home, TRUSTED);
     let out = run(&a, &show, &home, &[("HOME", "/")]).await;
     assert_eq!(out.code, 2, "{}", out.stdout);
-    let want = "trusted-groups entry `~/projects` must be a folder below $HOME";
+    let want = "trusted-groups[0] must be a folder below $HOME";
     assert!(out.stderr.contains(want), "{}", out.stderr);
+    assert!(!out.stderr.contains("~/projects"), "{}", out.stderr);
 }
 
 /// The current user owns everything but a `.pin-toolkit.toml`, which
