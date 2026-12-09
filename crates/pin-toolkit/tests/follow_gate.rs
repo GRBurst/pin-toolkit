@@ -736,9 +736,8 @@ async fn s69_b_hosts_entry_allows() {
 /// stay pinned, as in S69 (a) ("rows as with both files read"). Red at
 /// the time of writing: `unresolved (internal: edit changes another
 /// reference)` (step 7's second model sees `@<sha>`, whose file was never
-/// read).
+/// read). Fixed by D560 (T29q).
 #[tokio::test]
-#[ignore = "V1e1a gap G4: component pin blocked when its file is read (fix after Join B)"]
 async fn s69b_component_pin_with_read() {
     let s = s69_scene("s69b-pin", COM_ON);
     let r = s69(&s, &["-v", "--check"]).await;
@@ -756,7 +755,6 @@ async fn s69b_component_pin_with_read() {
 /// image row must be pinned (red: both `unresolved (internal: edit
 /// changes another reference)`).
 #[tokio::test]
-#[ignore = "V1e1a gap G4: component pin blocked when its file is read (fix after Join B)"]
 async fn s69b_component_pin_minimal() {
     static GO: [Served; 1] = [(
         "gitlab.example.com",
@@ -792,6 +790,47 @@ async fn s69b_component_pin_minimal() {
          used at .gitlab-ci.yml:6)\n"
     );
     assert!(r.stdout().starts_with(&want), "{}", r.stdout());
+}
+
+/// Gap G4 (D560), `project:` + `ref:`: the followed include's ref pin and
+/// the run-file image row are both pinned (red: both `unresolved
+/// (internal: edit changes another reference)`).
+#[tokio::test]
+async fn s69b_project_ref_pin_minimal() {
+    static GO: [Served; 1] = [(
+        "gitlab.example.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text("variables:\n  GO_VERSION: \"1.26\"\n  UNUSED: \"glpat-secret::never-sent\"\n"),
+    )];
+    let s = Scene::new("g4-project-ref");
+    let ci = "include:\n  - project: acme/go\n    ref: v1.0\n    file: templates/build.yml\n\
+              variables:\n  GO_VERSION: \"1\"\ngo:\n  image: golang:$GO_VERSION\n";
+    s.files(&[(".gitlab-ci.yml", ci)]);
+    let argv = [
+        "-v",
+        "--check",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let o = Opts {
+        argv: &argv,
+        served: &GO,
+        ..Opts::default()
+    };
+    let r = run(&s, o).await;
+    assert_no_marker(&r.run);
+    assert_eq!(r.files_api("gitlab.example.com").len(), 1, "{:?}", r.seen);
+    let sha = hex40("acme/go@v1.0");
+    let digest = manifest_digest(b"docker.io/v2/library/golang/manifests/1");
+    let include = format!(".gitlab-ci.yml:3  gitlab-ci:include  pinned  v1.0 -> {sha}");
+    let image = format!(
+        ".gitlab-ci.yml:6  gitlab-ci:image  pinned  1 -> 1@{digest}  # golang:1  ($GO_VERSION \
+         used at .gitlab-ci.yml:8)\n"
+    );
+    assert!(r.stdout().contains(&include), "{}", r.stdout());
+    assert!(r.stdout().contains(&image), "{}", r.stdout());
 }
 
 /// S69 (c): (a) plus `[hosts."gitlab.example.com"] remote-reads = false`:

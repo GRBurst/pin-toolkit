@@ -323,6 +323,9 @@ pub struct Overlay<'a> {
     /// The base's run files outside the scope, as context files
     /// (`in_run = false`), edits applied.
     other: Vec<ProjectFile>,
+    /// Edited include keys answered by the base's read under the old key
+    /// (step 7, D560): `new -> old`.
+    aliases: BTreeMap<External, External>,
 }
 
 impl<'a> Overlay<'a> {
@@ -360,7 +363,18 @@ impl<'a> Overlay<'a> {
             base,
             run: ins,
             other,
+            aliases: BTreeMap::new(),
         }
+    }
+
+    /// This overlay with `external(new)` answered by the base's
+    /// `external(old)` for each `new -> old` of `aliases` (D560): an edit
+    /// that pins an include's ref names the file the phase read at the old
+    /// ref.
+    #[must_use]
+    pub fn with_aliases(mut self, aliases: BTreeMap<External, External>) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     /// The overlay's own copy of a base run file.
@@ -396,9 +410,10 @@ impl ProjectFiles for Overlay<'_> {
     }
 
     /// The base's followed files: step 7's model sees them (D468: an edit
-    /// of an external id is ignored, as of every non-run id).
+    /// of an external id is ignored, as of every non-run id), an aliased
+    /// key under its old key (D560).
     fn external(&self, e: &External) -> Option<&ProjectFile> {
-        self.base.external(e)
+        self.base.external(self.aliases.get(e).unwrap_or(e))
     }
 
     fn followed_ids(&self) -> Vec<FileId> {
@@ -817,5 +832,27 @@ mod tests {
             Ok("x\n"),
             "a followed file is never edited"
         );
+    }
+
+    /// D560: an aliased key is answered by the base's file under the old
+    /// key, one id, one `&ProjectFile`; without the alias it is unknown.
+    #[test]
+    fn overlay_alias_answers_base_file() {
+        let base = followed_base();
+        let mut f = Followed::new(&base);
+        let at = |git_ref: String| External::Project {
+            host: "gitlab.example.com".into(),
+            project: "a/b".into(),
+            git_ref: Some(git_ref),
+            file: "x.yml".into(),
+        };
+        let (old, new) = (at("v1.0".into()), at("a".repeat(40)));
+        let id = f.insert(old.clone(), "project:a/b:x.yml", Ok(Arc::from("x\n")));
+        assert!(Overlay::new(&f, &[]).external(&new).is_none());
+        let o = Overlay::new(&f, &[]).with_aliases(BTreeMap::from([(new.clone(), old.clone())]));
+        let got = o.external(&new).expect("by the new key");
+        assert!(std::ptr::eq(got, f.external(&old).expect("base")));
+        assert_eq!(got.id, id);
+        assert!(std::ptr::eq(o.external(&old).expect("old key"), got));
     }
 }

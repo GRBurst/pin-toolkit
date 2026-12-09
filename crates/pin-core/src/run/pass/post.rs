@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::edit::{Splice, coalesce_comments};
-use crate::files::Overlay;
+use crate::files::{Overlay, ProjectFiles};
+use crate::follow::{External, Scope, Want};
 use crate::origin::{DefId, Definition, FileId, Leaf, Project, Site, TextEdit, Use};
 use crate::plugin::{Plugin, ProjectEnv};
 use crate::run::apply_edits;
@@ -81,17 +82,95 @@ fn round<P: Plugin>(
         return Ok(());
     }
     let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
-    let second = p.project(&Overlay::new(i.files, &edited), env, i.sel);
+    let splices = Splices::of(m, &e);
+    let overlay = Overlay::new(i.files, &edited);
+    let aliases = rekeyed(p, i.files, &overlay, env, &splices);
+    let second = p.project(&overlay.with_aliases(aliases), env, i.sel);
     if let Some(c) = second.as_ref().and_then(|s| s.exceeded) {
         m.block(&e, &format!("internal: {}", exceeded_reason(c)));
         return Ok(());
     }
-    let splices = Splices::of(m, &e);
     let blocked = match second {
         Some(second) => blocked(first, &second, m, &splices, &e, member),
         None => Some(e),
     };
     blocked.map_or(Ok(()), Err)
+}
+
+/// The run-file include keys an edit changed, each mapped to the key the
+/// phase read it under (D560): GitLab reads a ref pin `@<sha>` as the file
+/// at the commit the old ref resolved to, the file already read. Empty
+/// when nothing was followed (keys off: no walk).
+fn rekeyed<P: Plugin>(
+    p: &P,
+    files: &dyn ProjectFiles,
+    overlay: &Overlay<'_>,
+    env: &ProjectEnv,
+    sp: &Splices,
+) -> BTreeMap<External, External> {
+    if files.followed_ids().is_empty() {
+        return BTreeMap::new();
+    }
+    let before = p.externals(files, env, Scope::Run);
+    let after = p.externals(overlay, env, Scope::Run);
+    aliases(before, after, |id, at| sp.shift(id, at), files)
+}
+
+/// `new -> old` for each want of `after` paired with a want of `before`
+/// at the same include position (`shift`ed through the edits), alternative
+/// by alternative: only a project include whose ref alone changed, whose
+/// new key the base never saw and whose old key it did (read or recorded
+/// unread). Followed files are never edited (D468), so their wants keep
+/// their keys.
+fn aliases(
+    before: Vec<Want>,
+    after: Vec<Want>,
+    shift: impl Fn(FileId, usize) -> usize,
+    base: &dyn ProjectFiles,
+) -> BTreeMap<External, External> {
+    let mut olds: BTreeMap<(FileId, usize), VecDeque<Vec<External>>> = BTreeMap::new();
+    for w in before {
+        let (id, at) = w.pos;
+        olds.entry((id, shift(id, at)))
+            .or_default()
+            .push_back(w.alternatives);
+    }
+    let mut out = BTreeMap::new();
+    for w in after {
+        let Some(old) = olds.get_mut(&w.pos).and_then(VecDeque::pop_front) else {
+            continue;
+        };
+        for (n, o) in w.alternatives.into_iter().zip(old) {
+            if ref_only_changed(&n, &o)
+                && base.external(&n).is_none()
+                && base.external(&o).is_some()
+            {
+                out.insert(n, o);
+            }
+        }
+    }
+    out
+}
+
+/// Same host, project and file; another ref.
+fn ref_only_changed(n: &External, o: &External) -> bool {
+    match (n, o) {
+        (
+            External::Project {
+                host,
+                project,
+                git_ref,
+                file,
+            },
+            External::Project {
+                host: h,
+                project: p,
+                git_ref: r,
+                file: f,
+            },
+        ) => host == h && project == p && file == f && git_ref != r,
+        _ => false,
+    }
 }
 
 /// Blocks `files` (`Merged::block`); the groups that lost their splices.
@@ -1142,5 +1221,74 @@ mod tests {
         let m = merged(Vec::new(), vec![(FileId(1), pin(sb))]);
         assert_eq!(run(&fake, &files, &first, m.clone()), m);
         assert_eq!(fake.calls.get().project, 1);
+    }
+
+    /// Guard (D560): nothing followed, so step 7 walks no includes.
+    #[test]
+    fn keys_off_no_externals_walk() {
+        let text = format!("c:\n  image: busybox:1.36\n{CI}");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let (written, s) = pinned(&text, "busybox:1.36");
+        let edited = MemFiles::new().run("ci.yml", &written);
+        let first = two_uses(&files, "golang:1.22", "alpine:3.20");
+        let fake = FakeModel::new(vec![first, two_uses(&edited, "golang:1.22", "alpine:3.20")]);
+        let first = first_of(&fake, &files);
+        let m = merged(Vec::new(), vec![(FileId(0), pin(s))]);
+        assert_eq!(run(&fake, &files, &first, m.clone()), m);
+        assert_eq!(fake.calls.get().project, 2);
+        assert!(fake.scopes.lock().unwrap().is_empty());
+    }
+
+    fn project(project: &str, git_ref: &str, file: &str) -> External {
+        External::Project {
+            host: "gitlab.example.com".into(),
+            project: project.into(),
+            git_ref: Some(git_ref.into()),
+            file: file.into(),
+        }
+    }
+
+    fn want(at: usize, alternatives: Vec<External>) -> Want {
+        Want {
+            label: String::new(),
+            alternatives,
+            in_followed_file: false,
+            pos: (FileId(0), at),
+        }
+    }
+
+    /// D560: a ref pin at the same include position (shifted by 5) maps
+    /// to the key read; another project or file, a key the base already
+    /// knows, an old key it never saw, or another position: no alias.
+    #[test]
+    fn aliases_only_ref_changes() {
+        let sha = "a".repeat(40);
+        let read = project("acme/go", "v1.0", "t.yml");
+        let pinned = project("acme/go", &sha, "t.yml");
+        let known = project("acme/x", "v2", "t.yml");
+        let known_pinned = project("acme/x", &sha, "t.yml");
+        let base_files = MemFiles::new().run("ci.yml", "");
+        let mut base = crate::files::Followed::new(&base_files);
+        for e in [&read, &known, &known_pinned] {
+            base.insert(e.clone(), "l", Ok(Arc::from("x: 1\n")));
+        }
+        let before = vec![
+            want(10, vec![read.clone()]),
+            want(20, vec![read.clone()]),
+            want(30, vec![read.clone()]),
+            want(40, vec![known]),
+            want(50, vec![project("acme/y", "v1", "t.yml")]),
+            want(60, vec![read.clone()]),
+        ];
+        let after = vec![
+            want(15, vec![pinned.clone()]),
+            want(25, vec![project("acme/other", &sha, "t.yml")]),
+            want(35, vec![project("acme/go", &sha, "u.yml")]),
+            want(45, vec![known_pinned]),
+            want(55, vec![project("acme/y", &sha, "t.yml")]),
+            want(66, vec![project("acme/go", &"b".repeat(40), "t.yml")]),
+        ];
+        let got = aliases(before, after, |_, at| at + 5, &base);
+        assert_eq!(got, BTreeMap::from([(pinned, read)]));
     }
 }
