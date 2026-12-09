@@ -422,3 +422,90 @@ async fn s47a_global_entry_applied() {
     assert_eq!(r.files_api("evil.example.com"), [x]);
     only_component_warning(&r);
 }
+
+// ---------------------------------------------------------------------------
+// T21: VD44 (S3)
+// ---------------------------------------------------------------------------
+
+/// A GitLab host outside the resolve set (not the primary, not in
+/// `gitlab-hosts`); the stub serves and logs it (`Opts.extra`).
+const UNKNOWN: &str = "unknown.example.org";
+
+/// The scene of VD44: the repository maps `teama/ci-lib` to a project on
+/// [`UNKNOWN`], which the global config allows (so only the resolve set,
+/// not the host test, can keep it out); the stub serves the lib there too.
+fn unknown_scene(name: &str) -> (Scene, Vec<Served>) {
+    let repo = format!(
+        "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"{FILE_HOST}\"]\n\
+         [plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://{UNKNOWN}/teama/ci-lib\"\n"
+    );
+    let mut files = served();
+    files.push((UNKNOWN, "teama/ci-lib", "templates/lib.yml", LIB));
+    (Scene::url(name, &repo, &host_on(UNKNOWN)), files)
+}
+
+/// VD44 (S3): `--api-sources`: a `sources` URL whose host is outside the
+/// resolve set makes the include unreadable, with no fallback: the
+/// `host not enabled` text, one `follow` warning, no request for it to any
+/// host (the unknown host is served and logged, so a wrong request shows),
+/// and the pipeline's use skipped with the same text.
+#[tokio::test]
+async fn vd44_url_host_outside_resolve_set() {
+    let (s, files) = unknown_scene("vd44");
+    let argv = ["-v", "--check", "--api-sources"];
+    let r = run(
+        &s,
+        files,
+        Opts {
+            argv: &argv,
+            extra: &[UNKNOWN],
+            ..Opts::default()
+        },
+    )
+    .await;
+    assert_eq!(r.at(UNKNOWN), Vec::<String>::new(), "{:?}", r.seen);
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    let why = format!(
+        "include teama/ci-lib@v1.0:templates/lib.yml could not be read \
+         (sources entry teama/ci-lib (repository config): host not enabled: {UNKNOWN})"
+    );
+    assert_eq!(
+        lines_with(r.stderr(), "warning: "),
+        [format!("pin-toolkit: warning: {why}")],
+        "{}",
+        r.stderr()
+    );
+    let value = "registry.example.com/teama/app:$SHARED_TAG";
+    let row =
+        format!(".gitlab-ci.yml:6  gitlab-ci:image  skipped ({why})  {value} -> -  # {value}\n");
+    assert!(r.stdout().contains(&row), "{row}\n{}", r.stdout());
+}
+
+/// VD44, the switch off (default): the entry is not used, whatever its
+/// host: the `api-sources = false` note, no warning, no request to the
+/// unknown host or any Files API read.
+#[tokio::test]
+async fn vd44_switch_off_note_only() {
+    let (s, files) = unknown_scene("vd44-off");
+    let r = run(
+        &s,
+        files,
+        Opts {
+            argv: &["-v", "--check"],
+            extra: &[UNKNOWN],
+            ..Opts::default()
+        },
+    )
+    .await;
+    assert_eq!(r.at(UNKNOWN), Vec::<String>::new(), "{:?}", r.seen);
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    let note = "pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used (api-sources = false)";
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(lines_with(r.stderr(), "warning: "), Vec::<String>::new());
+    assert!(!r.stderr().contains(UNKNOWN), "{}", r.stderr());
+}

@@ -333,7 +333,7 @@ fixture into its own directory, never edit it.
   the nested include goes to the file host only; the `evil` stub logs nothing), `s47a_global_entry_applied` (same entry in the global config, `evil.example.com`
   allowed: one request to `evil`). Planted: apply repository entries to followed wants → `s47a_repo_url_not_applied_nested` red.
   files: crates/pin-toolkit/tests/sources_hosts.rs, crates/pin-toolkit/tests/fixtures/sources-a1-*/** · verify: TT s47a_ && OPT0 · check: `grep -q 'fn s47a_repo_url_not_applied_nested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: Join A, T17
-- [ ] V1e1b.T21: VD44. `vd44_url_host_outside_resolve_set` (`--api-sources`: `include <label> could not be read (sources
+- [x] V1e1b.T21: VD44. `vd44_url_host_outside_resolve_set` (`--api-sources`: `include <label> could not be read (sources
   entry teama/ci-lib (repository config): host not enabled: <h>)`, one `follow` warning, no request anywhere for it, the
   pipeline's uses skipped), `vd44_switch_off_note_only` (default: the `api-sources = false` note, no warning). The run passes
   `StubOpts { gitlab: &["<h>"], .. }` (`tests/support/mod.rs:686–694`: the host is served under `/gl/<h>` and logged, never
