@@ -562,13 +562,19 @@ fn plugin(
         out.push(&own("strict-resolution").1, strict, origin);
     }
     // P §9.6, §9.9: the two gitlab-ci switches of this milestone (folded
-    // at the top level, shown here).
+    // at the top level, shown here). Like every plugin key (`own`,
+    // `strict-resolution`): a built plugin shows its effective value, an
+    // unbuilt one only what a layer sets.
     if id == "gitlab-ci" {
         let origin = |set: fn(&Layer) -> bool| origin_of(&l.layers, set);
         let follow = origin(|x| x.follow.is_some());
-        out.push(&key(name::PLUGINS_FOLLOW, &[id]), l.eff.follow, follow);
+        if built.is_some() || follow != Origin::Default {
+            out.push(&key(name::PLUGINS_FOLLOW, &[id]), l.eff.follow, follow);
+        }
         let api = origin(|x| x.api_includes.is_some());
-        out.push(name::GITLAB_CI_API_INCLUDES, l.eff.api_includes, api);
+        if built.is_some() || api != Origin::Default {
+            out.push(name::GITLAB_CI_API_INCLUDES, l.eff.api_includes, api);
+        }
     }
     // [`name::HELM_VALUES_TAG_DIGEST`] (D142): the effective value for a
     // built helm, else only when a layer sets it.
@@ -1030,12 +1036,23 @@ mod tests {
     }
 
     /// Without the gitlab-ci plugin (`--no-default-features`) its table is
-    /// listed like any other unbuilt one.
+    /// listed like any other unbuilt one: set keys only, no defaults.
     #[cfg(not(feature = "gitlab-ci"))]
     #[test]
     fn plugins_gitlab_ci_unbuilt() {
         let l = loaded(None, None, vec![(Origin::Env, Layer::default())]);
         assert!(under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci.").is_empty());
+        let mut set = plugin_layer("gitlab-ci", PluginLayer::default());
+        set.follow = Some(false);
+        set.api_includes = Some(true);
+        let l = loaded(None, None, vec![(Origin::Env, set)]);
+        assert_eq!(
+            under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci."),
+            [
+                "plugins.gitlab-ci.follow = false",
+                "plugins.gitlab-ci.api-includes = true",
+            ]
+        );
         let l = with_plugin(
             "gitlab-ci",
             PluginLayer {
