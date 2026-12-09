@@ -69,6 +69,38 @@ pub fn scratch_repo(name: &str) -> Scratch {
     Scratch(repo(name))
 }
 
+/// A loose scratch folder `{name}` (see [`group`]) with an empty `home/`,
+/// removed when the guard is dropped; the home is returned canonical, as
+/// the group chain compares canonical paths (M-G).
+pub fn home_tree(name: &str) -> (Scratch, PathBuf) {
+    let dir = Scratch(group(name));
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let home = home.canonicalize().unwrap();
+    (dir, home)
+}
+
+/// Write `text` as the default global config of `home`
+/// (`home/.config/pin-toolkit/config.toml`) and return its path.
+pub fn global_toml(home: &Path, text: &str) -> PathBuf {
+    let rel = ".config/pin-toolkit/config.toml";
+    write(home, rel, text);
+    home.join(rel)
+}
+
+/// The env of a run with `home` as `$HOME`: `HOME`, `XDG_CONFIG_HOME`
+/// (`home/.config`), `XDG_STATE_HOME` (`home/.local/state`) and `CI` as
+/// given (`""` = not CI).
+pub fn home_env(home: &Path, ci: &str) -> Vec<(String, String)> {
+    let at = |rel: &str| home.join(rel).display().to_string();
+    vec![
+        ("HOME".into(), home.display().to_string()),
+        ("XDG_CONFIG_HOME".into(), at(".config")),
+        ("XDG_STATE_HOME".into(), at(".local/state")),
+        ("CI".into(), ci.into()),
+    ]
+}
+
 /// `$CARGO_MANIFEST_DIR/.tmp`: the `git_ceiling` of [`run_group`].
 pub fn ceiling() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(".tmp")

@@ -29,6 +29,7 @@ use self::global::HostBinding;
 
 pub mod env;
 pub mod global;
+pub mod group;
 pub mod owner;
 pub mod repo;
 pub mod schema;
@@ -154,6 +155,12 @@ pub struct Layer {
     /// `trusted-registries` (global, env, CLI; P §11.2): concatenated in
     /// layer order (empty = unset).
     pub trusted_registries: Vec<RegistryPrefix>,
+    /// `trusted-registries` is set in this layer, `[]` included (D516).
+    pub trusted_registries_set: bool,
+    /// `trusted-groups` (global only; P §6.1): the entries as written.
+    pub trusted_groups: Option<Vec<String>>,
+    /// `group-config-in-ci` (global, env, CLI; P §6.1, PD44).
+    pub group_config_in_ci: Option<bool>,
     /// `trust-gitlab-registry` (global, env; P §11.4).
     pub trust_gitlab_registry: Option<bool>,
     /// `own-path-api` (every layer; P §9.9).
@@ -210,11 +217,15 @@ pub struct PluginLayer {
     pub files: Option<Vec<String>>,
     /// Concatenated across layers.
     pub ignore: Vec<String>,
+    /// `ignore` is set in this layer, `[]` included (D516).
+    pub ignore_set: bool,
     /// gitlab-ci: hosts to resolve (replaces lower layers' lists).
     pub gitlab_hosts: Option<Vec<String>>,
     /// gitlab-ci: `image-paths` (design §4), concatenated, de-duplicated;
     /// the text `config show` prints.
     pub image_paths: Vec<String>,
+    /// `image-paths` is set in this layer, `[]` included (D516).
+    pub image_paths_set: bool,
     /// `image_paths` parsed where the layer is built (P §17 item 33):
     /// an invalid path never reaches a selection.
     pub image_paths_parsed: ImagePaths,
@@ -320,6 +331,10 @@ pub struct Effective {
     /// `trust-gitlab-registry`: a self-managed GitLab's whole registry
     /// host is ours (P §11.4; never a public host).
     pub trust_gitlab_registry: bool,
+    /// `trusted-groups` as written (P §6.1); resolved by `load_run`.
+    pub trusted_groups: Vec<String>,
+    /// `group-config-in-ci` (P §6.1): group configs apply in CI too.
+    pub group_config_in_ci: bool,
     /// `own-path-api`: ask the projects API for the derived own registry
     /// path (P §9.9, §11.2 step 3).
     pub own_path_api: bool,
@@ -430,6 +445,8 @@ impl Effective {
             trust_gitlab_registry: acc
                 .trust_gitlab_registry
                 .unwrap_or(defaults::TRUST_GITLAB_REGISTRY),
+            trusted_groups: acc.trusted_groups.unwrap_or_default(),
+            group_config_in_ci: acc.group_config_in_ci.unwrap_or(false),
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
@@ -495,18 +512,28 @@ impl Effective {
     }
 }
 
-/// The precedence rank of a layer's rules (D187): the built-in rules 0,
-/// repo 1, env 2, CLI 3 (the global file has no `[pin]`).
+/// The precedence rank of a layer's rules (D187, D517): the built-in
+/// rules 0, group layer i (0 = outermost) `RANK_GROUP_BASE + i`, then
+/// repo, env, CLI above any group depth (the global file has no `[pin]`).
+/// `Policy::new` re-sorts by rank first, so only a higher rank makes an
+/// inner layer beat an outer layer's more specific rule.
 pub const RANK_DEFAULTS: u16 = 0;
-pub const RANK_REPO: u16 = 1;
-pub const RANK_ENV: u16 = 2;
-pub const RANK_CLI: u16 = 3;
+pub const RANK_GROUP_BASE: u16 = 1;
+pub const RANK_REPO: u16 = u16::MAX - 2;
+pub const RANK_ENV: u16 = u16::MAX - 1;
+pub const RANK_CLI: u16 = u16::MAX;
+
+/// `r` is the rank of a group layer's rules.
+pub fn is_group_rank(r: u16) -> bool {
+    (RANK_GROUP_BASE..RANK_REPO).contains(&r)
+}
 
 impl Origin {
     /// [`RANK_DEFAULTS`] … [`RANK_CLI`].
     pub fn rank(self) -> u16 {
         match self {
             Origin::Default | Origin::Global => RANK_DEFAULTS,
+            Origin::Group => RANK_GROUP_BASE,
             Origin::Repo => RANK_REPO,
             Origin::Env => RANK_ENV,
             Origin::Cli => RANK_CLI,
@@ -702,6 +729,8 @@ impl Layer {
         self.trusted_registries
             .extend(h.trusted_registries.iter().cloned());
         over(&mut self.trust_gitlab_registry, &h.trust_gitlab_registry);
+        over(&mut self.trusted_groups, &h.trusted_groups);
+        over(&mut self.group_config_in_ci, &h.group_config_in_ci);
         over(&mut self.own_path_api, &h.own_path_api);
         over(&mut self.follow, &h.follow);
         over(&mut self.api_includes, &h.api_includes);
@@ -845,6 +874,8 @@ fn slot_of(o: Origin) -> Option<Slot> {
     match o {
         Origin::Repo => Some(Slot::Repo),
         Origin::Global => Some(Slot::Trusted),
+        // No group layer before MG.T15; MG.T3c decides its slot (V1e-1b §N (3)).
+        Origin::Group => None,
         Origin::Default | Origin::Env | Origin::Cli => None,
     }
 }
@@ -878,9 +909,20 @@ pub enum Origin {
     #[default]
     Default,
     Global,
+    /// A group `.pin-toolkit.toml` (P §6.1); one label for every group
+    /// layer (PD15).
+    Group,
     Repo,
     Env,
     Cli,
+}
+
+impl Origin {
+    /// A config file layer: the nearest one that sets a `Nearest` list
+    /// replaces it (D515, P §6.2).
+    pub fn is_file(self) -> bool {
+        matches!(self, Self::Global | Self::Group | Self::Repo)
+    }
 }
 
 impl fmt::Display for Origin {
@@ -888,11 +930,63 @@ impl fmt::Display for Origin {
         f.write_str(match self {
             Origin::Default => "default",
             Origin::Global => "global",
+            Origin::Group => "group",
             Origin::Repo => "repo",
             Origin::Env => "env",
             Origin::Cli => "cli",
         })
     }
+}
+
+/// Where the global config came from (P §6.5, PD44, PD68).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GlobalSource {
+    /// `--global-config` (origin `Cli`) or `PIN_TOOLKIT_GLOBAL_CONFIG`
+    /// (`Env`); it must exist.
+    Named { path: PathBuf, origin: Origin },
+    /// The default file, read outside CI; `None` = absent.
+    Default(Option<PathBuf>),
+    /// `--no-config`: nothing read, nothing checked.
+    NoConfig,
+    /// In CI, unnamed: not read; `Some` = the default file exists (note).
+    SkippedCi(Option<PathBuf>),
+}
+
+impl Default for GlobalSource {
+    fn default() -> Self {
+        Self::Default(None)
+    }
+}
+
+impl GlobalSource {
+    /// The file was named by `--global-config` or the env.
+    pub fn named(&self) -> bool {
+        matches!(self, Self::Named { .. })
+    }
+
+    /// The file that is read, if any.
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Self::Named { path: p, .. } | Self::Default(Some(p)) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// Why a group file was not applied (P §6.1, D528); a refused file is a
+/// config error instead (D520).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupSkipReason {
+    Untrusted,
+    Ci,
+}
+
+/// A group file that was not applied, for the once-per-run messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSkip {
+    pub file: String,
+    pub dir: String,
+    pub reason: GroupSkipReason,
 }
 
 /// One run's configuration with its sources (`config show`, M5e').
@@ -924,6 +1018,17 @@ pub struct Loaded {
     /// `pin_core::ci::is_ci` of the run's env: the state file is never read
     /// or written in CI (PD57, I-CI).
     pub ci: bool,
+    /// Where the global config came from (D522).
+    pub global: GlobalSource,
+    /// The group files applied, as shown, outermost first (D529).
+    pub group_files: Vec<String>,
+    /// The project's group folders, innermost first (D529, D537).
+    pub group_dirs: Vec<PathBuf>,
+    /// The group files not applied (D528).
+    pub group_skips: Vec<GroupSkip>,
+    /// The index in `layers` of the layer the remote-read gate treats as
+    /// the repository file: a discovered root file (D523).
+    pub gated: Option<usize>,
 }
 
 /// The highest layer in `layers` (lowest first) where `set` holds, or
@@ -1324,6 +1429,12 @@ pub struct RunConfig {
     pub env_primary: bool,
     /// See [`Loaded::ignored_gitlab_host`].
     pub ignored_gitlab_host: Option<String>,
+    /// See [`Loaded::global`].
+    pub source: GlobalSource,
+    /// `trusted-groups`, canonical (P §6.1, D519).
+    pub trusted_groups: Vec<PathBuf>,
+    /// `pin_core::ci::is_ci` of the run's env.
+    pub ci: bool,
 }
 
 impl RunConfig {
@@ -1367,6 +1478,14 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
         layer
     });
     let named = named_layer(p, cli)?.map(|(shown, l)| (shown, l.tagged(Origin::Repo)));
+    let source = match (cli.opts.no_config, &global) {
+        (true, _) => GlobalSource::NoConfig,
+        (false, read) => GlobalSource::Default(
+            global_path(&p.env)
+                .filter(|_| read.is_some())
+                .map(|g| p.cwd.join(g)),
+        ),
+    };
     Ok(RunConfig {
         global: global.map(|l| l.tagged(Origin::Global)),
         global_file,
@@ -1375,6 +1494,9 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
         cli: cli::layer(cli)?.tagged(Origin::Cli),
         env_primary: ["GITLAB_URI", "CI_SERVER_HOST"].into_iter().any(non_empty),
         ignored_gitlab_host,
+        source,
+        trusted_groups: Vec::new(),
+        ci: pin_core::ci::is_ci(&p.env),
     })
 }
 
@@ -1500,6 +1622,7 @@ pub fn load_project(
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
     let mut layers = Vec::with_capacity(4);
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
+    let gated = (repo.is_some() && run.named.is_none()).then_some(layers.len());
     layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
     layers.push((Origin::Env, run.env.clone()));
     layers.push((Origin::Cli, run.cli.clone()));
@@ -1514,6 +1637,11 @@ pub fn load_project(
         ignored_gitlab_host: run.ignored_gitlab_host.clone(),
         state_file: state_path(&p.env),
         ci: pin_core::ci::is_ci(&p.env),
+        global: run.source.clone(),
+        group_files: Vec::new(),
+        group_dirs: Vec::new(),
+        group_skips: Vec::new(),
+        gated,
     })
 }
 
@@ -2587,9 +2715,9 @@ mod tests {
         assert_eq!(
             got,
             [
-                ((1, 1, 0, 1), "pin.rules[1] in repo"),
-                ((1, 2, 1, 0), "pin.rules[0] in repo"),
-                ((2, 0, 0, 0), "env"),
+                ((RANK_REPO, 1, 0, 1), "pin.rules[1] in repo"),
+                ((RANK_REPO, 2, 1, 0), "pin.rules[0] in repo"),
+                ((RANK_ENV, 0, 0, 0), "env"),
             ]
         );
         let first = &eff.rules[0];

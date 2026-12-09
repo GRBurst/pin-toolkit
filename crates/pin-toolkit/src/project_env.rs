@@ -65,6 +65,8 @@ fn layer_label(origin: Origin) -> Option<&'static str> {
     match origin {
         Origin::Repo => Some("repository"),
         Origin::Global => Some("global"),
+        // No group layer before MG.T15; MG.T3c decides its label.
+        Origin::Group => None,
         Origin::Default | Origin::Env | Origin::Cli => None,
     }
 }
@@ -323,6 +325,11 @@ mod tests {
             ignored_gitlab_host: None,
             state_file: None,
             ci: false,
+            global: Default::default(),
+            group_files: Vec::new(),
+            group_dirs: Vec::new(),
+            group_skips: Vec::new(),
+            gated: Some(0),
         };
         let mut projects = [crate::projects::Project {
             root: "/nonexistent/app".into(),

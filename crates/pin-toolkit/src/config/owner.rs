@@ -18,6 +18,29 @@ pub enum Refusal {
     NotRegular,
 }
 
+/// The type of a config entry as the owner check sees it (P §6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Regular,
+    Symlink,
+    /// A FIFO, a directory, a device.
+    Other,
+}
+
+/// The owner check's decision on one entry (P §6.4, D520).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Read,
+    Refuse(Refusal),
+}
+
+/// Whether an entry of `kind` owned by `owner` is read (D520): only a
+/// regular file owned by the current user or root.
+// build-up: MG.T13 (the stub reads every entry)
+pub fn verdict(_kind: EntryKind, _owner: super::Owner) -> Verdict {
+    Verdict::Read
+}
+
 /// What [`open_config`] found at a path.
 #[derive(Debug)]
 pub enum Opened {

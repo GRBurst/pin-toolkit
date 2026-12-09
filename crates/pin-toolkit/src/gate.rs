@@ -948,11 +948,16 @@ mod tests {
             global_file: None,
             repo_file: Some(".pin-toolkit.toml".into()),
             repo_named: false,
+            gated: layers.iter().position(|(o, _)| *o == Origin::Repo),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,
             state_file: None,
             ci: false,
+            global: Default::default(),
+            group_files: Vec::new(),
+            group_dirs: Vec::new(),
+            group_skips: Vec::new(),
         }
     }
 

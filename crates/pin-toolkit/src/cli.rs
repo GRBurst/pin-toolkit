@@ -873,15 +873,16 @@ mod tests {
             ..l
         }]);
         type Key = (u16, u8, u8, u16);
+        use crate::config::RANK_CLI;
         let labels: Vec<(Key, &str)> = eff
             .rules
             .iter()
             .map(|r| (r.key, r.label.as_str()))
             .collect();
         let want = [
-            ((3, 0, 0, 0), "--pin off"),
-            ((3, 1, 0, 0), "--pin third-party=off"),
-            ((3, 1, 1, 2), "--pin gitlab-ci:include=digest"),
+            ((RANK_CLI, 0, 0, 0), "--pin off"),
+            ((RANK_CLI, 1, 0, 0), "--pin third-party=off"),
+            ((RANK_CLI, 1, 1, 2), "--pin gitlab-ci:include=digest"),
         ];
         assert_eq!(labels, want);
         assert_eq!(eff.rules[0].set.update, Some(true), "one base rule");

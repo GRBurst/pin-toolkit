@@ -708,11 +708,16 @@ mod tests {
             global_file: global.map(String::from),
             repo_file: repo.map(String::from),
             repo_named: false,
+            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo)).filter(|_| repo.is_some()),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,
             state_file: None,
             ci: false,
+            global: crate::config::GlobalSource::Default(global.map(std::path::PathBuf::from)),
+            group_files: Vec::new(),
+            group_dirs: Vec::new(),
+            group_skips: Vec::new(),
         }
     }
 
@@ -1716,8 +1721,10 @@ mod tests {
                     run: Some(true),
                     files: Some(strings(&["ci/*.yml"])),
                     ignore: strings(&["vendor/**"]),
+                    ignore_set: true,
                     gitlab_hosts: Some(strings(&["gitlab.example.com"])),
                     image_paths: strings(&["spec.inputs.image.default"]),
+                    image_paths_set: true,
                     image_paths_parsed: parsed(&["spec.inputs.image.default"]),
                     tag_digest: None,
                     strict_resolution: None,
