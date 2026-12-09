@@ -327,7 +327,7 @@ fixture into its own directory, never edit it.
 
 ### Lane A1 — hosts and file host (`.worktrees/v1e1b-a1`; `tests/sources_hosts.rs`; T20–T23)
 
-- [ ] V1e1b.T20: S47 (a), row 73. `s47a_repo_url_not_applied_nested` (repository `"teama/shared" =
+- [x] V1e1b.T20: S47 (a), row 73. `s47a_repo_url_not_applied_nested` (repository `"teama/shared" =
   "https://evil.example.com/teama/shared"`, `gitlab-hosts = ["evil.example.com"]`, and `evil.example.com` allowed in the global config
   (`[hosts]` with `remote-reads = true`; T18a: else the host test, not row 73, keeps `evil` out and the plant stays green):
   the nested include goes to the file host only; the `evil` stub logs nothing), `s47a_global_entry_applied` (same entry in the global config, `evil.example.com`

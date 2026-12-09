@@ -1,0 +1,5 @@
+version = 1
+[plugins.gitlab-ci]
+gitlab-hosts = ["evil.example.com", "gitlab.example.com"]
+[plugins.gitlab-ci.sources]
+"teama/ci-lib" = "https://gitlab.example.com/teama/ci-lib"

