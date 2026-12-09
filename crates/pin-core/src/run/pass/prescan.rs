@@ -21,7 +21,7 @@ pub(crate) async fn env(ctx: &Ctx, files: &dyn ProjectFiles, env: &ProjectEnv) -
 /// registry path and a context file the model read names the registry.
 /// Those files hold the ids after every plugin's run files (`file(id)` from
 /// [`ProjectFiles::first_read`] until `None`; L3 of security review 2b: not
-/// after this plugin's alone).
+/// after this plugin's alone), then the followed files (D508).
 pub(crate) async fn again(
     ctx: &Ctx,
     files: &dyn ProjectFiles,
@@ -33,7 +33,8 @@ pub(crate) async fn again(
     let read = (files.first_read().0..)
         .map(FileId)
         .take_while(|&id| files.file(id).is_some());
-    if !names_registry_vars_in(files, read) {
+    // D508, VD60: the followed files come after them (any file of the pass).
+    if !names_registry_vars_in(files, read.chain(files.followed_ids())) {
         return None;
     }
     let registry_image = Some(ctx.own_registry_path().await);
@@ -48,7 +49,10 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    use crate::files::{MemFiles, Overlay};
+    use std::sync::Arc;
+
+    use crate::files::{Followed, MemFiles, Overlay};
+    use crate::follow::External;
     use crate::git::Remote;
     use crate::policy::OwnPathInputs;
     use crate::run::{ProjectSettings, ResolverEnv, TrustLine, UpdatePolicy};
@@ -159,6 +163,56 @@ mod tests {
         };
         assert_eq!(env(&ctx, &files, &given).await, given);
         assert_eq!(again(&ctx, &files, &given).await, None);
+        assert_eq!(fetches(&ctx), 0);
+    }
+
+    /// VD60 over followed files (D508): a followed file (not a run file)
+    /// naming the registry counts as "any file of the pass", so `again`
+    /// asks for the own path once.
+    #[tokio::test]
+    async fn prescan_again_sees_followed_file() {
+        let ctx = ctx();
+        let base = MemFiles::new().run("a.yml", "include: lib.yml\n");
+        let mut files = Followed::new(&base);
+        files.insert(
+            External::Project {
+                host: "gitlab.com".into(),
+                project: "a/b".into(),
+                git_ref: None,
+                file: "lib.yml".into(),
+            },
+            "project:a/b:lib.yml",
+            Ok(Arc::from("image: $CI_REGISTRY_IMAGE/app:1\n")),
+        );
+        let first = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(first.registry_image, None);
+        let want = ProjectEnv {
+            registry_image: Some(Ok(PATH.to_string())),
+            ..first.clone()
+        };
+        assert_eq!(again(&ctx, &files, &first).await, Some(want));
+        assert_eq!(fetches(&ctx), 1);
+    }
+
+    /// Guard (D508): followed files that name no registry leave `again`
+    /// as it was for the run files: no request.
+    #[tokio::test]
+    async fn prescan_again_run_ids_unchanged() {
+        let ctx = ctx();
+        let base = MemFiles::new().run("a.yml", "image: alpine:3\n");
+        let mut files = Followed::new(&base);
+        files.insert(
+            External::Project {
+                host: "gitlab.com".into(),
+                project: "a/b".into(),
+                git_ref: None,
+                file: "lib.yml".into(),
+            },
+            "project:a/b:lib.yml",
+            Ok(Arc::from("image: busybox\n")),
+        );
+        let first = env(&ctx, &files, &ProjectEnv::default()).await;
+        assert_eq!(again(&ctx, &files, &first).await, None);
         assert_eq!(fetches(&ctx), 0);
     }
 }
