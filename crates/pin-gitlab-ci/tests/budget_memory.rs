@@ -1316,12 +1316,15 @@ fn pass_peak_memory_dense_services_file() {
 const FOLLOWED_FILES: usize = 150;
 const FOLLOWED_FILE_BYTES: usize = 64 << 10;
 /// The plan's bound (V1e1a.T42): heap peak within 10 × the followed bytes.
-/// Measured 24 × (two models alive, 235 MB heap, 294 MB VmHWM; one model
-/// ~half): the model costs ~12 bytes per byte of YAML before the second
-/// one, as for every shape of this file. The assertion is the regression
-/// bound at the measurement + ~15 %; the plan's 10 × is reported to main.
-const FOLLOW_HEAP: usize = 270_000_000;
-const FOLLOW_RSS: usize = 340_000_000;
+/// Measured 23.6 × after T29w (D565; 230 MB heap, 287 MB VmHWM; 26.7 ×
+/// before). The peak is one model's: the first is dropped to its uses
+/// before the second is built. Each followed file keeps its YAML tree
+/// (8.7 ×) and its `Value` (6.5 ×) for the whole pass, plus the merged
+/// pipeline's copies and the job scopes (~5.4 ×), as for every shape of
+/// this file. The assertion is the regression bound at the measurement +
+/// ~15 %; the plan's 10 × needs a design change (D565).
+const FOLLOW_HEAP: usize = 265_000_000;
+const FOLLOW_RSS: usize = 330_000_000;
 
 /// The two bodies of a followed file, both about 64 KiB: `Realistic` is
 /// what a shared template looks like (jobs of ~700 bytes: image, variables,

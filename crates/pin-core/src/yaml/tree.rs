@@ -313,21 +313,31 @@ impl Builder<'_> {
                     }
                 });
             }
+            // T29w (D565): a closed collection keeps no spare slots; the
+            // tree lives as long as its file model.
             Event::MappingEnd => match self.open.pop() {
                 Some(Open::Map {
                     id,
                     anchor,
-                    entries,
+                    mut entries,
                     ..
-                }) => self.attach(Tree::Map {
-                    id,
-                    anchor,
-                    entries,
-                })?,
+                }) => {
+                    entries.shrink_to_fit();
+                    self.attach(Tree::Map {
+                        id,
+                        anchor,
+                        entries,
+                    })?
+                }
                 _ => return Err(internal("unbalanced end")),
             },
             Event::SequenceEnd => match self.open.pop() {
-                Some(Open::Seq { id, anchor, items }) => {
+                Some(Open::Seq {
+                    id,
+                    anchor,
+                    mut items,
+                }) => {
+                    items.shrink_to_fit();
                     self.attach(Tree::Seq { id, anchor, items })?
                 }
                 _ => return Err(internal("unbalanced end")),
@@ -379,11 +389,12 @@ impl Builder<'_> {
                 _,
                 Hidden::Tagged {
                     tag,
-                    args,
+                    mut args,
                     anchor,
                     start,
                 },
             )) => {
+                args.shrink_to_fit();
                 let (_, end) = self.w.bytes(span)?;
                 self.attach(Tree::Tagged {
                     tag,
@@ -520,6 +531,28 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// V1e1a.T29w (D565): a closed collection holds its nodes and no spare
+    /// slots (a followed file keeps its tree for the whole pass).
+    #[test]
+    fn closed_collections_hold_no_spare_capacity() {
+        fn tight(t: &Tree) {
+            match t {
+                Tree::Map { entries, .. } => {
+                    assert_eq!(entries.capacity(), entries.len());
+                    entries.iter().for_each(|e| tight(&e.value));
+                }
+                Tree::Seq { items, .. } => {
+                    assert_eq!(items.capacity(), items.len());
+                    items.iter().for_each(tight);
+                }
+                Tree::Tagged { args, .. } => assert_eq!(args.capacity(), args.len()),
+                Tree::Scalar(_) | Tree::Alias { .. } => {}
+            }
+        }
+        let text = "j:\n  stage: test\n  image: x\n  script:\n    - a\n  v: !reference [a, b, c]\n  f: {a: 1, b: [x, y, z]}\n";
+        tight(&root(text));
     }
 
     #[test]
