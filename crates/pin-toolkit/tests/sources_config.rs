@@ -509,6 +509,12 @@ fn repo_url(url: &str) -> String {
     )
 }
 
+/// [`repo_url`] with `api-sources = true` in the repository file.
+fn repo_url_on(url: &str) -> String {
+    let table = "[plugins.gitlab-ci.sources]\n";
+    repo_url(url).replace(table, &format!("api-sources = true\n{table}"))
+}
+
 /// The host no resolve set holds (VD44).
 const UNKNOWN: &str = "unknown.example.org";
 
@@ -640,5 +646,256 @@ async fn vd74_config_show_shows_value() {
         for part in ["://", "/srv/ci", "gitlab.example.com/teama"] {
             assert!(!text.contains(part), "{part}\n{text}");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// T29: PT-C22 (`api-sources`), row 83, the gate (S4, S11)
+// ---------------------------------------------------------------------------
+
+/// The URL of the file host's `teama/ci-lib`.
+fn file_host_url() -> String {
+    format!("https://{FILE_HOST}/teama/ci-lib")
+}
+
+/// The Files API read of `project` / `file` on GitLab host `host`.
+fn read_of(host: &str, project: &str, file: &str) -> String {
+    format!(
+        "GET /gl/{host}/projects/{}/repository/files/{}/raw",
+        project.replace('/', "%2F"),
+        file.replace('/', "%2F")
+    )
+}
+
+/// The lib's read on `host`.
+fn lib_read(host: &str) -> String {
+    read_of(host, "teama/ci-lib", "templates/lib.yml")
+}
+
+/// PT-C22: `plugins.gitlab-ci.api-sources` is `false  # default` for
+/// `config show`, in a CI job too (an entry alone does not turn it on).
+#[tokio::test]
+async fn ptc22_api_sources_show() {
+    let repo = repo_url(&file_host_url());
+    let s = Scene::url("ptc22", &repo, &host_block(FILE_HOST, true, ""));
+    let ci = [("CI", "true"), ("GITLAB_CI", "true")];
+    for vars in [&[][..], &ci[..]] {
+        let r = run(
+            &s,
+            Opts {
+                argv: &["config", "show", "--origin"],
+                vars,
+                ..Opts::default()
+            },
+        )
+        .await;
+        assert_eq!(r.code(), 0, "{}", r.stderr());
+        let got = lines_with(r.stdout(), "plugins.gitlab-ci.api-sources");
+        let want = ["plugins.gitlab-ci.api-sources = false  # default"];
+        assert_eq!(got, want, "{vars:?}\n{}", r.stdout());
+    }
+}
+
+/// Row 83 (S4, unit equivalent of S64): with `api-sources` off (the
+/// default) a repository's URL entry is passed over with the note
+/// `… is not used (api-sources = false)`: no request to the URL host, none
+/// at all without `api-includes`; with `--api-includes` the include is read
+/// from its own host (the primary). The control: `--api-sources` reads the
+/// URL.
+#[tokio::test]
+async fn row83_api_sources_off_passed_over() {
+    let repo = repo_url(&file_host_url());
+    let s = Scene::url("row83", &repo, &host_block(FILE_HOST, true, ""));
+    let note = "pin-toolkit: note: sources entry teama/ci-lib (repository config) is not used (api-sources = false)";
+    let on_primary = vec![(PRIMARY, "teama/ci-lib", "templates/lib.yml", LIB)];
+    let go = |argv: &'static [&'static str]| {
+        let files = on_primary.clone();
+        let s = &s;
+        async move {
+            run(
+                s,
+                Opts {
+                    argv,
+                    extra_files: files,
+                    ..Opts::default()
+                },
+            )
+            .await
+        }
+    };
+    // Nothing is read: no include switch, no URL switch.
+    let r = go(&["-v", "--check"]).await;
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(r.all_files_api(), Vec::<String>::new(), "{:?}", r.seen);
+    assert_eq!(r.at(FILE_HOST), Vec::<String>::new(), "{:?}", r.seen);
+    // `--api-includes`: the primary's read, never the URL host's.
+    let r = go(&["-v", "--check", "--api-includes"]).await;
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        [note],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(r.at(FILE_HOST), Vec::<String>::new(), "{:?}", r.seen);
+    let reads = r.all_files_api();
+    assert!(reads.contains(&lib_read(PRIMARY)), "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|l| !l.contains(&format!("/gl/{FILE_HOST}/")))
+    );
+    // The only warning: the lib's nested component on another host (VD59).
+    let nested = "pin-toolkit: warning: include other.example.com/g/p/n@1.0 could not be read \
+                  (its host is not the host of the file that names it)";
+    assert_eq!(lines_with(r.stderr(), "warning: "), [nested]);
+    // The control: the switch on reads the URL host.
+    let r = go(&["-v", "--check", "--api-sources"]).await;
+    assert_eq!(
+        lines_with(r.stderr(), "sources entry"),
+        Vec::<String>::new()
+    );
+    assert!(
+        r.all_files_api().contains(&lib_read(FILE_HOST)),
+        "{:?}",
+        r.seen
+    );
+}
+
+/// The gate's line for the scene's project, with the outcome `rest`.
+fn gate_line(rest: &str) -> String {
+    format!("project .: .pin-toolkit.toml turns on api-sources for {FILE_HOST}; {rest}")
+}
+
+/// A scene whose repository file turns `api-sources` on (S11): the global
+/// config allows reads from the URL host; `global` is added to it.
+fn gate_scene(name: &str, global: &str) -> Scene {
+    let on = host_block(FILE_HOST, true, "");
+    Scene::url(
+        name,
+        &repo_url_on(&file_host_url()),
+        &format!("{global}{on}"),
+    )
+}
+
+/// The JSON of a run without `warnings[]`.
+fn rows_json(r: &Ran) -> serde_json::Value {
+    let mut v: serde_json::Value =
+        serde_json::from_str(r.stdout()).unwrap_or_else(|e| panic!("{e}: {}", r.stderr()));
+    v.as_object_mut().unwrap().remove("warnings");
+    v
+}
+
+/// S11, VD71: `api-sources = true` only in the repository file is gated.
+/// Allowed (the default) it applies: the URL host is read. `--repo-remote-reads
+/// deny`: not applied, one warning, no request to the URL host, and the
+/// rows (human and JSON, warnings aside) equal the run with
+/// `PIN_TOOLKIT_API_SOURCES=false`.
+#[tokio::test]
+async fn gate_repo_api_sources_deny() {
+    let s = gate_scene("gate-deny", "");
+    let base = ["--check", "--api-includes"];
+    let with = |extra: &[&'static str], json: bool| {
+        let mut v: Vec<&str> = base.to_vec();
+        v.extend(extra);
+        v.push(if json { "--json" } else { "-v" });
+        v
+    };
+    let run_with = |argv: Vec<&'static str>, vars: &'static [(&'static str, &'static str)]| {
+        let s = &s;
+        async move {
+            run(
+                s,
+                Opts {
+                    argv: &argv,
+                    vars,
+                    ..Opts::default()
+                },
+            )
+            .await
+        }
+    };
+    // allow (the default): applied, the URL host is read.
+    let r = run_with(with(&[], false), &[]).await;
+    let applied = format!(
+        "pin-toolkit: note: {}",
+        gate_line("applied (repo-remote-reads = allow)")
+    );
+    assert_eq!(
+        lines_with(r.stderr(), " turns on "),
+        [applied],
+        "{}",
+        r.stderr()
+    );
+    assert!(
+        r.all_files_api().contains(&lib_read(FILE_HOST)),
+        "{:?}",
+        r.seen
+    );
+    // The run the deny must equal: the switch off by env.
+    let off: &[(&str, &str)] = &[("PIN_TOOLKIT_API_SOURCES", "false")];
+    let base_human = run_with(with(&[], false), off).await;
+    let base_json = run_with(with(&[], true), off).await;
+    assert_eq!(base_human.at(FILE_HOST), Vec::<String>::new());
+    let deny = ["--repo-remote-reads", "deny"];
+    let r = run_with(with(&deny, false), &[]).await;
+    assert_eq!(r.at(FILE_HOST), Vec::<String>::new(), "{:?}", r.seen);
+    let text = gate_line("not applied (repo-remote-reads = deny from --repo-remote-reads)");
+    let warned = format!("pin-toolkit: warning: {text}");
+    assert_eq!(
+        lines_with(r.stderr(), " turns on "),
+        [warned],
+        "{}",
+        r.stderr()
+    );
+    assert_eq!(r.stdout(), base_human.stdout());
+    let json = run_with(with(&deny, true), &[]).await;
+    assert_eq!(json.at(FILE_HOST), Vec::<String>::new(), "{:?}", json.seen);
+    assert_eq!(rows_json(&json), rows_json(&base_json));
+}
+
+/// S11, VD71, M2: a repository's `api-sources = true` under
+/// `repo-remote-reads = ask-once` asks, the prompt line naming `api-sources`
+/// (`read "sources" URL entries`) and the URL host it may contact. `n`:
+/// not applied, no request to the URL host. `y`: applied, the URL is read.
+#[tokio::test]
+async fn gate_repo_api_sources_prompt() {
+    let global = "[repo-remote-reads]\nmode = \"ask-once\"\n";
+    for (reply, applied) in [("n", false), ("y", true)] {
+        let s = gate_scene(&format!("gate-prompt-{reply}"), global);
+        let term = ScriptedTerminal::tty(&[reply]);
+        let r = run(
+            &s,
+            Opts {
+                argv: &["-v", "--check", "--api-includes"],
+                term: Some(&term),
+                ..Opts::default()
+            },
+        )
+        .await;
+        let said = term.transcript();
+        let line = "pin-toolkit:   api-sources    read \"sources\" URL entries\n";
+        assert!(said.contains(line), "{said}");
+        let hosts = format!("pin-toolkit: they may contact: {FILE_HOST} (anonymous)\n");
+        assert!(said.contains(&hosts), "{said}");
+        assert!(!said.contains("api-includes"), "{said}");
+        let outcome = if applied {
+            "applied (answered yes)"
+        } else {
+            "not applied (declined at the prompt)"
+        };
+        let note = format!("pin-toolkit: note: {}", gate_line(outcome));
+        assert_eq!(
+            lines_with(r.stderr(), " turns on "),
+            [note],
+            "{reply}: {}",
+            r.stderr()
+        );
+        let read = r.all_files_api().contains(&lib_read(FILE_HOST));
+        assert_eq!(read, applied, "{reply}: {:?}", r.seen);
     }
 }

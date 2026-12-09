@@ -432,7 +432,7 @@ fixture into its own directory, never edit it.
   `sources entry` note at `-v` holds no URL), `vd74_config_show_shows_value`. Planted: a note that prints the URL →
   `vd74_notes_name_entry_only` red.
   files: crates/pin-toolkit/tests/sources_config.rs · verify: TT vd74_ && OPT0 · check: `grep -q 'fn vd74_url_never_echoed' crates/pin-toolkit/tests/sources_config.rs` · depends: T27
-- [ ] V1e1b.T29: PT-C22 (`api-sources`), row 83, the gate. `ptc22_api_sources_show` (`plugins.gitlab-ci.api-sources = false
+- [x] V1e1b.T29: PT-C22 (`api-sources`), row 83, the gate. `ptc22_api_sources_show` (`plugins.gitlab-ci.api-sources = false
   # default` in and outside CI), `row83_api_sources_off_passed_over` (the note; no URL-host request; with `--api-includes`
   the include is read from its own host), `gate_repo_api_sources_deny` (`--repo-remote-reads deny`: not applied, rows equal
   the run with `PIN_TOOLKIT_API_SOURCES=false`), `gate_repo_api_sources_prompt` (terminal store: the prompt line names
