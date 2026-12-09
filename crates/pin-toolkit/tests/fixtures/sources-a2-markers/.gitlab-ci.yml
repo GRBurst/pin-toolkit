@@ -1,0 +1,21 @@
+include:
+  - project: teama/ci-lib
+    file: vars.yml
+variables:
+  TAG: "1.0"
+app:
+  image: evil.example.com/app:$A-1
+tagged:
+  image: registry.example.com/tagged:$TAG
+.t:
+  image: $REG/t:1.0
+ta:
+  extends: .t
+  variables:
+    REG: registry.example.com/ra
+tb:
+  extends: .t
+nb:
+  image: evil.example.com/nb:$B-1
+ok:
+  image: registry.example.com/ok:1.0

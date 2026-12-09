@@ -1,0 +1,3 @@
+variables:
+  INNER: glpat-secret
+  INNER_REG: registry.example.com/glpat-secret

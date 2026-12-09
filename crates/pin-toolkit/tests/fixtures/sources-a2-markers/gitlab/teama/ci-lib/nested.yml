@@ -1,0 +1,4 @@
+include:
+  - local: /ci/inner.yml
+variables:
+  N: "1"

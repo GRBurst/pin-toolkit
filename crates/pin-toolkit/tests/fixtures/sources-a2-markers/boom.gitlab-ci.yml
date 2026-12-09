@@ -1,0 +1,5 @@
+include:
+  - project: teama/ci-lib
+    file: boom.yml
+b:
+  image: registry.example.com/boom:$BOOM

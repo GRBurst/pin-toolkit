@@ -1,0 +1,17 @@
+include:
+  - project: teama/ci-lib
+    file: hosts.yml
+  - project: teama/ci-lib
+    file: nested.yml
+j1:
+  image: $H1/x:1.0
+j2:
+  image: $H2/x:1.0
+j3:
+  image: $H3/x:1.0
+j4:
+  image: $H4/x:1.0
+n1:
+  image: evil.example.com/inner:$INNER-1
+n2:
+  image: $INNER_REG/n:1.0

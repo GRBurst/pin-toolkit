@@ -394,7 +394,7 @@ fixture into its own directory, never edit it.
 
 ### Lane A2 — guard, markers, credentials (`.worktrees/v1e1b-a2`; `tests/sources_guard.rs`; T24–T26)
 
-- [ ] V1e1b.T24: No marker in any sink through a URL (VD47, VD62; D502, D566). Fixture `sources-a2-markers` = 1a's
+- [x] V1e1b.T24: No marker in any sink through a URL (VD47, VD62; D502, D566). Fixture `sources-a2-markers` = 1a's
   `follow-markers` texts read through a `sources` URL (markers in values, variable names, image hosts spelled
   `glpat-secret.example.com:443`, `GLPAT-SECRET.example.com`, `glpat-secret.example.com.`, `….:443`; a nested `local:`).
   `guard_sources_markers_every_sink`: default, `-v`, `--debug`, `--json`, `--check`, `--update`; with and without
