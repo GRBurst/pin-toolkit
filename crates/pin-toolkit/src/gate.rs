@@ -867,6 +867,12 @@ mod tests {
     /// entries, resolve sets and allowed hosts, every URL host a read
     /// through an entry may reach (resolve set, allowed for its project)
     /// is a gate host (gate ⊇ reads), and `Unused` iff no URL entry.
+    /// "Reads" restates `follow::route`'s URL branch (resolve set, then
+    /// host, then prefix): `route` is `pub(crate)` in pin-core by design
+    /// (plan T34's visibility grep), so it cannot be called from here.
+    /// pin-core's `route_*` tests pin that branch, and the binary-level
+    /// tests (`tests/sources_api.rs`, T21, T22) tie the two (T18b,
+    /// checkpoint L2).
     #[test]
     fn api_sources_gate_covers_reads() {
         use pin_core::policy::{PathPrefix, ProjectPath, RemoteReads};

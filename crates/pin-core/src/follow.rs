@@ -3,7 +3,7 @@
 //! why a file is not read ([`NotRead`]) and the user-visible texts of the
 //! follow phase (§F.6 of the V1e-1a plan). Generic: no GitLab words.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
@@ -109,21 +109,6 @@ impl Sources {
             .filter(|_| !in_followed_file)
             .or(trusted.as_ref())
     }
-
-    /// The hosts of the URL entries in both slots (the gate's hosts, D481).
-    pub fn url_hosts(&self) -> BTreeSet<String> {
-        let entries = self.0.values().flat_map(|(r, t)| r.iter().chain(t));
-        entries
-            .filter_map(|e| match &e.source {
-                Source::GitLab { host, .. } => Some(host.clone()),
-                Source::Local { .. } => None,
-            })
-            .collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 /// Which source a read went through (D477).
@@ -184,7 +169,7 @@ pub(crate) enum Via {
 ///     let layer = "global";
 ///     sources.insert(slot, &p, SourceEntry { key: "teama/ci-lib".into(), layer, source });
 /// }
-/// let _ = (sources.entry("teama/ci-lib", false), sources.url_hosts(), sources.is_empty());
+/// let _ = sources.entry("teama/ci-lib", false);
 /// let env = pin_core::plugin::ProjectEnv { api_sources: true, sources, ..Default::default() };
 /// let _ = env;
 /// ```
@@ -527,8 +512,8 @@ mod tests {
         project(host, path, Some("v1"), "ci/a.yml")
     }
 
-    /// Without a `sources` entry `route` is `admit` through the API, for
-    /// T1's stub and for T4's `route` alike.
+    /// Without a `sources` entry `route` is `admit` through the API, for a
+    /// want of a run file and of a followed file alike.
     #[test]
     fn route_without_sources_is_admit() {
         let wants = [
@@ -604,44 +589,6 @@ mod tests {
             only,
             Sources(BTreeMap::from([("a/b".to_string(), (None, Some(t)))]))
         );
-    }
-
-    #[test]
-    fn sources_url_hosts_gitlab_only() {
-        let mut s = Sources::default();
-        s.insert(
-            Slot::Repo,
-            &path("a/b"),
-            src("a/b", "repository", url("r.example", "r/b")),
-        );
-        s.insert(
-            Slot::Trusted,
-            &path("a/b"),
-            src("a/b", "global", url("t.example", "t/b")),
-        );
-        s.insert(
-            Slot::Trusted,
-            &path("c/d"),
-            src("c/d", "global", url("r.example", "x/d")),
-        );
-        let local = Source::Local {
-            path: "/srv/e".into(),
-        };
-        s.insert(Slot::Trusted, &path("e/f"), src("e/f", "global", local));
-        let want: BTreeSet<String> = ["r.example", "t.example"].map(String::from).into();
-        assert_eq!(s.url_hosts(), want);
-    }
-
-    #[test]
-    fn sources_is_empty() {
-        assert!(Sources::default().is_empty());
-        let mut s = Sources::default();
-        let local = Source::Local {
-            path: "/srv/e".into(),
-        };
-        s.insert(Slot::Trusted, &path("e/f"), src("e/f", "global", local));
-        assert!(!s.is_empty());
-        assert!(s.url_hosts().is_empty());
     }
 
     /// Both slots of `a/b` (the given ones), keyed as written `A/b`.

@@ -213,8 +213,11 @@ mod tests {
             &Effective::fold(&[global]),
             None,
         );
-        assert!(env.sources.url_hosts().is_empty());
-        assert!(!env.sources.is_empty());
+        let kept = env.sources.entry("team/ci", false).map(|e| &e.source);
+        let local = Source::Local {
+            path: "/srv/ci".into(),
+        };
+        assert_eq!(kept, Some(&local));
     }
 
     /// The effective configuration of one repository layer.

@@ -274,7 +274,7 @@ and targets.
   `every_followed_address_to_its_file_host` (rev. 2 M4, VD59 and S47 (a) stated exactly: ∀ request for an address written
   in a followed file F: host = F's `external` host, or the URL host of the **trusted-slot** entry for that address's
   project; never a repository-slot entry's host; expectations derived from the fixture's config, not literals). Planted: `route` ignores `api_sources` → `sources_default_variants_no_files_api` red.
-  files: crates/pin-toolkit/tests/sources_api.rs · verify: TT sources_ && TT each_switch && OPT0 · check: `grep -q 'fn each_switch_adds_only_its_reads' crates/pin-toolkit/tests/sources_api.rs` · depends: T16
+  files: crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` (the whole file; T18b: `TT sources_ && TT each_switch` missed `every_followed_address_to_its_file_host`) && OPT0 · check: `grep -q 'fn each_switch_adds_only_its_reads' crates/pin-toolkit/tests/sources_api.rs` · depends: T16
 - [ ] V1e1b.T18: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F, §E.
   Output `$RD/checkpoint-1.md`; fixes `T18a…` (RED first, spot check each), decisions from the overflow block (§L L7).
   files: — · verify: review file exists, verdict line · check: — · depends: T17
@@ -284,6 +284,14 @@ and targets.
   `in_followed_file` → `every_followed_address_to_its_file_host` and `each_switch_adds_only_its_reads` red (a request to
   `evil`; seen 2026-12-09, before: 5/5 green).
   files: crates/pin-toolkit/tests/sources_api.rs · verify: `cargo test -p pin-toolkit --test sources_api` && OPT0 · check: `grep -q 'host_on("evil.example.com")),' crates/pin-toolkit/tests/sources_api.rs` · depends: T18
+- [x] V1e1b.T18b: Checkpoint L1–L4. L1: T17's `verify:` runs the whole `tests/sources_api.rs` (the filters missed
+  `every_followed_address_to_its_file_host`). L2: `api_sources_gate_covers_reads` cannot call `follow::route`, which is
+  `pub(crate)` in pin-core by design (T34's visibility grep); its doc says so and names the tests that tie the two
+  (pin-core's `route_*`, `tests/sources_api.rs`, T21, T22). L3: `Sources::url_hosts`/`is_empty` removed with their tests
+  (`sources_url_hosts_gitlab_only`, `sources_is_empty`): no production caller; the gate's URL hosts come from `EffSources`
+  (`GitlabHosts::of`), one source of truth; `build_local_path_kept_unread` checks the kept `Source::Local` through
+  `entry`. L4: the stale doc of `route_without_sources_is_admit` ("for T1's stub"). No behaviour change.
+  files: crates/pin-core/src/follow.rs, crates/pin-toolkit/src/{gate.rs,project_env.rs}, docs/plans/v1e1b-sources-urls.md · verify: TC follow && TT project_env && TT gate && OPT0 · check: `! grep -q 'pub fn url_hosts' crates/pin-core/src/follow.rs` · depends: T18a
 - [ ] V1e1b.T19: SECURITY REVIEW (∥ T18; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
   route order, the repo/trusted slot rule, `same_source`, credentials per host (D547), redirects, the gate's hosts, every
   new text (VD62, VD74), step 7 aliases. Output `$RD/security-review-1.md`; fixes `T19a…` (RED first, spot check each).
@@ -648,8 +656,8 @@ impl Sources {
     /// `insert`, `url_hosts`, `is_empty`: real at T1b (M3); `entry`: T3.
     pub fn insert(&mut self, slot: Slot, project: &ProjectPath, e: SourceEntry);
     pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry>;
-    pub fn url_hosts(&self) -> BTreeSet<String>;
-    pub fn is_empty(&self) -> bool;
+    // `url_hosts`, `is_empty`: removed at T18b (no production caller; the gate's URL hosts come
+    // from `EffSources` through `GitlabHosts::of`, one source of truth).
 }
 
 /// Which source a read went through (D477).
