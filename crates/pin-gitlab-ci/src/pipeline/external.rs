@@ -2,6 +2,8 @@
 //! D458, D506): what `GitLabCi::externals` asks pin-core's follow phase to
 //! read.
 
+use std::rc::Rc;
+
 use pin_core::files::ProjectFiles;
 use pin_core::follow::{External, Scope, Want};
 use pin_core::origin::FileId;
@@ -9,7 +11,8 @@ use pin_core::plugin::ProjectEnv;
 
 use super::budget;
 use super::include::{config_doc, includes, server_of};
-use super::value::{Value, file_value};
+use super::value::{Map, Value, file_value};
+use crate::discover::{PinTarget, discover};
 use crate::{predefined, project};
 
 /// The wants of `scope`: the run files' includes (`Scope::Run`), or only
@@ -22,7 +25,8 @@ pub(crate) fn wants(files: &dyn ProjectFiles, env: &ProjectEnv, scope: Scope<'_>
 }
 
 /// One want per external include entry of every run file, in (position,
-/// label) order. Run files are metered like the model's (`limits.project-units`).
+/// label) order, when the project needs them (VD55). Run files are metered
+/// like the model's (`limits.project-units`).
 fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
     let _meter = budget::Meter::start(env.units.unwrap_or(budget::MAX_UNITS));
     let server = server_of(&predefined::computed(&project::facts_of(env)));
@@ -32,11 +36,7 @@ fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
         if !text.contains("include") || !budget::reserve(budget::file_units(text.len())) {
             continue;
         }
-        let Ok(docs) = pin_core::yaml::tree(text) else {
-            continue;
-        };
-        let config = config_doc(&docs).and_then(|i| file_value(f.id, text, &docs, i));
-        let Some(Value::Map(config)) = config else {
+        let Some(config) = config_map(f.id, text) else {
             continue;
         };
         for inc in includes(&config) {
@@ -46,8 +46,51 @@ fn run_wants(files: &dyn ProjectFiles, env: &ProjectEnv) -> Vec<Want> {
             }
         }
     }
+    if out.is_empty() || !needs_fetch(files) {
+        return Vec::new();
+    }
     out.sort_by(|a, b| (a.pos, &a.label).cmp(&(b.pos, &b.label)));
     out
+}
+
+/// The configuration mapping of a run file's text.
+fn config_map(id: FileId, text: &str) -> Option<Rc<Map>> {
+    let docs = pin_core::yaml::tree(text).ok()?;
+    match config_doc(&docs).and_then(|i| file_value(id, text, &docs, i)) {
+        Some(Value::Map(config)) => Some(config),
+        _ => None,
+    }
+}
+
+/// VD55 (D458, S39, S44): includes are fetched only when a run file has an
+/// image target containing `$` or defines a variable (top level or in a
+/// job). Over the whole project: never fewer fetches than per pipeline.
+fn needs_fetch(files: &dyn ProjectFiles) -> bool {
+    let metered = |text: &str| budget::reserve(budget::file_units(text.len()));
+    files.run_files().iter().any(|f| {
+        let Ok(text) = &f.text else { return false };
+        let dollar = text.contains('$') && metered(text) && dollar_target(text);
+        let defines = text.contains("variables") && metered(text);
+        dollar || (defines && config_map(f.id, text).is_some_and(|c| defines_variable(&c)))
+    })
+}
+
+/// An image or service target of `text` whose value holds a `$`.
+fn dollar_target(text: &str) -> bool {
+    let targets = discover(text).unwrap_or_default();
+    targets
+        .iter()
+        .any(|t| matches!(t, PinTarget::Image { .. }) && t.value().contains('$'))
+}
+
+/// A non-empty `variables:` mapping at the top level or in a job.
+fn defines_variable(config: &Map) -> bool {
+    let set =
+        |m: &Map| matches!(m.get("variables"), Some(Value::Map(v)) if v.iter().next().is_some());
+    set(config)
+        || config
+            .iter()
+            .any(|(_, v)| matches!(v, Value::Map(job) if set(job)))
 }
 
 fn want(file: FileId, label: String, pos: usize, alternatives: Vec<External>) -> Want {

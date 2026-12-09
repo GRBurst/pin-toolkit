@@ -352,3 +352,31 @@ fn wants_sorted_deterministic() {
     assert_eq!(got[2].pos, (FileId(1), two.find("g/a").unwrap()));
     assert_eq!(alts(&wants_of(&files)), alts(&got), "deterministic");
 }
+
+#[test]
+fn wants_need_dollar_or_run_definition() {
+    // VD55 (D458): fetch only for a project with a target use containing `$`
+    // or a variable definition in a run file.
+    let include = "include:\n  - project: teama/ci-templates\n    file: go.yml\n";
+    let run = |body: &str| MemFiles::new().run(".gitlab-ci.yml", &format!("{include}{body}"));
+    // S39: neither -> nothing is fetched (not even for `remote:`/`template:`).
+    let none = "build:\n  image: alpine:3\n  script: [echo hi]\n";
+    assert_eq!(wants_of(&run(none)), []);
+    let s40 = format!("include:\n{TEMPLATE}{none}");
+    assert_eq!(wants_of(&MemFiles::new().run(".gitlab-ci.yml", &s40)), []);
+    // S44: a definition in a run file (no `$` use) -> a want.
+    let defined = "variables:\n  GO_IMAGE: golang:1.22\nbuild:\n  image: alpine:3\n";
+    assert_eq!(wants_of(&run(defined)).len(), 1);
+    let job_defined = "build:\n  variables:\n    A: b\n  image: alpine:3\n";
+    assert_eq!(wants_of(&run(job_defined)).len(), 1);
+    // A `$` target use only -> a want.
+    assert_eq!(wants_of(&run("build:\n  image: app:$TAG\n")).len(), 1);
+    // `$` in a script or an empty `variables:` is neither.
+    let script = "variables: {}\nbuild:\n  image: alpine:3\n  script: [echo $HOME]\n";
+    assert_eq!(wants_of(&run(script)), []);
+    // The definition may sit in another run file than the include.
+    let files = MemFiles::new()
+        .run(".gitlab-ci.yml", &format!("{include}{none}"))
+        .run("other.yml", "variables:\n  X: y\n");
+    assert_eq!(wants_of(&files).len(), 1);
+}
