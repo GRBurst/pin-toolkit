@@ -1,6 +1,6 @@
 //! Header and include entries (V §6.1 Header, Local includes; D300, D317).
 
-use pin_core::follow::{External, FOLLOW_OFF};
+use pin_core::follow::{External, FOLLOW_OFF, Refusal, catalog_version};
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
 use pin_core::yaml::{Doc, Tree};
@@ -8,6 +8,7 @@ use pin_core::yaml::{Doc, Tree};
 use super::load::Loader;
 use super::value::{Map, Value};
 use crate::discover::parse_component_ref;
+use crate::policy::is_catalog_managed;
 use crate::vars::{Computed, Tok, include_var, lex, unsupported_text};
 
 /// Where an include entry points (D300, D301; VD42 labels).
@@ -49,6 +50,9 @@ pub(crate) struct Include {
     pub target: IncTarget,
     pub conditional: bool,
     pub written: String,
+    /// Byte offset of the entry's first scalar in its file: the include's
+    /// position (D504).
+    pub pos: usize,
 }
 
 /// The document GitLab reads as the configuration (D317). Over the non-empty
@@ -73,10 +77,10 @@ pub(crate) fn includes(config: &Map) -> Vec<Include> {
         Some(Value::Seq(items)) => items
             .iter()
             .filter(|v| !is_null(v))
-            .flat_map(entry)
+            .flat_map(positioned)
             .collect(),
         Some(v) if is_null(v) => Vec::new(),
-        Some(v) => entry(v),
+        Some(v) => positioned(v),
         None => Vec::new(),
     }
 }
@@ -99,7 +103,24 @@ fn include(target: IncTarget, conditional: bool, written: String) -> Include {
         target,
         conditional,
         written,
+        pos: 0,
     }
+}
+
+/// The entries of one `include:` item, positioned.
+fn positioned(v: &Value) -> Vec<Include> {
+    let pos = match v {
+        Value::Scalar(s) => s.site.span.start,
+        Value::Map(m) => m
+            .iter()
+            .find_map(|(_, v)| match v {
+                Value::Scalar(s) => Some(s.site.span.start),
+                _ => None,
+            })
+            .unwrap_or(0),
+        _ => 0,
+    };
+    entry(v).into_iter().map(|i| Include { pos, ..i }).collect()
 }
 
 fn invalid(written: String, conditional: bool) -> Vec<Include> {
@@ -212,19 +233,29 @@ pub(crate) enum Cause {
     NotFollowed,
 }
 
-/// The §6.5 server value of `computed`: the host a run file's `project:`
-/// include is addressed to; `None` when it cannot be computed.
-pub(crate) fn server_of(computed: &Computed) -> Option<String> {
-    computed.get("CI_SERVER_FQDN")?.ok()
+/// `CI_SERVER_FQDN` of `computed`, the §6.5 server a run file's `project:`
+/// include is addressed to; `Err`: why it cannot be computed.
+pub(crate) fn server_of(computed: &Computed) -> Result<String, String> {
+    match computed.get("CI_SERVER_FQDN") {
+        Some(Ok(host)) => Ok(host),
+        Some(Err(skip)) => Err(skip.text.into_owned()),
+        None => Err("GitLab host not configured".into()),
+    }
 }
 
+/// An address piece that holds a variable: includes are read only as written.
+const NOT_LITERAL: &str = "its address is not literal (it uses a variable)";
+const NOT_COMPONENT: &str = "not a component reference";
+
 impl IncTarget {
-    /// The reads this include stands for, in lookup order (D459; V §6.1):
-    /// a `project:` file at the run's §6.5 `server` (`None` at `HEAD`); a
-    /// component's `templates/<name>.yml`, then `templates/<name>/template.yml`,
-    /// at its version on its own host. Empty: not a read (local, `remote:`,
-    /// `template:`, an unknown server).
-    pub(crate) fn alternatives(&self, server: Option<&str>) -> Vec<External> {
+    /// The reads this include stands for, in lookup order (D459; VD46): a
+    /// `project:` file at the run's §6.5 `server`; a component's
+    /// `templates/<name>.yml`, then `templates/<name>/template.yml`, at its
+    /// version on its own host; `remote:`/`template:` are never read
+    /// (VD51). What cannot be read is one refusal with its reason. Empty:
+    /// no external include.
+    pub(crate) fn alternatives(&self, server: &Result<String, String>) -> Vec<External> {
+        let refuse = |why: &str| vec![External::Refused(Refusal::Unreadable(why.into()))];
         let at =
             |host: &str, project: &str, git_ref: Option<&String>, file: String| External::Project {
                 host: host.into(),
@@ -232,30 +263,43 @@ impl IncTarget {
                 git_ref: git_ref.cloned(),
                 file,
             };
-        match (self, server) {
-            (
-                IncTarget::Project {
-                    project,
-                    git_ref,
-                    file,
-                },
-                Some(host),
-            ) => vec![at(host, project, git_ref.as_ref(), file.clone())],
-            (
-                IncTarget::Component {
-                    host,
-                    project,
-                    name,
-                    version,
-                },
-                _,
-            ) => {
+        let var = |s: &str| s.contains('$');
+        match self {
+            IncTarget::Project {
+                project,
+                git_ref,
+                file,
+            } => match (server, normalize(file)) {
+                (Err(why), _) => refuse(why),
+                _ if var(project) || var(file) || git_ref.as_deref().is_some_and(var) => {
+                    refuse(NOT_LITERAL)
+                }
+                (_, Err(Cause::Outside)) => refuse("outside the repository"),
+                (_, Err(_)) => refuse("not found"),
+                (Ok(host), Ok(rel)) => vec![at(host, project, git_ref.as_ref(), rel)],
+            },
+            IncTarget::Component {
+                host,
+                project,
+                name,
+                version,
+            } => {
+                if [host, project, name, version].into_iter().any(|s| var(s)) {
+                    return refuse(NOT_LITERAL);
+                }
+                if is_catalog_managed(version) {
+                    return refuse(&catalog_version(version));
+                }
                 let v = Some(version);
                 let one = format!("templates/{name}.yml");
                 let two = format!("templates/{name}/template.yml");
                 vec![at(host, project, v, one), at(host, project, v, two)]
             }
-            _ => Vec::new(),
+            IncTarget::Unparsed(c) => refuse(if var(c) { NOT_LITERAL } else { NOT_COMPONENT }),
+            IncTarget::Remote(_) | IncTarget::Template(_) => {
+                vec![External::Refused(Refusal::NotFollowed)]
+            }
+            IncTarget::Local(_) | IncTarget::Glob(_) | IncTarget::Invalid => Vec::new(),
         }
     }
 }

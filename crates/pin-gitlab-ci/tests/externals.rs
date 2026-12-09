@@ -4,7 +4,10 @@
 //! (T19), the node budget (T20) and value-free errors (T21).
 
 use pin_core::files::{Followed, MemFiles, ProjectFiles};
-use pin_core::follow::External;
+use pin_core::follow::{External, Refusal, Scope, Want};
+use pin_core::origin::FileId;
+use pin_core::plugin::{Plugin, ProjectEnv};
+use pin_gitlab_ci::GitlabCi;
 use pin_gitlab_ci::pipeline::{Inputs, evaluate};
 use pin_gitlab_ci::vars::Computed;
 
@@ -210,4 +213,142 @@ fn unrecorded_with_switch_on_says_limit() {
             )]
         );
     }
+}
+
+// --- wants (T16: Scope::Run) ---
+
+/// The run's env: the primary is the §6.5 server (`SERVER`).
+fn env() -> ProjectEnv {
+    ProjectEnv {
+        gitlab_primary: SERVER.into(),
+        gitlab_explicit: true,
+        ..ProjectEnv::default()
+    }
+}
+
+/// The wants of the run files, `Scope::Run`.
+fn wants_of(files: &dyn ProjectFiles) -> Vec<Want> {
+    GitlabCi.externals(files, &env(), Scope::Run)
+}
+
+/// `(label, alternatives)` of every want.
+fn alts(wants: &[Want]) -> Vec<(String, Vec<External>)> {
+    wants
+        .iter()
+        .map(|w| (w.label.clone(), w.alternatives.clone()))
+        .collect()
+}
+
+fn unreadable(why: &str) -> Vec<External> {
+    vec![External::Refused(Refusal::Unreadable(why.into()))]
+}
+
+#[test]
+fn wants_project_file_list_no_ref() {
+    // One want per file; no `ref:` reads at `HEAD` (D465); the host is the
+    // §6.5 server.
+    let files = app("  - project: teama/ci-lib\n    file: [a.yml, b/./c.yml]\n");
+    let got = wants_of(&files);
+    let key = |file: &str| {
+        vec![External::Project {
+            host: SERVER.into(),
+            project: "teama/ci-lib".into(),
+            git_ref: None,
+            file: file.into(),
+        }]
+    };
+    assert_eq!(
+        alts(&got),
+        [
+            ("teama/ci-lib:a.yml".to_owned(), key("a.yml")),
+            ("teama/ci-lib:b/./c.yml".to_owned(), key("b/c.yml")),
+        ]
+    );
+    assert!(got.iter().all(|w| !w.in_followed_file));
+    // With a ref: the label names it and the read is at it.
+    let files = app("  - project: teama/ci-lib\n    ref: v1\n    file: a.yml\n");
+    let got = wants_of(&files);
+    assert_eq!(got[0].label, "teama/ci-lib@v1:a.yml");
+    assert_eq!(got[0].alternatives, [project("a.yml", Some("v1"))]);
+}
+
+#[test]
+fn wants_component_two_paths() {
+    // `templates/<n>.yml`, then `templates/<n>/template.yml`, at the version,
+    // on the reference's own host (D459, VD46).
+    let files = app("  - component: other.example.com/g/sub/p/c@1.0.0\n");
+    let got = wants_of(&files);
+    let at = |file: &str| External::Project {
+        host: "other.example.com".into(),
+        project: "g/sub/p".into(),
+        git_ref: Some("1.0.0".into()),
+        file: file.into(),
+    };
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].label, "other.example.com/g/sub/p/c@1.0.0");
+    assert_eq!(
+        got[0].alternatives,
+        [at("templates/c.yml"), at("templates/c/template.yml")]
+    );
+}
+
+#[test]
+fn wants_catalog_version_refused() {
+    // VD46: a catalog version is not a ref.
+    for v in ["~latest", "1", "1.0"] {
+        let files = app(&format!("  - component: {SERVER}/g/p/c@{v}\n"));
+        assert_eq!(
+            alts(&wants_of(&files)),
+            [(
+                format!("{SERVER}/g/p/c@{v}"),
+                unreadable(&format!("{v} is a catalog version, not a ref"))
+            )]
+        );
+    }
+    // A reference that is not literal, and a path outside the project.
+    let files = app("  - component: $CI_SERVER_FQDN/g/p/c@1.0.0\n");
+    let why = "its address is not literal (it uses a variable)";
+    assert_eq!(wants_of(&files)[0].alternatives, unreadable(why));
+    let files = app("  - project: teama/ci-lib\n    file: ../x.yml\n");
+    assert_eq!(
+        wants_of(&files)[0].alternatives,
+        unreadable("outside the repository")
+    );
+}
+
+#[test]
+fn wants_remote_template_not_followed() {
+    let files = app(&format!("{REMOTE}{TEMPLATE}"));
+    let not_followed = vec![External::Refused(Refusal::NotFollowed)];
+    assert_eq!(
+        alts(&wants_of(&files)),
+        [
+            (
+                "remote:https://example.com/x.yml".to_owned(),
+                not_followed.clone()
+            ),
+            (
+                "template:Security/SAST.gitlab-ci.yml".to_owned(),
+                not_followed
+            ),
+        ]
+    );
+}
+
+#[test]
+fn wants_sorted_deterministic() {
+    // By (file id, entry offset); local includes are no want.
+    let one = "include:\n  - local: l.yml\n  - project: g/b\n    file: z.yml\n  - component: h.example.com/g/p/c@1.2.3\nvariables:\n  X: \"1\"\n";
+    let two = "include:\n  - project: g/a\n    file: y.yml\nvariables:\n  X: \"1\"\n";
+    let files = MemFiles::new().run("b.yml", one).run("a.yml", two);
+    let got = wants_of(&files);
+    let order: Vec<&str> = got.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(
+        order,
+        ["g/b:z.yml", "h.example.com/g/p/c@1.2.3", "g/a:y.yml"]
+    );
+    assert_eq!(got[0].pos, (FileId(0), one.find("g/b").unwrap()));
+    assert_eq!(got[1].pos, (FileId(0), one.find("h.example.com").unwrap()));
+    assert_eq!(got[2].pos, (FileId(1), two.find("g/a").unwrap()));
+    assert_eq!(alts(&wants_of(&files)), alts(&got), "deterministic");
 }

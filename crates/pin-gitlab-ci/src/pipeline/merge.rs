@@ -107,10 +107,7 @@ impl Walk<'_, '_> {
             return Cause::NotFollowed;
         }
         let server = server_of(self.computed);
-        match self
-            .loader
-            .unread_tail(&target.alternatives(server.as_deref()))
-        {
+        match self.loader.unread_tail(&target.alternatives(&server)) {
             Some(tail) => Cause::Phase(tail),
             None if !self.loader.api_includes() => {
                 Cause::Phase(format!("is not read ({NOT_READ_OFF})"))

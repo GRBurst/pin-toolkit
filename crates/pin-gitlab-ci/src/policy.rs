@@ -24,7 +24,7 @@ use crate::{COMPONENT, ID, INCLUDE};
 /// dot-separated components (`1`, `1.0`). Full versions — including full
 /// numeric semvers like `1.0.0` — are concrete tag names and resolve via
 /// the tag endpoint, not the catalog.
-fn is_catalog_managed(version: &str) -> bool {
+pub(crate) fn is_catalog_managed(version: &str) -> bool {
     if version.starts_with('~') || version.contains(".x") {
         return true;
     }
