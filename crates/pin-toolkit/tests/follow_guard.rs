@@ -630,13 +630,6 @@ fn followed_text(fx: &Fixture) -> Vec<String> {
     out
 }
 
-/// A known VD62/D502 gap (A2 finding, `.tmp/a2-finding-vd62-name.md`): the
-/// undefined-name reason (pin-gitlab-ci `vars.rs` "`${name}` is not defined
-/// in the CI files") names `$glpat_secret`, a name written only in the
-/// followed `follow-markers` file, without `guard::shown`. VG6 ignores this
-/// one reason text, nothing else. Remove when the gap fix lands.
-const KNOWN_D502_GAP: &str = "$glpat_secret is not defined in the CI files (a settings, group, instance or run-time variable)";
-
 /// VG6 (V §15 properties; D501, S12; review H1): ∀ A2 fixture × {opt-in
 /// off, on} × output mode: every stub request carrying followed text is a
 /// registry lookup whose destination is trusted, or the opt-in is on; a
@@ -691,7 +684,6 @@ async fn vg6_every_a2_fixture_off_on() {
                     .into_iter()
                     .chain(r.files.values());
                 for out in outputs {
-                    let out = out.replace(KNOWN_D502_GAP, "");
                     for t in &followed {
                         let sent = r.requests.iter().any(|q| q.contains(t.as_str()));
                         assert!(

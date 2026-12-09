@@ -942,7 +942,7 @@ fn expand(
                         // L1 (T35): the reason is built only for the first failure.
                         None => match env.include {
                             Some(merged) => st.fail_with(|| include_var(name, merged)),
-                            None => st.fail(undefined(name, env.orphan)),
+                            None => st.fail(undefined(s, name, env.orphan)),
                         },
                     },
                 }
@@ -997,13 +997,19 @@ pub(crate) fn include_var(name: &str, merged: &Map) -> Skip {
 }
 
 /// A name that no scope, computed value or definition gives (rows 15, 47).
-fn undefined(name: &str, orphan: Option<&str>) -> Skip {
+/// Used in a followed file, the name is named by `<label>:<line>` of the
+/// use, never as written (D562, D550, VD62).
+fn undefined(s: &Scalar, name: &str, orphan: Option<&str>) -> Skip {
+    let name = match s.followed_at() {
+        Some(at) => format!("the variable at {at}"),
+        None => format!("${name}"),
+    };
     let text = match orphan {
         Some(f) => format!(
-            "${name} is not defined in {f} or its includes (no file in this repository includes {f})"
+            "{name} is not defined in {f} or its includes (no file in this repository includes {f})"
         ),
         None => format!(
-            "${name} is not defined in the CI files (a settings, group, instance or run-time variable)"
+            "{name} is not defined in the CI files (a settings, group, instance or run-time variable)"
         ),
     };
     Skip::new(ReasonClass::UnknownValue, text)

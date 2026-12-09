@@ -814,12 +814,20 @@ fn followed_model_reasons_value_free() {
             ".tmpl:\n  extends: .glpat-secret\n",
             format!("extends: entry at {at} is not defined"),
         ),
+        // A name no CI file defines, used only in the followed file (D562).
+        (
+            "variables:\n  T: \"$glpat_secret\"\n",
+            format!(
+                "the variable at {at} is not defined in the CI files (a settings, group, \
+                 instance or run-time variable)"
+            ),
+        ),
     ];
     for (vars, why) in cases {
         let rows = vars_rows(&run, vars);
         let all = rows.join("\n");
         assert!(
-            !all.contains("glpat-secret") && !all.contains("0123"),
+            !all.contains("glpat") && !all.contains("0123"),
             "{vars}: {all}"
         );
         assert!(
