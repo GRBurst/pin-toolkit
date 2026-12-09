@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use pin_toolkit::Output;
 use pin_toolkit::config::Owner;
-use support::{global_toml, home_env, home_tree, run_group, run_group_seamed, write};
+use support::{Scratch, global_toml, home_env, home_tree, run_group, run_group_seamed, write};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -61,7 +61,14 @@ async fn run_owned(
     let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut all = vec!["pin-toolkit"];
     all.extend_from_slice(argv);
-    let tune = support::fakes(server.uri(), server.uri());
+    let base = server.uri();
+    let fakes = support::fakes(base.clone(), base.clone());
+    // `gitlab.other.example`: the primary host of the scenes that set one.
+    let tune = move |env: &mut pin_core::run::ResolverEnv| {
+        fakes(env);
+        let other = "gitlab.other.example".to_string();
+        env.base_urls.gitlab.insert(other, base);
+    };
     match owner {
         Some(owner) => run_group_seamed(cwd, &all, &pairs, tune, owner).await,
         None => run_group(cwd, &all, &pairs, tune).await,
@@ -612,4 +619,173 @@ async fn owner_check_files() {
 fn write_group(g: &Path) -> PathBuf {
     write(g, ".pin-toolkit.toml", &style("off"));
     g.join(".pin-toolkit.toml")
+}
+
+/// A repository `dir` (`.git`) whose CI file includes `teama/ci-lib`.
+fn repo_including(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let ci = "include:\n  - project: teama/ci-lib\n    ref: v1.0\n    file: templates/lib.yml\n\
+              app:\n  image: registry.example.com/teama/app:$SHARED_TAG\n";
+    write(dir, ".gitlab-ci.yml", ci);
+    dir.to_path_buf()
+}
+
+/// A group file with global-only `hosts` (PT-G5), a trust key and
+/// `send-followed-text` / `trusted-groups` (PT-G14), each alone.
+const GLOBAL_ONLY: [(&str, &str); 3] = [
+    ("hosts", "[hosts.\"g.example\"]\nkind = \"gitlab\"\n"),
+    ("send-followed-text", "send-followed-text = true\n"),
+    ("trusted-groups", "trusted-groups = [\"~/other\"]\n"),
+];
+
+/// PT-G5 (P §6.3, D524): a group file with a global-only key (`[hosts]`,
+/// `send-followed-text`, `trusted-groups`) is a config error naming the
+/// key and the layer, for every project below its folder.
+#[tokio::test]
+async fn group_rejects_global_only() {
+    let (_dir, home) = home_tree("group-rejects-global-only");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    repo_at(&g.join("a"), "alpine:3.19");
+    repo_at(&g.join("b"), "node:20");
+    for (key, text) in GLOBAL_ONLY {
+        write(&g, ".pin-toolkit.toml", &format!("version = 1\n{text}"));
+        let want = format!("`{key}` is a global-only key; it is not allowed in a group config");
+
+        let out = run(&g, &["--json", "--dry-run"], &home, &[]).await;
+        assert_eq!(out.code, 2, "{key}: {}", out.stderr);
+        let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+        let roots = v["projects"].as_array().unwrap().len();
+        let errors = v["plugins"]["gitlab-ci"]["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), roots, "{key}: {v}");
+        assert_eq!(roots, 3, "{key}: G, a and b: {v}");
+        for e in errors {
+            assert_eq!(e["file"], ".pin-toolkit.toml", "{key}: {v}");
+            assert_eq!(e["message"], want.as_str(), "{key}: {v}");
+        }
+        // From below: the file is named as the repository sees it.
+        let out = run(&g.join("b"), &[], &home, &[]).await;
+        assert_eq!(out.code, 2, "{key}: {}", out.stderr);
+        let line = format!("pin-toolkit: ../.pin-toolkit.toml: {want}");
+        assert!(out.stderr.contains(&line), "{line}\n{}", out.stderr);
+        assert_eq!(ci_file(&g.join("b")), "image: node:20\n");
+    }
+}
+
+/// PT-G14 (D524, D593; P §6.3): a group file may hold `trusted-registries`
+/// and `trust-gitlab-registry`: applied, shown as `# group`; a repository
+/// file may not. The other trust-class keys stay global (PT-G5).
+#[tokio::test]
+async fn group_trust_keys() {
+    let (_dir, home) = home_tree("group-trust-keys");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    let text =
+        "version = 1\ntrusted-registries = [\"r.example/x\"]\ntrust-gitlab-registry = true\n";
+    write(&g, ".pin-toolkit.toml", text);
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+
+    let out = run(&a, &["config", "show", "--origin"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let s = &out.stdout;
+    assert!(
+        s.contains("trusted-registries = [\"r.example/x\"]  # group\n"),
+        "{s}"
+    );
+    assert!(s.contains("trust-gitlab-registry = true  # group\n"), "{s}");
+
+    // In a repository file each of the keys is the repository's error.
+    for key in ["trusted-registries", "trust-gitlab-registry"] {
+        let line = text.lines().find(|l| l.starts_with(key)).unwrap();
+        write(&a, ".pin-toolkit.toml", &format!("version = 1\n{line}\n"));
+        let out = run(&a, &["config", "show", "--origin"], &home, &[]).await;
+        assert_eq!(out.code, 2, "{key}: {}", out.stdout);
+        let want = format!("`{key}` is not allowed in a repository config");
+        assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    }
+}
+
+/// A trusted `G` whose group file has `body` and the repository `G/a`
+/// including `teama/ci-lib` (a `$SHARED_TAG` to follow), with the host
+/// `gitlab.example.com` enabled and `gitlab.other.example` its primary.
+fn sources_scene(name: &str, body: &str) -> (Scratch, PathBuf, PathBuf) {
+    let (dir, home) = home_tree(name);
+    let hosts = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+    global_toml(&home, &format!("{TRUSTED}{hosts}"));
+    let g = home.join("projects");
+    let hosts = "[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n";
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        &format!("version = 1\n{hosts}{body}"),
+    );
+    let a = g.join("a");
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    let ci = "include:\n  - project: teama/ci-lib\n    ref: v1.0\n    file: templates/lib.yml\n\
+              app:\n  image: registry.example.com/teama/app:$SHARED_TAG\n";
+    write(&a, ".gitlab-ci.yml", ci);
+    support::origin(&a, "https://gitlab.other.example/group/app.git");
+    (dir, home, a)
+}
+
+/// The primary host of [`sources_scene`].
+const PRIMARY: [(&str, &str); 1] = [("PIN_TOOLKIT_GITLAB_HOST", "gitlab.other.example")];
+
+/// T3c (D591–D593, D472; V1e-1b §N (3)/(4)): a trusted group's
+/// `[plugins.gitlab-ci.sources]` entries are group entries: a URL one is
+/// passed over by `api-sources = false` and a local path (allowed in the
+/// trusted slot, not read in this version) with a note naming the layer
+/// `group config`, never the path; `config show --origin` says `# group`;
+/// a repository's entry for the same project keeps the repository slot.
+#[tokio::test]
+async fn group_sources_entries() {
+    let url = "https://gitlab.example.com/teama/ci-lib";
+    let table = "[plugins.gitlab-ci.sources]\n";
+    let (_dir, home, a) = sources_scene(
+        "group-sources-url",
+        &format!("{table}\"teama/ci-lib\" = \"{url}\"\n"),
+    );
+    let note = |layer: &str, why: &str| {
+        format!(
+            "pin-toolkit: note: sources entry teama/ci-lib ({layer} config) is not used ({why})"
+        )
+    };
+    let out = run(&a, &["-v", "--check"], &home, &PRIMARY).await;
+    let want = note("group", "api-sources = false");
+    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    let out = run(&a, &["config", "show", "--origin"], &home, &PRIMARY).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let entry = format!("plugins.gitlab-ci.sources.\"teama/ci-lib\" = \"{url}\"  # group\n");
+    assert!(out.stdout.contains(&entry), "{entry}{}", out.stdout);
+
+    // D472: the repository's entry for the same project keeps its slot.
+    let own = "version = 1\n[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"https://gitlab.example.com/teama/own\"\n";
+    write(&a, ".pin-toolkit.toml", own);
+    let out = run(&a, &["-v", "--check"], &home, &PRIMARY).await;
+    let want = note("repository", "api-sources = false");
+    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    assert!(!out.stderr.contains("(group config)"), "{}", out.stderr);
+
+    // A local path: passed over, its text nowhere in the run's output.
+    let local = "/glpat-canary-dir/glab-cli";
+    let body = format!("{table}\"teama/ci-lib\" = \"{local}\"\n");
+    let (_dir, home, a) = sources_scene("group-sources-local", &body);
+    let out = run(&a, &["-v", "--check"], &home, &PRIMARY).await;
+    assert_ne!(out.code, 2, "{}", out.stderr);
+    let want = note("group", "local paths are not read in this version");
+    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    for text in [&out.stdout, &out.stderr] {
+        assert!(!text.contains("canary"), "{text}");
+        assert!(!text.contains("glab-cli"), "{text}");
+    }
+    let out = run(
+        &a,
+        &["--api-sources", "--api-includes", "-v", "--check"],
+        &home,
+        &PRIMARY,
+    )
+    .await;
+    for text in [&out.stdout, &out.stderr] {
+        assert!(!text.contains("canary"), "{text}");
+    }
 }
