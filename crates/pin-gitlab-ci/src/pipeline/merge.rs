@@ -121,9 +121,13 @@ impl Walk<'_, '_> {
                 break;
             }
             let (path, found) = match inc.target {
-                IncTarget::External(label) => {
-                    if self.count(&label) {
-                        self.broken(&label, Cause::External);
+                IncTarget::Project { .. }
+                | IncTarget::Component { .. }
+                | IncTarget::Unparsed(_)
+                | IncTarget::Remote(_)
+                | IncTarget::Template(_) => {
+                    if self.count(&inc.written) {
+                        self.broken(&inc.written, Cause::External);
                     }
                     continue;
                 }

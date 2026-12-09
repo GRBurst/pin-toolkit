@@ -6,6 +6,7 @@ use pin_core::yaml::{Doc, Tree};
 
 use super::load::Loader;
 use super::value::{Map, Value};
+use crate::discover::parse_component_ref;
 use crate::vars::{Computed, Tok, include_var, lex, unsupported_text};
 
 /// Where an include entry points (D300, D301; VD42 labels).
@@ -16,8 +17,27 @@ pub(crate) enum IncTarget {
     /// A map-form `local:` with `*` and `$`: GitLab globs before it expands hash entries
     /// ([W10]), so the pattern is taken literally (checkpoint L5, D335).
     Glob(String),
-    /// A file this version does not follow, by its label.
-    External(String),
+    /// One file of a `project:` include (one entry per file, D463, D465):
+    /// `git_ref` `None` is read at `HEAD`.
+    Project {
+        project: String,
+        git_ref: Option<String>,
+        file: String,
+    },
+    /// A `component:` reference `<host>/<project>/<name>@<version>`.
+    Component {
+        host: String,
+        project: String,
+        name: String,
+        version: String,
+    },
+    /// A `component:` that is no literal reference (a `$` in its host, no
+    /// version): never read; its label as written.
+    Unparsed(String),
+    /// A `remote:` URL (VD51: not followed).
+    Remote(String),
+    /// A `template:` name (VD51: not followed).
+    Template(String),
     /// An entry of no valid form.
     Invalid,
 }
@@ -91,8 +111,11 @@ fn entry(v: &Value) -> Vec<Include> {
     let Value::Map(m) = v else {
         return match text(Some(v)) {
             Some(s) if s.starts_with("http://") || s.starts_with("https://") => {
-                let label = format!("remote:{s}");
-                vec![include(IncTarget::External(label.clone()), false, label)]
+                vec![include(
+                    IncTarget::Remote(s.into()),
+                    false,
+                    format!("remote:{s}"),
+                )]
             }
             Some(s) => vec![include(IncTarget::Local(s.into()), false, s.into())],
             None => invalid("<entry>".into(), false),
@@ -104,7 +127,6 @@ fn entry(v: &Value) -> Vec<Include> {
         .map(|(k, _)| k)
         .filter(|k| ["local", "remote", "template", "project", "component"].contains(k))
         .collect();
-    let external = |label: String| include(IncTarget::External(label.clone()), conditional, label);
     match (
         keys.as_slice(),
         text(m.get(keys.first().copied().unwrap_or(""))),
@@ -113,9 +135,26 @@ fn entry(v: &Value) -> Vec<Include> {
             vec![include(IncTarget::Glob(p.into()), conditional, p.into())]
         }
         (["local"], Some(p)) => vec![include(IncTarget::Local(p.into()), conditional, p.into())],
-        (["remote"], Some(u)) => vec![external(format!("remote:{u}"))],
-        (["template"], Some(t)) => vec![external(format!("template:{t}"))],
-        (["component"], Some(c)) => vec![external(c.into())],
+        (["remote"], Some(u)) => {
+            let target = IncTarget::Remote(u.into());
+            vec![include(target, conditional, format!("remote:{u}"))]
+        }
+        (["template"], Some(t)) => {
+            let target = IncTarget::Template(t.into());
+            vec![include(target, conditional, format!("template:{t}"))]
+        }
+        (["component"], Some(c)) => {
+            let target = match parse_component_ref(c) {
+                Some(p) => IncTarget::Component {
+                    host: p.host,
+                    project: p.project,
+                    name: p.name,
+                    version: p.version,
+                },
+                None => IncTarget::Unparsed(c.into()),
+            };
+            vec![include(target, conditional, c.into())]
+        }
         (["project"], Some(p)) => {
             let at = text(m.get("ref")).map_or(String::new(), |r| format!("@{r}"));
             let files: Vec<&str> = match m.get("file") {
@@ -125,9 +164,17 @@ fn entry(v: &Value) -> Vec<Include> {
             if files.is_empty() {
                 return invalid(format!("project:{p}"), conditional);
             }
+            let git_ref = text(m.get("ref")).map(str::to_owned);
             files
                 .into_iter()
-                .map(|f| external(format!("{p}{at}:{f}")))
+                .map(|f| {
+                    let target = IncTarget::Project {
+                        project: p.into(),
+                        git_ref: git_ref.clone(),
+                        file: f.into(),
+                    };
+                    include(target, conditional, format!("{p}{at}:{f}"))
+                })
                 .collect()
         }
         _ => invalid(keys.join("+"), conditional),
@@ -280,7 +327,7 @@ pub(crate) fn render(u: &Unfollowable, merged: &Map) -> Skip {
 mod tests {
     use super::*;
     use crate::pipeline::value::parse_map;
-    use IncTarget::{External, Glob, Invalid, Local};
+    use IncTarget::{Glob, Invalid, Local};
 
     fn config_of(text: &str) -> Option<usize> {
         config_doc(&pin_core::yaml::tree(text).expect("valid YAML"))
@@ -324,8 +371,35 @@ mod tests {
         (Local(p.into()), false)
     }
 
+    /// The typed target of a label (`remote:`, `template:`, a project
+    /// `p[@ref]:file`, else a component reference).
     fn external(l: &str) -> (IncTarget, bool) {
-        (External(l.into()), false)
+        let target = if let Some(u) = l.strip_prefix("remote:") {
+            IncTarget::Remote(u.into())
+        } else if let Some(t) = l.strip_prefix("template:") {
+            IncTarget::Template(t.into())
+        } else if let Some((at, file)) = l.split_once(':') {
+            let (project, git_ref) = match at.split_once('@') {
+                Some((p, r)) => (p, Some(r.to_owned())),
+                None => (at, None),
+            };
+            IncTarget::Project {
+                project: project.into(),
+                git_ref,
+                file: file.into(),
+            }
+        } else {
+            match parse_component_ref(l) {
+                Some(p) => IncTarget::Component {
+                    host: p.host,
+                    project: p.project,
+                    name: p.name,
+                    version: p.version,
+                },
+                None => IncTarget::Unparsed(l.into()),
+            }
+        };
+        (target, false)
     }
 
     #[test]
