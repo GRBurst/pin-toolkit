@@ -57,10 +57,52 @@ pub enum Skip {
     Ci,
 }
 
-/// The group chain of one project (§F.4).
-// build-up: MG.T10, MG.T11 (the stub finds no group)
-pub fn chain(_input: &ChainInput<'_>, _probe: &impl Probe) -> Chain {
-    Chain::default()
+/// The group chain of one project (P §6.1, D518): the proper ancestors
+/// of the root strictly below `$HOME`, outermost first, up to the first
+/// one with a `.git` entry (condition 3: it and every folder below it lie
+/// inside a repository).
+// build-up: MG.T15 (load_project calls it)
+pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
+    let mut chain = Chain::default();
+    let Some(home) = input.home else {
+        return chain;
+    };
+    let mut below: Vec<&Path> = (input.root.ancestors().skip(1))
+        .take_while(|d| *d != home && d.starts_with(home))
+        .collect();
+    below.reverse();
+    for dir in below {
+        if probe.git(dir) {
+            break;
+        }
+        match reason(input, dir) {
+            None => {
+                if probe.file(dir) {
+                    chain.files.push(dir.join(FILE));
+                }
+                chain.dirs.push(dir.to_path_buf());
+            }
+            Some(why) if probe.file(dir) => chain.skipped.push((dir.join(FILE), why)),
+            Some(_) => {}
+        }
+    }
+    chain
+}
+
+/// Why the group file of `dir` (meeting conditions 1–3) is not applied, in
+/// D518's order; `None`: it is (conditions 4 and 6). In CI without a named
+/// global no `trusted-groups` was read (PD44), so that comes first.
+fn reason(input: &ChainInput<'_>, dir: &Path) -> Option<Skip> {
+    let trusted = input.trusted.iter().any(|t| dir.starts_with(t));
+    if input.ci && !input.named_global {
+        Some(Skip::Ci)
+    } else if !trusted {
+        Some(Skip::Untrusted)
+    } else if input.ci && !input.opt_in {
+        Some(Skip::Ci)
+    } else {
+        None
+    }
 }
 
 /// `dir` meets conditions 2–4 of a group folder (D530).
@@ -99,5 +141,247 @@ impl Probe for FsProbe {
 
     fn file(&self, _dir: &Path) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// A filesystem of `.git` entries and group files, by folder.
+    #[derive(Default)]
+    struct Fake {
+        git: BTreeSet<PathBuf>,
+        file: BTreeSet<PathBuf>,
+    }
+
+    impl Probe for Fake {
+        fn git(&self, dir: &Path) -> bool {
+            self.git.contains(dir)
+        }
+
+        fn file(&self, dir: &Path) -> bool {
+            self.file.contains(dir)
+        }
+    }
+
+    fn fake(git: &[&str], file: &[&str]) -> Fake {
+        Fake {
+            git: git.iter().map(PathBuf::from).collect(),
+            file: file.iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    fn paths(ds: &[&str]) -> Vec<PathBuf> {
+        ds.iter().map(PathBuf::from).collect()
+    }
+
+    fn files(ds: &[&str]) -> Vec<PathBuf> {
+        ds.iter().map(|d| Path::new(d).join(FILE)).collect()
+    }
+
+    fn skipped(ds: &[(&str, Skip)]) -> Vec<(PathBuf, Skip)> {
+        ds.iter()
+            .map(|(d, r)| (Path::new(d).join(FILE), *r))
+            .collect()
+    }
+
+    /// `chain` of `root` below `/h` (`ci`, `named`, `opt_in` as given).
+    fn run(fs: &Fake, root: &str, trusted: &[&str], flags: (bool, bool, bool)) -> Chain {
+        let trusted = paths(trusted);
+        let input = ChainInput {
+            root: Path::new(root),
+            home: Some(Path::new("/h")),
+            trusted: &trusted,
+            ci: flags.0,
+            named_global: flags.1,
+            opt_in: flags.2,
+        };
+        chain(&input, fs)
+    }
+
+    const LOCAL: (bool, bool, bool) = (false, false, false);
+
+    /// P §6.1 conditions 1–4 and 6, D518's reasons (PT-G2, PT-G8, PT-G10).
+    #[test]
+    fn chain_conditions() {
+        // PT-G2: nested groups, outermost first; `$HOME`'s own `.git` and
+        // file count for nothing (condition 3 looks strictly below it).
+        let fs = fake(&["/h", "/h/H/G/a"], &["/h", "/h/H", "/h/H/G"]);
+        let want = Chain {
+            dirs: paths(&["/h/H", "/h/H/G"]),
+            files: files(&["/h/H", "/h/H/G"]),
+            ..Chain::default()
+        };
+        assert_eq!(run(&fs, "/h/H/G/a", &["/h/H", "/h/H/G"], LOCAL), want);
+        assert_eq!(
+            run(&fs, "/h/H/G/a", &["/h/H"], LOCAL),
+            want,
+            "an entry trusts its subtree"
+        );
+        // A trusted folder without a file is a group folder too.
+        let bare = fake(&[], &["/h/H/G"]);
+        let want = Chain {
+            dirs: paths(&["/h/H", "/h/H/G"]),
+            files: files(&["/h/H/G"]),
+            ..Chain::default()
+        };
+        assert_eq!(run(&bare, "/h/H/G/a", &["/h/H"], LOCAL), want);
+        // PT-G8: nothing inside the repository Q is a group, G above it is.
+        let fs = fake(&["/h/G/Q"], &["/h/G", "/h/G/Q", "/h/G/Q/sub"]);
+        let want = Chain {
+            dirs: paths(&["/h/G"]),
+            files: files(&["/h/G"]),
+            ..Chain::default()
+        };
+        for root in ["/h/G/Q/m", "/h/G/Q/sub/n"] {
+            assert_eq!(run(&fs, root, &["/h/G"], LOCAL), want, "{root}");
+        }
+        // Outside `$HOME`, or without one: no group.
+        let fs = fake(&[], &["/srv", "/srv/x"]);
+        assert_eq!(run(&fs, "/srv/x/a", &["/srv/x"], LOCAL), Chain::default());
+        assert_eq!(run(&fs, "/h", &[], LOCAL), Chain::default());
+        let trusted = paths(&["/srv/x"]);
+        let input = ChainInput {
+            root: Path::new("/srv/x/a"),
+            home: None,
+            trusted: &trusted,
+            ci: false,
+            named_global: false,
+            opt_in: false,
+        };
+        assert_eq!(chain(&input, &fs), Chain::default());
+        // Partly trusted: the untrusted file is skipped, warned once.
+        let fs = fake(&[], &["/h/H", "/h/H/G", "/h/H/G/a"]);
+        let want = Chain {
+            dirs: paths(&["/h/H/G"]),
+            files: files(&["/h/H/G"]),
+            skipped: skipped(&[("/h/H", Skip::Untrusted)]),
+            ..Chain::default()
+        };
+        assert_eq!(run(&fs, "/h/H/G/a", &["/h/H/G"], LOCAL), want);
+        // CI (PD33, PD44, D518): unnamed global → every file `Ci`, no
+        // folder (PT-G10's `group_dirs`); named, untrusted → `Untrusted`
+        // (even with the opt-in); named, trusted, no opt-in → `Ci`;
+        // named, trusted, opt-in → applied.
+        let fs = fake(&[], &["/h/H/G"]);
+        let all = &["/h/H", "/h/H/G"][..];
+        let ci = |named, opt_in| (true, named, opt_in);
+        for opt_in in [false, true] {
+            let want = Chain {
+                skipped: skipped(&[("/h/H/G", Skip::Ci)]),
+                ..Chain::default()
+            };
+            assert_eq!(run(&fs, "/h/H/G/a", all, ci(false, opt_in)), want);
+            let want = Chain {
+                skipped: skipped(&[("/h/H/G", Skip::Untrusted)]),
+                ..Chain::default()
+            };
+            assert_eq!(run(&fs, "/h/H/G/a", &[], ci(true, opt_in)), want);
+        }
+        let want = Chain {
+            skipped: skipped(&[("/h/H/G", Skip::Ci)]),
+            ..Chain::default()
+        };
+        assert_eq!(run(&fs, "/h/H/G/a", all, ci(true, false)), want);
+        let want = Chain {
+            dirs: paths(all),
+            files: files(&["/h/H/G"]),
+            ..Chain::default()
+        };
+        assert_eq!(run(&fs, "/h/H/G/a", all, ci(true, true)), want);
+    }
+
+    /// The levels of [`chain_property`]'s tree, `$HOME` and above it at
+    /// index `home`, the project root last.
+    const LEVELS: [&str; 5] = ["/h", "/h/d1", "/h/d1/d2", "/h/d1/d2/d3", "/h/d1/d2/d3/r"];
+
+    /// The expected chain of the root `LEVELS[4]`, computed level by level
+    /// from P §6.1's conditions (§G.2): no ancestor walk, no prefix test.
+    fn oracle(
+        home: usize,
+        git: &[bool],
+        file: &[bool],
+        trusted: usize,
+        f: (bool, bool, bool),
+    ) -> Chain {
+        let (ci, named, opt_in) = f;
+        let mut want = Chain::default();
+        for k in home + 1..4 {
+            // 1: a proper ancestor of the root; 2: strictly below `$HOME`.
+            // 3: neither k nor a level between `$HOME` and k has a `.git`.
+            if (home + 1..=k).any(|j| git[j]) {
+                continue;
+            }
+            // 4: k is the trusted level or below it (0 = no entry).
+            let listed = trusted != 0 && trusted <= k;
+            // 6: no CI job, or a named global and the opt-in (D518).
+            let reason = if ci && !named {
+                Some(Skip::Ci)
+            } else if !listed {
+                Some(Skip::Untrusted)
+            } else if ci && !opt_in {
+                Some(Skip::Ci)
+            } else {
+                None
+            };
+            let dir = PathBuf::from(LEVELS[k]);
+            match reason {
+                None => {
+                    if file[k] {
+                        want.files.push(dir.join(FILE));
+                    }
+                    want.dirs.push(dir);
+                }
+                Some(r) if file[k] => want.skipped.push((dir.join(FILE), r)),
+                Some(_) => {}
+            }
+        }
+        want
+    }
+
+    /// The §13.3 chain property, brute force (§G.2, D533): every tree of
+    /// `.git` entries and files on the levels `$HOME`/d1/d2/d3/root, with
+    /// `$HOME` at `/h` or `/h/d1`, every trusted entry, CI, named global
+    /// and opt-in.
+    #[test]
+    fn chain_property() {
+        let mut cases = 0;
+        for (home, home_dir) in LEVELS.iter().enumerate().take(2) {
+            for bits in 0u32..1 << 10 {
+                let git: Vec<bool> = (0..5).map(|j| bits & (1 << j) != 0).collect();
+                let file: Vec<bool> = (0..5).map(|j| bits & (1 << (j + 5)) != 0).collect();
+                let pick = |on: &[bool]| -> Vec<&str> {
+                    (0..5).filter(|&j| on[j]).map(|j| LEVELS[j]).collect()
+                };
+                let fs = fake(&pick(&git), &pick(&file));
+                for (trusted, entry) in LEVELS.iter().enumerate() {
+                    let list: Vec<PathBuf> = (trusted != 0)
+                        .then(|| PathBuf::from(entry))
+                        .into_iter()
+                        .collect();
+                    for f in 0..8 {
+                        let flags = (f & 1 != 0, f & 2 != 0, f & 4 != 0);
+                        let input = ChainInput {
+                            root: Path::new(LEVELS[4]),
+                            home: Some(Path::new(home_dir)),
+                            trusted: &list,
+                            ci: flags.0,
+                            named_global: flags.1,
+                            opt_in: flags.2,
+                        };
+                        let want = oracle(home, &git, &file, trusted, flags);
+                        let got = chain(&input, &fs);
+                        assert_eq!(
+                            got, want,
+                            "home {home} git {git:?} file {file:?} trusted {trusted} {flags:?}"
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 2 * 1024 * 5 * 8);
     }
 }
