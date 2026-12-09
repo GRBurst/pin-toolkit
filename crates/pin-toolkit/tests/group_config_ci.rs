@@ -121,6 +121,7 @@ async fn ci_ignores_global_config() {
 
 /// A repository at `home/projects/app` whose file turns on a remote read
 /// (`own-path-api`, origin on `gitlab.example.com`), as `remote_gate.rs`.
+#[cfg(feature = "gitlab-ci")]
 fn widening_app(home: &Path) -> std::path::PathBuf {
     let app = home.join("projects/app");
     std::fs::create_dir_all(app.join(".git")).unwrap();
@@ -137,6 +138,7 @@ fn widening_app(home: &Path) -> std::path::PathBuf {
 
 /// A run of `argv` in `cwd`, not interactive, every request refused at
 /// once (a closed local port): only its messages matter.
+#[cfg(feature = "gitlab-ci")]
 async fn run_offline(cwd: &Path, argv: &[&str], vars: &[(String, String)]) -> pin_toolkit::Output {
     let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let mut all = vec!["pin-toolkit"];
@@ -154,6 +156,7 @@ async fn run_offline(cwd: &Path, argv: &[&str], vars: &[(String, String)]) -> pi
 /// source. Outside CI, `--global-config F` under `ask-once` with no
 /// terminal: the hint names F, not the default path. In CI, unnamed,
 /// with a default global file: the `-v` note says it was not read.
+#[cfg(feature = "gitlab-ci")]
 #[tokio::test]
 async fn global_config_flag_names_file_read() {
     let (_dir, home) = home_tree("global-flag-names-file");
