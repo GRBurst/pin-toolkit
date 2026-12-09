@@ -61,6 +61,24 @@
     "GitlabCiTable": {
       "additionalProperties": false,
       "properties": {
+        "api-includes": {
+          "default": false,
+          "description": "Read included files of other projects and the includes inside them through the GitLab Files API (see README \"Remote reads\")",
+          "type": "boolean",
+          "x-pin-class": "leak",
+          "x-pin-env": "PIN_TOOLKIT_API_INCLUDES",
+          "x-pin-flags": [
+            "--api-includes",
+            "--no-api-includes"
+          ],
+          "x-pin-layers": [
+            "global",
+            "repo",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
         "files": {
           "description": "The files this plugin reads",
           "items": {
@@ -73,6 +91,23 @@
             "repo"
           ],
           "x-pin-merge": "replace"
+        },
+        "follow": {
+          "default": true,
+          "description": "Read external includes (project:, component:) of this plugin; false skips the variable uses of pipelines that have any (see README \"Remote reads\")",
+          "type": "boolean",
+          "x-pin-class": "leak",
+          "x-pin-env": "PIN_TOOLKIT_FOLLOW",
+          "x-pin-flags": [
+            "--follow",
+            "--no-follow"
+          ],
+          "x-pin-layers": [
+            "repo",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
         },
         "gitlab-hosts": {
           "default": [],
@@ -137,41 +172,6 @@
           "x-pin-layers": [
             "global",
             "repo"
-          ],
-          "x-pin-merge": "last"
-        },
-        "follow": {
-          "default": true,
-          "description": "Read external includes (project:, component:) of this plugin; false skips the variable uses of pipelines that have any (see README \"Remote reads\")",
-          "type": "boolean",
-          "x-pin-class": "leak",
-          "x-pin-env": "PIN_TOOLKIT_FOLLOW",
-          "x-pin-flags": [
-            "--follow",
-            "--no-follow"
-          ],
-          "x-pin-layers": [
-            "repo",
-            "env",
-            "cli"
-          ],
-          "x-pin-merge": "last"
-        },
-        "api-includes": {
-          "default": false,
-          "description": "Read included files of other projects and the includes inside them through the GitLab Files API (see README \"Remote reads\")",
-          "type": "boolean",
-          "x-pin-class": "leak",
-          "x-pin-env": "PIN_TOOLKIT_API_INCLUDES",
-          "x-pin-flags": [
-            "--api-includes",
-            "--no-api-includes"
-          ],
-          "x-pin-layers": [
-            "global",
-            "repo",
-            "env",
-            "cli"
           ],
           "x-pin-merge": "last"
         }

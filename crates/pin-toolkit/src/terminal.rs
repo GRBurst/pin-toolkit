@@ -246,6 +246,7 @@ mod tests {
         let body = "\
 pin-toolkit: repository app (gitlab.example.com/group/app at /home/u/projects/app) turns on remote reads in /home/u/projects/app/.pin-toolkit.toml:
 pin-toolkit:   own-path-api   ask the GitLab projects API for this project's registry path
+pin-toolkit:   api-includes   read included files of other projects through the GitLab Files API
 pin-toolkit: they may contact: gitlab.example.com (with your token), gitlab.com (anonymous)
 ";
         assert_eq!(
@@ -261,6 +262,7 @@ pin-toolkit: they may contact: gitlab.example.com (with your token), gitlab.com 
         let body = "\
 pin-toolkit: repository loose (/home/u/projects/app, no origin) turns on remote reads in /home/u/projects/app/.pin-toolkit.toml:
 pin-toolkit:   own-path-api   ask the GitLab projects API for this project's registry path
+pin-toolkit:   api-includes   read included files of other projects through the GitLab Files API
 pin-toolkit: they may contact: gitlab.example.com (with your token)
 ";
         assert_eq!(

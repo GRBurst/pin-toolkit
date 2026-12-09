@@ -30,17 +30,6 @@
     "GitlabCiTable": {
       "additionalProperties": false,
       "properties": {
-        "strict-resolution": {
-          "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
-          "type": "boolean",
-          "x-pin-class": "none",
-          "x-pin-flags": [],
-          "x-pin-layers": [
-            "global",
-            "repo"
-          ],
-          "x-pin-merge": "last"
-        },
         "api-includes": {
           "default": false,
           "description": "Read included files of other projects and the includes inside them through the GitLab Files API (see README \"Remote reads\")",
@@ -56,6 +45,17 @@
             "repo",
             "env",
             "cli"
+          ],
+          "x-pin-merge": "last"
+        },
+        "strict-resolution": {
+          "description": "strict-resolution for gitlab-ci; on the same layer it beats the global key",
+          "type": "boolean",
+          "x-pin-class": "none",
+          "x-pin-flags": [],
+          "x-pin-layers": [
+            "global",
+            "repo"
           ],
           "x-pin-merge": "last"
         }
@@ -522,7 +522,8 @@
               "reads": {
                 "items": {
                   "enum": [
-                    "own-path-api"
+                    "own-path-api",
+                    "api-includes"
                   ]
                 },
                 "minItems": 1,
@@ -567,7 +568,8 @@
               "reads": {
                 "items": {
                   "enum": [
-                    "own-path-api"
+                    "own-path-api",
+                    "api-includes"
                   ]
                 },
                 "minItems": 1,
@@ -754,6 +756,23 @@
     "repo-remote-reads": {
       "$ref": "#/$defs/RepoRemoteReadsTable"
     },
+    "send-followed-text": {
+      "default": false,
+      "description": "Look up uses whose text comes from followed files even when the registry is not trusted (see README \"Remote reads\")",
+      "type": "boolean",
+      "x-pin-class": "leak",
+      "x-pin-env": "PIN_TOOLKIT_SEND_FOLLOWED_TEXT",
+      "x-pin-flags": [
+        "--send-followed-text",
+        "--no-send-followed-text"
+      ],
+      "x-pin-layers": [
+        "global",
+        "env",
+        "cli"
+      ],
+      "x-pin-merge": "last"
+    },
     "strict-resolution": {
       "default": true,
       "description": "Strict model resolution (e.g. no-match include globs)",
@@ -858,23 +877,6 @@
     },
     "walk": {
       "$ref": "#/$defs/WalkTable"
-    },
-    "send-followed-text": {
-      "default": false,
-      "description": "Look up uses whose text comes from followed files even when the registry is not trusted (see README \"Remote reads\")",
-      "type": "boolean",
-      "x-pin-class": "leak",
-      "x-pin-env": "PIN_TOOLKIT_SEND_FOLLOWED_TEXT",
-      "x-pin-flags": [
-        "--send-followed-text",
-        "--no-send-followed-text"
-      ],
-      "x-pin-layers": [
-        "global",
-        "env",
-        "cli"
-      ],
-      "x-pin-merge": "last"
     }
   },
   "required": [

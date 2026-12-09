@@ -173,6 +173,8 @@ fn gitlab_ci_defaults() -> &'static str {
             "plugins.gitlab-ci.ignore = []\n",
             "plugins.gitlab-ci.image-paths = []\n",
             "plugins.gitlab-ci.gitlab-hosts = []\n",
+            "plugins.gitlab-ci.follow = true\n",
+            "plugins.gitlab-ci.api-includes = false\n",
         )
     } else {
         ""
@@ -238,6 +240,7 @@ async fn config_show_prints_defaults() {
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
+         send-followed-text = false\n\
          repo-remote-reads.mode = \"allow\"\n\
          repo-remote-reads.allow = []\n\
          repo-remote-reads.deny = []\n\
@@ -329,6 +332,7 @@ async fn config_show_prints_global_and_repo_values() {
          trusted-registries = []\n\
          trust-gitlab-registry = false\n\
          own-path-api = false\n\
+         send-followed-text = false\n\
          repo-remote-reads.mode = \"allow\"\n\
          repo-remote-reads.allow = []\n\
          repo-remote-reads.deny = []\n\
@@ -617,7 +621,7 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..51],
+        lines[..52],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
@@ -655,6 +659,7 @@ async fn config_show_origin_global_repo_env_cli() {
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
+            "send-followed-text = false  # default",
             "repo-remote-reads.mode = \"allow\"  # default",
             "repo-remote-reads.allow = []  # default",
             "repo-remote-reads.deny = []  # default",
@@ -688,6 +693,8 @@ async fn config_show_origin_global_repo_env_cli() {
     for want in [
         "plugins.gitlab-ci.run = true  # default",
         "plugins.gitlab-ci.gitlab-hosts = []  # default",
+        "plugins.gitlab-ci.follow = true  # default",
+        "plugins.gitlab-ci.api-includes = false  # default",
     ] {
         assert!(plugin_lines.contains(&want), "{want}\n{}", out.stdout);
     }
@@ -737,7 +744,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..43],
+        lines[3..44],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -772,6 +779,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
             "trusted-registries = []  # default",
             "trust-gitlab-registry = false  # default",
             "own-path-api = false  # default",
+            "send-followed-text = false  # default",
             "repo-remote-reads.mode = \"allow\"  # default",
             "repo-remote-reads.allow = []  # default",
             "repo-remote-reads.deny = []  # default",
