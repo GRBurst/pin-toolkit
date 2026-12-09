@@ -349,7 +349,7 @@ fixture into its own directory, never edit it.
   with and without `:443`: one request, notes print the `host_key` form or the config error of T13). Planted: test the
   include host → `s69_sources_url_host_tested` red; skip the host test → `s69_sources_url_host_not_allowed` red.
   files: crates/pin-toolkit/tests/sources_hosts.rs · verify: TT s69_sources && TT row91_sources && OPT0 · check: `grep -q 'fn s69_sources_url_host_tested' crates/pin-toolkit/tests/sources_hosts.rs` · depends: T21
-- [ ] V1e1b.T23: S46, the `sources` half. `exfil-derived-path` plus the repository entry `"teama/ci-lib" =
+- [x] V1e1b.T23: S46, the `sources` half. `exfil-derived-path` plus the repository entry `"teama/ci-lib" =
   "https://gitlab.example.com/teama/ci-lib"`, run `--api-sources --api-includes --own-path-api`: `s46_sources_no_request_to_evil`
   (no request reaches `evil.example.com`; the use `skipped (text from teama/ci-lib… would be sent to evil.example.com, … (leak
   guard; …))`), `s46_sources_default_no_request`. Planted: derive the own path through the projects API on a host only
