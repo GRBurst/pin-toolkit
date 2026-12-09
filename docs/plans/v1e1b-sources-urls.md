@@ -75,7 +75,7 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial; worktree `v1e1b`; target `.target-v1e1b`)
 
-- [ ] V1e1b.T0: Base and inventory. Record BA = `43fffc78`; run GATE and NIX at BA into `$RD/base.md` (counts per test
+- [x] V1e1b.T0: Base and inventory. Record BA = `43fffc78`; run GATE and NIX at BA into `$RD/base.md` (counts per test
   binary); run every §A.3 grep and correct §A.2 in place (line numbers at BA), ending the section with a line that
   starts `A.2 verified at BA (<date>)`; confirm every `Layer {` literal in `crates/` uses `..` (rev. 2, H1: 124 at
   planning, none without; a miss joins T2's `files:`) and that `ProjectEnv { … }` without `..` occurs only in
@@ -428,16 +428,16 @@ writes its own config — applies a repository-layer URL only to addresses in th
 path in a repository config is a config error (S27); a global local path is accepted and noted, read from V1e-2.
 
 **A.2 Touch points at BA** (`43fffc78`; T0 corrects in place).
-- pin-core `src/follow.rs`: `admit` l.127–157 (fn l.131), `in_resolve_set` l.165, texts l.170–245 (`MOVED` l.178,
-  `TOO_LARGE` l.186), tests l.250 ff.
-- `src/run/pass/follow.rs`: `phase` l.35–166 (admission l.103–113; read loop l.118–147, D572 `known` l.125), `at_limit`
-  l.219, `not_read` l.231, `unread_notes` l.252; tests l.300 ff (`stub`, `ctx`, `requested`).
-- `src/files.rs`: `ProjectFile.external` l.26, `Followed` l.239–321 (`insert` l.259), `Overlay::with_aliases` l.375.
+- pin-core `src/follow.rs`: `admit` l.128–161 (fn l.131), `in_resolve_set` l.165, texts l.171–238 (`MOVED` l.178,
+  `TOO_LARGE` l.186), tests l.240 ff.
+- `src/run/pass/follow.rs`: `phase` l.35–162 (admission l.103–113; read loop l.118–147, D572 `known` l.125), `at_limit`
+  l.219, `not_read` l.231, `unread_notes` l.252; tests l.284 ff (`env` l.332, `stub` l.344, `ctx` l.357, `requested` l.366).
+- `src/files.rs`: `ProjectFile.external` l.26, `Followed` l.239–314 (`insert` l.259), `Overlay::with_aliases` l.375.
 - `src/run.rs`: `warn_follow_once` l.918, `note_follow_once` l.934. `src/run/remote.rs`: `file_key` l.14, `gitlab_file`
   l.27, `read_file` l.39 (`auth_for_key`, D547).
-- `src/plugin.rs`: `ProjectEnv` l.342–377 (manual `Default`).
-- `src/keys.rs`: names l.216–217, `HELM_ALIASES` l.261, `api-includes` row l.640–649, `HELM_ALIASES` row l.947–955,
-  `GREC` l.365, name list l.1238, env list l.1351. `src/policy/remote_gate.rs`: `REMOTE_READ_SWITCHES` l.24–33.
+- `src/plugin.rs`: `ProjectEnv` l.340–379 (struct l.343–362, manual `Default` l.364–379).
+- `src/keys.rs`: names l.216–217, `HELM_ALIASES` l.261, `api-includes` row l.639–649, `HELM_ALIASES` row l.947–955,
+  `GREC` l.364, name list l.1238, env list l.1351. `src/policy/remote_gate.rs`: `REMOTE_READ_SWITCHES` l.23–32.
 - `src/run/pass/post.rs`: `rekeyed` l.201, `rekeys_of` l.215, `holds_followed_text` l.233, `moved_to` l.296 (no change).
 - pin-gitlab-ci: `pipeline/external.rs` `followed_wants` l.49 (origin = `f.external`), `reads_of` l.94 (nested label
   from the origin, l.116), `nested_alternatives` l.127 (no change); `pipeline/load.rs` `read` charges the path budget per
@@ -446,9 +446,11 @@ path in a repository config is a config error (S27); a global local path is acce
 - pin-toolkit (K list, each `api_includes` site has an `api_sources` twin): `config/repo.rs` `GitlabCiTable` l.265–278,
   l.389, helm alias validation l.411; `config/global.rs` l.168, 438, 463; `config/env.rs` l.91, 240; `config/mod.rs`
   `Layer.api_includes` l.163, `PluginLayer` l.201–224, `Effective.api_includes` l.323, fold l.425, `over` l.695, `Origin`
-  l.823, switch table l.1772, merge table l.2500, helm alias row l.2717; `config/value.rs` `repo_url` l.159; `cli.rs`
-  l.145–148, 450, 961, 983; `defaults.rs` l.89, 217; `show.rs` l.574; `gate.rs` `GitlabHosts` l.66–89, `SWITCH_FIELDS`
-  l.115–128, `api_includes_hosts` l.131, `request` l.183–211, N4 property l.1335–1356; `project_env.rs` `build` l.18–37;
+  l.823, `Effective::fold`'s `Self {` literal l.356 (no `..`), switch table l.1773, merge table l.2500, helm alias row
+  l.2717; `config/value.rs` `repo_url` l.161; `cli.rs`
+  l.145–148, 450, 961, 983; `defaults.rs` l.89, 217; `show.rs` l.574; `gate.rs` `GitlabHosts` l.64–88 (struct l.67–70,
+  `of`'s `Self {` literal l.84, no `..`), `SWITCH_FIELDS`
+  l.114–127, `api_includes_hosts` l.131, `request` l.183–212, N4 property l.1299–1356; `project_env.rs` `build` l.19–38;
   `terminal.rs` l.112 (`{:<14}` switch column), `prompt_text_golden` l.243 (iterates every row, l.211), l.249, 265
   (prompt lines); `config/mod.rs` key escape in config errors l.1652–1665; pin-core `share.rs` `clip`/`TEXT_MAX` l.17–27,
   `term.rs` `escape` l.18; `schemas/repo.schema.json` l.64, `schemas/global.schema.json` l.33, 526,
@@ -459,6 +461,12 @@ path in a repository config is a config error (S27); a global local path is acce
   (exhaustive), `readme_security_rows_are_the_sensitive_keys` l.162; README security rows l.1846–1875; `tests/config_layers.rs`
   `remote_switch_layers` l.1613; `tests/own_path.rs` l.231; `tests/follow_gate.rs` row 70 l.1372; fixtures
   `file-host-nested`, `exfil-derived-path`, `follow-markers`.
+
+A.2 verified at BA (2026-12-09): every §A.3 grep hits; line numbers above corrected (drift ≤ 16 lines). Struct
+literals (brace-matched over `crates/`, fn return types excluded): `ProjectEnv` 28, only `pin-toolkit/src/project_env.rs:26`
+without `..` (T1's file); `Layer` 120 (rev. 2 counted 124 by grep), none without `..`; `GitlabHosts` 2 literals plus
+`Self {` in `GitlabHosts::of` (`gate.rs:84`), all without `..` (T2's file); `Effective` has one literal, `Self {` in
+`Effective::fold` (`config/mod.rs:356`, without `..`, T2's file). Nothing joins T2's `files:`. Free disk 130 GB.
 
 **A.3 Greps T0 runs** (each must hit; a miss means the line moved): `grep -n 'pub(crate) fn admit' crates/pin-core/src/follow.rs`;
 `grep -n 'match admit(env, e)' crates/pin-core/src/run/pass/follow.rs`; `grep -n 'let known = f.external(e)' crates/pin-core/src/run/pass/follow.rs`;
