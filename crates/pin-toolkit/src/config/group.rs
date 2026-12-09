@@ -71,8 +71,10 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
         .take_while(|d| *d != home && d.starts_with(home))
         .collect();
     below.reverse();
+    let mut inside = false;
     for dir in below {
         if probe.git(dir) {
+            inside = true;
             break;
         }
         match reason(input, dir) {
@@ -83,6 +85,18 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
                 chain.dirs.push(dir.to_path_buf());
             }
             Some(why) if probe.file(dir) => chain.skipped.push((dir.join(FILE), why)),
+            Some(_) => {}
+        }
+    }
+    // PD46, D523: a loose root meeting 2–3 with a file. Untrusted, or in
+    // CI without a named global (that could have trusted it), the file is
+    // the root's repository layer, as without groups.
+    let root = input.root;
+    let loose = !inside && root != home && root.starts_with(home) && !probe.git(root);
+    if loose && probe.file(root) {
+        match reason(input, root) {
+            None => chain.loose = Some(root.join(FILE)),
+            Some(Skip::Ci) if input.named_global => chain.skipped.push((root.join(FILE), Skip::Ci)),
             Some(_) => {}
         }
     }
@@ -105,17 +119,31 @@ fn reason(input: &ChainInput<'_>, dir: &Path) -> Option<Skip> {
     }
 }
 
-/// `dir` meets conditions 2–4 of a group folder (D530).
-// build-up: MG.T11
-pub fn is_group_dir(_dir: &Path, _home: &Path, _trusted: &[PathBuf], _probe: &impl Probe) -> bool {
-    false
+/// `dir` (canonical) meets conditions 2–4 of a group folder (D530):
+/// strictly below `home`, neither it nor a folder between `home` and it
+/// holds a `.git` entry, and `trusted` lists it or a folder above it.
+// build-up: MG.T20 (config check FILE calls it)
+pub fn is_group_dir(dir: &Path, home: &Path, trusted: &[PathBuf], probe: &impl Probe) -> bool {
+    dir != home
+        && dir.starts_with(home)
+        && trusted.iter().any(|t| dir.starts_with(t))
+        && !dir
+            .ancestors()
+            .take_while(|d| *d != home)
+            .any(|d| probe.git(d))
 }
 
 /// The canonical absolute `$HOME` of `vars`, `None` for a relative,
-/// missing or `/` home (D538).
-// build-up: MG.T11
-pub fn canonical_home(_vars: &BTreeMap<String, String>) -> Option<PathBuf> {
-    None
+/// missing or `/` home (D538: "strictly below `/`" would be every
+/// folder). Absolute as `config::global_path` wants it.
+// build-up: MG.T14 (load_run calls it)
+pub fn canonical_home(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let home = vars
+        .get("HOME")
+        .map(Path::new)
+        .filter(|h| h.is_absolute())?;
+    let canonical = std::fs::canonicalize(home).ok()?;
+    (canonical != Path::new("/")).then_some(canonical)
 }
 
 /// The canonical `trusted-groups` entries, each strictly below `home`;
@@ -129,18 +157,29 @@ pub fn resolve_trusted(
     Ok(Vec::new())
 }
 
-/// The real filesystem.
+/// The real filesystem, entries not followed (`symlink_metadata`): a
+/// `.git` file (a submodule, a worktree) is a `.git` entry, a symlinked
+/// group file is found and then refused by the owner check (D542). An
+/// entry that cannot be looked up counts as there (fails closed: a `.git`
+/// ends the chain, a file goes to the opener, D540).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsProbe;
 
-// build-up: MG.T11 (the stub sees nothing)
+impl FsProbe {
+    fn has(dir: &Path, name: &str) -> bool {
+        !matches!(std::fs::symlink_metadata(dir.join(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
+// build-up: MG.T15 (load_project probes with it)
 impl Probe for FsProbe {
-    fn git(&self, _dir: &Path) -> bool {
-        false
+    fn git(&self, dir: &Path) -> bool {
+        Self::has(dir, ".git")
     }
 
-    fn file(&self, _dir: &Path) -> bool {
-        false
+    fn file(&self, dir: &Path) -> bool {
+        Self::has(dir, FILE)
     }
 }
 
@@ -253,7 +292,7 @@ mod tests {
         };
         assert_eq!(chain(&input, &fs), Chain::default());
         // Partly trusted: the untrusted file is skipped, warned once.
-        let fs = fake(&[], &["/h/H", "/h/H/G", "/h/H/G/a"]);
+        let fs = fake(&["/h/H/G/a"], &["/h/H", "/h/H/G", "/h/H/G/a"]);
         let want = Chain {
             dirs: paths(&["/h/H/G"]),
             files: files(&["/h/H/G"]),
@@ -308,8 +347,9 @@ mod tests {
     ) -> Chain {
         let (ci, named, opt_in) = f;
         let mut want = Chain::default();
-        for k in home + 1..4 {
-            // 1: a proper ancestor of the root; 2: strictly below `$HOME`.
+        for k in home + 1..5 {
+            // 1: a proper ancestor of the root (the root: PD46's loose
+            // file); 2: strictly below `$HOME`.
             // 3: neither k nor a level between `$HOME` and k has a `.git`.
             if (home + 1..=k).any(|j| git[j]) {
                 continue;
@@ -327,6 +367,18 @@ mod tests {
                 None
             };
             let dir = PathBuf::from(LEVELS[k]);
+            if k == 4 {
+                // PD46, D523: the loose root's own file is its innermost
+                // group layer, ignored in CI only where a named global
+                // could have trusted it; else its repository layer.
+                match reason {
+                    _ if !file[k] => {}
+                    None => want.loose = Some(dir.join(FILE)),
+                    Some(Skip::Ci) if named => want.skipped.push((dir.join(FILE), Skip::Ci)),
+                    Some(_) => {}
+                }
+                continue;
+            }
             match reason {
                 None => {
                     if file[k] {
@@ -379,9 +431,144 @@ mod tests {
                         );
                         cases += 1;
                     }
+                    // `is_group_dir` (D530): conditions 2–4 per level.
+                    for (k, dir) in LEVELS.iter().enumerate() {
+                        let want = k > home
+                            && !(home + 1..=k).any(|j| git[j])
+                            && trusted != 0
+                            && trusted <= k;
+                        let got = is_group_dir(Path::new(dir), Path::new(home_dir), &list, &fs);
+                        assert_eq!(got, want, "is_group_dir {dir} home {home} git {git:?}");
+                    }
                 }
             }
         }
         assert_eq!(cases, 2 * 1024 * 5 * 8);
+    }
+
+    /// PD46, D523 (PT-G16's pure half): a loose root's own file in a
+    /// trusted folder is its innermost group layer; untrusted, or in CI
+    /// without a named global, it stays the repository layer (neither
+    /// `loose` nor skipped); in CI with a named global but no opt-in it
+    /// is ignored for both roles.
+    #[test]
+    fn loose_root_is_group() {
+        let fs = fake(&[], &["/h/G", "/h/G/x"]);
+        let loose = |trusted: &[&str], flags| run(&fs, "/h/G/x", trusted, flags).loose;
+        let file = Some(Path::new("/h/G/x").join(FILE));
+        assert_eq!(loose(&["/h/G"], LOCAL), file);
+        assert_eq!(loose(&["/h/G/x"], LOCAL), file, "the root itself listed");
+        let only = |s: &[(&str, Skip)]| Chain {
+            skipped: skipped(s),
+            ..Chain::default()
+        };
+        let untrusted = only(&[("/h/G", Skip::Untrusted)]);
+        assert_eq!(run(&fs, "/h/G/x", &[], LOCAL), untrusted);
+        assert_eq!(loose(&["/h/G"], (true, true, true)), file);
+        let unnamed = only(&[("/h/G", Skip::Ci)]);
+        assert_eq!(run(&fs, "/h/G/x", &["/h/G"], (true, false, true)), unnamed);
+        assert_eq!(run(&fs, "/h/G/x", &[], (true, true, false)).loose, None);
+        let both = only(&[("/h/G", Skip::Ci), ("/h/G/x", Skip::Ci)]);
+        assert_eq!(run(&fs, "/h/G/x", &["/h/G"], (true, true, false)), both);
+        // A repository root, a root inside one, no file, outside `$HOME`,
+        // `$HOME` itself: no loose layer.
+        let cases = [
+            (fake(&["/h/G/x"], &["/h/G/x"]), "/h/G/x"),
+            (fake(&["/h/G"], &["/h/G/x"]), "/h/G/x"),
+            (fake(&[], &[]), "/h/G/x"),
+            (fake(&[], &["/srv/x"]), "/srv/x"),
+            (fake(&[], &["/h"]), "/h"),
+        ];
+        for (fs, root) in cases {
+            assert_eq!(
+                run(&fs, root, &["/h/G", "/srv", "/h"], LOCAL).loose,
+                None,
+                "{root}"
+            );
+        }
+        // `is_group_dir` (D530): conditions 2–4, no CI rule.
+        let fs = fake(&["/h/R"], &[]);
+        let trusted = paths(&["/h/G", "/h/R"]);
+        let home = Path::new("/h");
+        for (dir, want) in [
+            ("/h/G", true),
+            ("/h/G/x/y", true),
+            ("/h", false),
+            ("/h/o", false),
+        ]
+        .into_iter()
+        .chain([("/h/R", false), ("/h/R/s", false), ("/srv/G", false)])
+        {
+            assert_eq!(
+                is_group_dir(Path::new(dir), home, &trusted, &fs),
+                want,
+                "{dir}"
+            );
+        }
+    }
+
+    /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/`, canonical (R7).
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// [`FsProbe`]: a `.git` file (a submodule, a worktree) counts as a
+    /// `.git` entry; a symlinked group file, dangling or not, is reported
+    /// (and then refused by the owner check, D542).
+    #[cfg(unix)]
+    #[test]
+    fn fs_probe_sees_git_files() {
+        let dir = scratch("group-probe");
+        for d in ["sub", "repo/.git", "plain", "linked", "dangling", "regular"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("sub/.git"), "gitdir: ../repo/.git\n").unwrap();
+        std::fs::write(dir.join("regular").join(FILE), "version = 1\n").unwrap();
+        std::os::unix::fs::symlink(
+            "../regular/.pin-toolkit.toml",
+            dir.join("linked").join(FILE),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("missing.toml", dir.join("dangling").join(FILE)).unwrap();
+        let probe = FsProbe;
+        let git = |d: &str| probe.git(&dir.join(d));
+        let file = |d: &str| probe.file(&dir.join(d));
+        assert!(git("sub") && git("repo") && !git("plain") && !git("regular"));
+        assert!(file("regular") && file("linked") && file("dangling"));
+        assert!(!file("plain") && !file("sub"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D538 (review L3): `$HOME` for groups is absolute, as
+    /// `config::global_path` wants it, and canonical; `/` is none.
+    #[cfg(unix)]
+    #[test]
+    fn canonical_home_rules() {
+        let dir = scratch("group-home");
+        std::fs::create_dir(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.join("link")).unwrap();
+        std::os::unix::fs::symlink("/", dir.join("slash")).unwrap();
+        let home = |h: Option<&Path>| {
+            let vars = h.map(|h| ("HOME".to_string(), h.display().to_string()));
+            canonical_home(&vars.into_iter().collect())
+        };
+        assert_eq!(home(Some(&dir.join("link"))), Some(dir.join("real")));
+        assert_eq!(home(Some(&dir.join("real"))), Some(dir.join("real")));
+        assert_eq!(home(Some(Path::new("/"))), None);
+        assert_eq!(home(Some(&dir.join("slash"))), None, "a link to /");
+        assert_eq!(
+            home(Some(&dir.join("real/..").join("..").join(".."))).as_deref(),
+            { Some(dir.parent().unwrap().parent().unwrap()) }
+        );
+        assert_eq!(home(Some(Path::new("rel/home"))), None);
+        assert_eq!(home(Some(Path::new(""))), None);
+        assert_eq!(home(Some(&dir.join("missing"))), None);
+        assert_eq!(home(None), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
