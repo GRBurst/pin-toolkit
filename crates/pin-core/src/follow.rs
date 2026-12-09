@@ -84,14 +84,21 @@ pub struct SourceEntry {
 
 /// Per project (parsed, ASCII-lowercased): `(repo, trusted)` (D472).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Sources(
-    #[allow(dead_code)] // build-up: V1e1b.T1
-    BTreeMap<String, (Option<SourceEntry>, Option<SourceEntry>)>,
-);
+pub struct Sources(BTreeMap<String, (Option<SourceEntry>, Option<SourceEntry>)>);
 
 impl Sources {
     /// The builder calls it nearest layer first; a slot keeps its first entry.
-    pub fn insert(&mut self, _slot: Slot, _project: &ProjectPath, _e: SourceEntry) {}
+    pub fn insert(&mut self, slot: Slot, project: &ProjectPath, e: SourceEntry) {
+        let (repo, trusted) = self
+            .0
+            .entry(project.as_str().to_ascii_lowercase())
+            .or_default();
+        match slot {
+            Slot::Repo => repo,
+            Slot::Trusted => trusted,
+        }
+        .get_or_insert(e);
+    }
 
     /// The entry for a want of `project`; `in_followed_file` sees only the
     /// trusted slot (row 73).
@@ -101,11 +108,17 @@ impl Sources {
 
     /// The hosts of the URL entries in both slots (the gate's hosts, D481).
     pub fn url_hosts(&self) -> BTreeSet<String> {
-        BTreeSet::new()
+        let entries = self.0.values().flat_map(|(r, t)| r.iter().chain(t));
+        entries
+            .filter_map(|e| match &e.source {
+                Source::GitLab { host, .. } => Some(host.clone()),
+                Source::Local { .. } => None,
+            })
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        true
+        self.0.is_empty()
     }
 }
 
@@ -444,6 +457,104 @@ mod tests {
                 assert_eq!((r.note, r.used), (None, None));
             }
         }
+    }
+
+    fn src(key: &str, layer: &'static str, source: Source) -> SourceEntry {
+        SourceEntry {
+            key: key.into(),
+            layer,
+            source,
+        }
+    }
+
+    fn url(host: &str, project: &str) -> Source {
+        Source::GitLab {
+            host: host.into(),
+            project: ProjectPath::parse(project).expect("path"),
+        }
+    }
+
+    fn path(p: &str) -> ProjectPath {
+        ProjectPath::parse(p).expect("path")
+    }
+
+    /// D472: the builder goes nearest layer first; a slot keeps its first
+    /// entry, keyed by the parsed path ASCII-lowercased.
+    #[test]
+    fn sources_insert_nearest_first() {
+        let near = src("TeamA/CI-lib", "repository", url("mirror.example", "m/lib"));
+        let far = src("teama/ci-lib", "repository", url("other.example", "o/lib"));
+        let g_near = src("teama/ci-lib", "global", url("g1.example", "g/lib"));
+        let g_far = src(
+            "TEAMA/ci-lib",
+            "global",
+            Source::Local { path: "/x".into() },
+        );
+        let mut s = Sources::default();
+        s.insert(Slot::Repo, &path("TeamA/CI-lib"), near.clone());
+        s.insert(Slot::Trusted, &path("teama/ci-lib"), g_near.clone());
+        s.insert(Slot::Repo, &path("teama/ci-lib"), far);
+        s.insert(Slot::Trusted, &path("TEAMA/ci-lib"), g_far);
+        let want = BTreeMap::from([("teama/ci-lib".to_string(), (Some(near), Some(g_near)))]);
+        assert_eq!(s, Sources(want));
+    }
+
+    #[test]
+    fn sources_insert_slots_independent() {
+        let r = src("a/b", "repository", url("r.example", "r/b"));
+        let t = src("a/b", "global", url("t.example", "t/b"));
+        let (mut rt, mut tr, mut only) =
+            (Sources::default(), Sources::default(), Sources::default());
+        rt.insert(Slot::Repo, &path("a/b"), r.clone());
+        rt.insert(Slot::Trusted, &path("a/b"), t.clone());
+        tr.insert(Slot::Trusted, &path("a/b"), t.clone());
+        tr.insert(Slot::Repo, &path("a/b"), r.clone());
+        only.insert(Slot::Trusted, &path("a/b"), t.clone());
+        assert_eq!(rt, tr);
+        let both = BTreeMap::from([("a/b".to_string(), (Some(r), Some(t.clone())))]);
+        assert_eq!(rt, Sources(both));
+        assert_eq!(
+            only,
+            Sources(BTreeMap::from([("a/b".to_string(), (None, Some(t)))]))
+        );
+    }
+
+    #[test]
+    fn sources_url_hosts_gitlab_only() {
+        let mut s = Sources::default();
+        s.insert(
+            Slot::Repo,
+            &path("a/b"),
+            src("a/b", "repository", url("r.example", "r/b")),
+        );
+        s.insert(
+            Slot::Trusted,
+            &path("a/b"),
+            src("a/b", "global", url("t.example", "t/b")),
+        );
+        s.insert(
+            Slot::Trusted,
+            &path("c/d"),
+            src("c/d", "global", url("r.example", "x/d")),
+        );
+        let local = Source::Local {
+            path: "/srv/e".into(),
+        };
+        s.insert(Slot::Trusted, &path("e/f"), src("e/f", "global", local));
+        let want: BTreeSet<String> = ["r.example", "t.example"].map(String::from).into();
+        assert_eq!(s.url_hosts(), want);
+    }
+
+    #[test]
+    fn sources_is_empty() {
+        assert!(Sources::default().is_empty());
+        let mut s = Sources::default();
+        let local = Source::Local {
+            path: "/srv/e".into(),
+        };
+        s.insert(Slot::Trusted, &path("e/f"), src("e/f", "global", local));
+        assert!(!s.is_empty());
+        assert!(s.url_hosts().is_empty());
     }
 
     /// §F.6 (D475): the entry's key and layer, never the URL.

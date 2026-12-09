@@ -91,7 +91,7 @@ Acceptance:
   fills them). Doc tests: `route_is_crate_private` (`compile_fail,E0603`), `sources_types_are_public`. Build-up markers
   on unused items. Size ≈ 50.
   files: crates/pin-core/src/{follow.rs,plugin.rs,files.rs}, crates/pin-toolkit/src/project_env.rs · verify: TC follow && TC files && TT project_env && OPT0 · check: `grep -q 'pub struct Sources' crates/pin-core/src/follow.rs` · depends: T0
-- [ ] V1e1b.T1b: The `Sources` builder (D472; rev. 2 M3). `Sources::insert` (nearest layer first: a slot keeps its first
+- [x] V1e1b.T1b: The `Sources` builder (D472; rev. 2 M3). `Sources::insert` (nearest layer first: a slot keeps its first
   entry; key = parsed project, ASCII-lowercased), `url_hosts` (hosts of `Source::GitLab` entries in both slots; `Local`
   adds none), `is_empty`, for real, so Lane K's T15 can compare a built `Sources` by `PartialEq` without T3's `entry`.
   RED (`follow.rs` tests): `sources_insert_nearest_first`, `sources_insert_slots_independent`,
