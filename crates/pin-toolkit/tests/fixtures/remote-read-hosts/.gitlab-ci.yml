@@ -1,0 +1,10 @@
+include:
+  - project: teama/ci-lib
+    file: build.yml
+  - component: gitlab.com/acme/go/build@v1.0
+variables:
+  TAG: "1.0"
+app:
+  image: registry.example.com/teama/app:$TAG
+go:
+  image: golang:$GO_VERSION

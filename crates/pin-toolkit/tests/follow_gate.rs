@@ -99,6 +99,15 @@ impl Respond for Stub {
     }
 }
 
+/// One request the stub saw.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// `METHOD path` (query left out).
+    line: String,
+    /// The `PRIVATE-TOKEN` header, if any.
+    token: Option<String>,
+}
+
 /// A scene: a scratch folder (no `.git`; runs stop `.git` lookups at
 /// [`ceiling`]) holding the project `app`, the global config (`xdg`), the
 /// state (`state`) and HOME (`home`).
@@ -163,9 +172,52 @@ struct Opts<'a> {
 /// A run and every request the stub saw.
 struct Ran {
     run: Run,
+    seen: Vec<Seen>,
 }
 
 impl Ran {
+    /// The sorted `METHOD path` lines of `host`'s requests (GitLab or
+    /// registry).
+    fn at(&self, host: &str) -> Vec<String> {
+        let (gl, reg) = (format!(" /gl/{host}/"), format!(" /h/{host}/"));
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains(&gl) || s.line.contains(&reg))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The Files API reads sent to GitLab host `host`.
+    fn files_api(&self, host: &str) -> Vec<String> {
+        let at = format!(" /gl/{host}/");
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| s.line.contains(&at) && s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The `PRIVATE-TOKEN` of every Files API read to `host`.
+    fn tokens(&self, host: &str) -> Vec<Option<String>> {
+        let at = format!(" /gl/{host}/");
+        (self.seen.iter())
+            .filter(|s| s.line.contains(&at) && s.line.contains("/repository/files/"))
+            .map(|s| s.token.clone())
+            .collect()
+    }
+
+    /// Every request that is not a Files API read (the core lookups).
+    fn core(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.seen.iter())
+            .filter(|s| !s.line.contains("/repository/files/"))
+            .map(|s| s.line.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
     fn stdout(&self) -> &str {
         &self.run.out.stdout
     }
@@ -242,7 +294,13 @@ async fn run(s: &Scene, o: Opts<'_>) -> Ran {
         files,
     };
     assert_no_marker(&run);
-    Ran { run }
+    let seen = (received.iter())
+        .map(|r| Seen {
+            line: format!("{} {}", r.method, r.url.path()),
+            token: (r.headers.get("PRIVATE-TOKEN")).map(|v| v.to_str().unwrap().to_string()),
+        })
+        .collect();
+    Ran { run, seen }
 }
 
 /// Every file below `dir` (`.git` left out): relative path → text.
@@ -504,4 +562,288 @@ async fn s68_origin_outside_identity() {
     let got = lines_with(r.stderr(), "could not remember");
     assert_eq!(got, [not_remembered], "{}", r.stderr());
     assert!(!s.state_path().exists());
+}
+
+// ---------------------------------------------------------------------------
+// T38: S69 (a)–(c) (VD71, P §9.11): a remote read goes only to a host
+// allowed for remote reads; the core lookups are unchanged
+// ---------------------------------------------------------------------------
+
+const RRH_APP: &str = include_str!("fixtures/remote-read-hosts/.gitlab-ci.yml");
+const RRH_REPO: &str = include_str!("fixtures/remote-read-hosts/.pin-toolkit.toml");
+const RRH_GO: &str = include_str!("fixtures/remote-read-hosts/gitlab/acme/go/templates/build.yml");
+static RRH_SERVED: [Served; 2] = [
+    (
+        "gitlab.example.com",
+        "teama/ci-lib",
+        "build.yml",
+        Body::Text(S22_BUILD),
+    ),
+    (
+        "gitlab.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text(RRH_GO),
+    ),
+];
+/// S69's global file: primary `gitlab.example.com`, `api-includes` on.
+const S69_GLOBAL: &str =
+    "version = 1\ngitlab-host = \"gitlab.example.com\"\n[plugins.gitlab-ci]\napi-includes = true\n";
+const COM_ON: &str = "[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+const COM_OFF: &str = "[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\nremote-reads = false\n";
+const PRIMARY_OFF: &str =
+    "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = false\n";
+const PRIMARY_ON: &str = "[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+const COMPONENT: &str = "gitlab.com/acme/go/build@v1.0";
+const LIB_READ: &str =
+    "GET /gl/gitlab.example.com/projects/teama%2Fci-lib/repository/files/build.yml/raw";
+const GO_READ: &str =
+    "GET /gl/gitlab.com/projects/acme%2Fgo/repository/files/templates%2Fbuild.yml/raw";
+/// The component's ref resolution (a core lookup).
+const GO_TAG: &str = "GET /gl/gitlab.com/projects/acme%2Fgo/repository/tags/v1.0";
+
+/// S69's scene with the global extra `extra`.
+fn s69_scene(name: &str, extra: &str) -> Scene {
+    let s = Scene::new(name);
+    s.files(&[(".gitlab-ci.yml", RRH_APP), (".pin-toolkit.toml", RRH_REPO)]);
+    s.git(ORIGIN);
+    s.global(&format!("{S69_GLOBAL}{extra}"));
+    s
+}
+
+/// A run of S69's scene; `GITLAB_TOKEN` is set, so a request that may
+/// carry the primary's token shows it.
+async fn s69(s: &Scene, argv: &[&str]) -> Ran {
+    let o = Opts {
+        argv,
+        served: &RRH_SERVED,
+        vars: &[("GITLAB_TOKEN", "tok")],
+        ..Opts::default()
+    };
+    run(s, o).await
+}
+
+/// The component row pinned by its ref resolution.
+fn component_pinned(line: u32) -> String {
+    let sha = hex40("acme/go@v1.0");
+    format!(
+        ".gitlab-ci.yml:{line}  gitlab-ci:component  pinned  {COMPONENT} -> \
+         gitlab.com/acme/go/build@{sha}  # {COMPONENT}\n"
+    )
+}
+
+/// A variable row of the fixture skipped because `label` is not read
+/// for `why`.
+fn not_read_row(line: u32, written: &str, label: &str, why: &str) -> String {
+    format!(
+        ".gitlab-ci.yml:{line}  gitlab-ci:image  skipped (include {label} is not read (no local \
+         copy; {why}))  {written} -> -  # {written}\n"
+    )
+}
+
+const APP_IMAGE: &str = "registry.example.com/teama/app:$TAG";
+const GO_IMAGE: &str = "golang:$GO_VERSION";
+
+/// Asserts the `follow`-class reason `reason` reaches the user only as
+/// `-v` notes: no warning, and in JSON each skipped row has class
+/// `follow`.
+async fn notes_only_verbose(s: &Scene, reason: &str) {
+    let quiet = s69(s, &[]).await;
+    assert!(!quiet.stderr().contains(reason), "{}", quiet.stderr());
+    let verbose = s69(s, &["-v"]).await;
+    let notes = lines_with(verbose.stderr(), reason);
+    assert!(!notes.is_empty(), "{}", verbose.stderr());
+    assert!(
+        notes.iter().all(|l| l.starts_with("pin-toolkit: note: ")),
+        "{notes:?}"
+    );
+    assert!(
+        !verbose.stderr().contains("warning: "),
+        "{}",
+        verbose.stderr()
+    );
+    let json = s69(s, &["--json"]).await.json();
+    assert_eq!(json["warnings"], serde_json::json!([]));
+    let skipped: Vec<_> = (json["results"].as_array().unwrap().iter())
+        .filter(|r| r["status"] == "skipped")
+        .collect();
+    assert!(!skipped.is_empty());
+    for r in skipped {
+        assert_eq!(r["reason_class"], "follow", "{r}");
+        assert!(r["reason"].as_str().unwrap().contains(reason), "{r}");
+    }
+}
+
+/// S69 (a): `gitlab.com` is in the resolve set (`gitlab-hosts`) but has no
+/// `[hosts]` entry: one Files API read to the primary, none to
+/// `gitlab.com`; every variable use of the pipeline is skipped for the
+/// component (`remote reads to gitlab.com are not allowed`), `-v` notes of
+/// class `follow`, no warning; the component's ref resolution is made and
+/// it is pinned.
+#[tokio::test]
+async fn s69_a_host_not_allowed() {
+    let s = s69_scene("s69a", "");
+    let r = s69(&s, &["-v", "--check"]).await;
+    assert_eq!(r.files_api("gitlab.example.com"), [LIB_READ]);
+    assert_eq!(r.files_api("gitlab.com"), Vec::<String>::new());
+    assert_eq!(r.at("gitlab.com"), [GO_TAG]);
+    let why = "remote reads to gitlab.com are not allowed";
+    let want = [
+        component_pinned(4),
+        not_read_row(8, APP_IMAGE, COMPONENT, why),
+        not_read_row(10, GO_IMAGE, COMPONENT, why),
+    ]
+    .concat();
+    assert!(r.stdout().starts_with(&want), "{}", r.stdout());
+    notes_only_verbose(&s, why).await;
+}
+
+/// S69 (b): `[hosts."gitlab.com"] remote-reads = true` (no `token-env`):
+/// the component's file is read from `gitlab.com` without `PRIVATE-TOKEN`
+/// (the primary's read carries it); both files read, so `$TAG` is S21's
+/// row and `$GO_VERSION` is defined in the read-only component. The
+/// component's own row: `s69b_component_pin_with_read` (gap G4).
+#[tokio::test]
+async fn s69_b_hosts_entry_allows() {
+    let s = s69_scene("s69b", COM_ON);
+    let r = s69(&s, &["-v", "--check"]).await;
+    assert_eq!(r.files_api("gitlab.example.com"), [LIB_READ]);
+    assert_eq!(r.files_api("gitlab.com"), [GO_READ]);
+    assert_eq!(r.tokens("gitlab.com"), [None]);
+    assert_eq!(r.tokens("gitlab.example.com"), [Some("tok".to_string())]);
+    assert_eq!(r.at("gitlab.com"), [GO_READ, GO_TAG]);
+    let tag = ".gitlab-ci.yml:6  gitlab-ci:image  skipped ($TAG is also used at \
+               teama/ci-lib:build.yml:7 (script))  1.0 -> -  # registry.example.com/teama/app:1.0  \
+               ($TAG used at .gitlab-ci.yml:8)\n";
+    let go = format!(
+        ".gitlab-ci.yml:10  gitlab-ci:image  skipped ($GO_VERSION is defined in {COMPONENT}, an \
+         external include (read only))  {GO_IMAGE} -> -  # {GO_IMAGE}\n"
+    );
+    assert!(r.stdout().contains(tag), "{}", r.stdout());
+    assert!(r.stdout().contains(&go), "{}", r.stdout());
+    assert!(!r.stderr().contains("warning: "), "{}", r.stderr());
+}
+
+/// Gap G4 (found in T38): with the component's file read, its own row must
+/// stay pinned, as in S69 (a) ("rows as with both files read"). Red at
+/// the time of writing: `unresolved (internal: edit changes another
+/// reference)` (step 7's second model sees `@<sha>`, whose file was never
+/// read).
+#[tokio::test]
+#[ignore = "V1e1a gap G4: component pin blocked when its file is read (fix after Join B)"]
+async fn s69b_component_pin_with_read() {
+    let s = s69_scene("s69b-pin", COM_ON);
+    let r = s69(&s, &["-v", "--check"]).await;
+    assert_eq!(r.files_api("gitlab.com"), [GO_READ]);
+    assert!(
+        r.stdout().starts_with(&component_pinned(4)),
+        "{}",
+        r.stdout()
+    );
+}
+
+/// Gap G4, minimal: one followed component on the primary, and a run-file
+/// definition read by an image. Both the component and the run-file
+/// image row must be pinned (red: both `unresolved (internal: edit
+/// changes another reference)`).
+#[tokio::test]
+#[ignore = "V1e1a gap G4: component pin blocked when its file is read (fix after Join B)"]
+async fn s69b_component_pin_minimal() {
+    static GO: [Served; 1] = [(
+        "gitlab.example.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text("variables:\n  GO_VERSION: \"1.26\"\n  UNUSED: \"glpat-secret::never-sent\"\n"),
+    )];
+    let s = Scene::new("g4-minimal");
+    let ci = "include:\n  - component: gitlab.example.com/acme/go/build@v1.0\nvariables:\n  \
+              GO_VERSION: \"1\"\ngo:\n  image: golang:$GO_VERSION\n";
+    s.files(&[(".gitlab-ci.yml", ci)]);
+    let argv = [
+        "-v",
+        "--check",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let o = Opts {
+        argv: &argv,
+        served: &GO,
+        ..Opts::default()
+    };
+    let r = run(&s, o).await;
+    assert_eq!(r.files_api("gitlab.example.com").len(), 1, "{:?}", r.seen);
+    let sha = hex40("acme/go@v1.0");
+    let digest = manifest_digest(b"docker.io/v2/library/golang/manifests/1");
+    let want = format!(
+        ".gitlab-ci.yml:2  gitlab-ci:component  pinned  gitlab.example.com/acme/go/build@v1.0 -> \
+         gitlab.example.com/acme/go/build@{sha}  # gitlab.example.com/acme/go/build@v1.0\n\
+         .gitlab-ci.yml:4  gitlab-ci:image  pinned  1 -> 1@{digest}  # golang:1  ($GO_VERSION \
+         used at .gitlab-ci.yml:6)\n"
+    );
+    assert!(r.stdout().starts_with(&want), "{}", r.stdout());
+}
+
+/// S69 (c): (a) plus `[hosts."gitlab.example.com"] remote-reads = false`:
+/// no Files API request at all; the project include is not read for its
+/// host either (the first unread include names the skip).
+#[tokio::test]
+async fn s69_c_primary_refused() {
+    let s = s69_scene("s69c", PRIMARY_OFF);
+    let r = s69(&s, &["-v", "--check"]).await;
+    let all_reads: Vec<_> = r
+        .seen
+        .iter()
+        .filter(|x| x.line.contains("/repository/files/"))
+        .collect();
+    assert!(all_reads.is_empty(), "{all_reads:?}");
+    let why = "remote reads to gitlab.example.com are not allowed";
+    let lib = "teama/ci-lib:build.yml";
+    let want = [
+        component_pinned(4),
+        not_read_row(8, APP_IMAGE, lib, why),
+        not_read_row(10, GO_IMAGE, lib, why),
+    ]
+    .concat();
+    assert!(r.stdout().starts_with(&want), "{}", r.stdout());
+    notes_only_verbose(&s, why).await;
+}
+
+/// Property (VD71, P §9.11): over every combination of `[hosts]` entries
+/// for the primary and for `gitlab.com` (in the resolve set throughout),
+/// the hosts that get a Files API read are exactly the allowed ones (the
+/// primary unless its entry says `remote-reads = false`, plus every host
+/// with `remote-reads = true`); being in `gitlab-hosts` allows nothing; and
+/// the core lookups are the same in every combination.
+#[tokio::test]
+async fn resolution_hosts_allowed() {
+    let mut core: Option<Vec<String>> = None;
+    for (com, com_allowed) in [("", false), (COM_ON, true), (COM_OFF, false)] {
+        for (primary, primary_allowed) in [("", true), (PRIMARY_ON, true), (PRIMARY_OFF, false)] {
+            let case = format!("{com:?} {primary:?}");
+            let name = format!("rha-{}-{}", com.len(), primary.len());
+            let s = s69_scene(&name, &format!("{com}{primary}"));
+            let r = s69(&s, &["--check"]).await;
+            assert!(r.run.out.code <= 1, "{case}: {}", r.stderr());
+            let mut read: Vec<&str> = Vec::new();
+            for host in GITLAB_HOSTS {
+                if !r.files_api(host).is_empty() {
+                    read.push(host);
+                }
+            }
+            let mut allowed = Vec::new();
+            if com_allowed {
+                allowed.push("gitlab.com");
+            }
+            if primary_allowed {
+                allowed.push("gitlab.example.com");
+            }
+            assert_eq!(read, allowed, "{case}");
+            match &core {
+                None => core = Some(r.core()),
+                Some(c) => assert_eq!(&r.core(), c, "{case}"),
+            }
+        }
+    }
+    assert_eq!(core.unwrap(), [GO_TAG]);
 }
