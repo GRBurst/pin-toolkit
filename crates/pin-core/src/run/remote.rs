@@ -13,7 +13,6 @@ impl Ctx {
     /// The text of the admitted file, or why it is not read; one read per
     /// `(host, project, ref as sent, file)` and run (§F.4).
     #[cfg(feature = "gitlab")]
-    #[allow(dead_code)] // build-up: V1e1a.T12
     pub(crate) async fn gitlab_file(&self, a: &Admitted) -> Result<Arc<str>, NotRead> {
         let key = (
             a.host().to_string(),
@@ -72,7 +71,6 @@ impl Ctx {
 
     /// Without the `gitlab` feature nothing is read.
     #[cfg(not(feature = "gitlab"))]
-    #[allow(dead_code)] // build-up: V1e1a.T12
     pub(crate) async fn gitlab_file(&self, _a: &Admitted) -> Result<Arc<str>, NotRead> {
         let why = "api-includes: not built without the gitlab-ci plugin";
         Err(NotRead::Unreadable(why.into()))

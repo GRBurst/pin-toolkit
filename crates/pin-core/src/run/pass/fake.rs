@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use crate::edit::Splice;
-use crate::follow::{Scope, Want};
+use crate::follow::{External, Scope, Want};
 use crate::origin::{
     Composed, DefId, Definition, Exceeded, Failed, FileId, Part, Plan, Project, Site, TextEdit, Use,
 };
@@ -146,6 +146,8 @@ pub(crate) struct FakeModel {
     /// At each `project()` entry: how many first alternatives of `wants`
     /// the files hold as followed files.
     pub followed_seen: Mutex<Vec<usize>>,
+    /// Every `externals` scope, in call order (`None`: `Scope::Run`).
+    pub scopes: Mutex<Vec<Option<Vec<FileId>>>>,
 }
 
 impl FakeModel {
@@ -189,6 +191,36 @@ impl FakeModel {
         yield_once().await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// The wants of followed file `id`: one per `include: <file>` line, for
+/// `<file>` of the same project on the same host, at `HEAD`.
+fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
+    let Some(f) = files.file(id) else {
+        return vec![];
+    };
+    let (Ok(text), Some(External::Project { host, project, .. })) = (&f.text, &f.external) else {
+        return vec![];
+    };
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(file) = line.trim_end().strip_prefix("include: ") {
+            out.push(Want {
+                label: format!("project:{project}:{file}"),
+                alternatives: vec![External::Project {
+                    host: host.clone(),
+                    project: project.clone(),
+                    git_ref: None,
+                    file: file.into(),
+                }],
+                in_followed_file: true,
+                pos: (id, at),
+            });
+        }
+        at += line.len();
+    }
+    out
 }
 
 /// Pending once (the waker is woken), then ready.
@@ -293,13 +325,26 @@ impl Plugin for FakeModel {
 
     fn externals(
         &self,
-        _files: &dyn ProjectFiles,
+        files: &dyn ProjectFiles,
         _env: &ProjectEnv,
         scope: Scope<'_>,
     ) -> Vec<Want> {
-        match scope {
-            Scope::Run => self.wants.clone(),
-            Scope::Followed(_) => vec![],
+        let ids = match scope {
+            Scope::Run => {
+                self.scopes.lock().unwrap().push(None);
+                return self.wants.clone();
+            }
+            Scope::Followed(ids) => ids,
+        };
+        self.scopes.lock().unwrap().push(Some(ids.to_vec()));
+        ids.iter().flat_map(|&id| nested(files, id)).collect()
+    }
+
+    /// A followed text holding `!bad` is not usable.
+    fn external_ok(&self, text: &str) -> Result<(), String> {
+        match text.contains("!bad") {
+            true => Err("fake: the file does not parse".into()),
+            false => Ok(()),
         }
     }
 

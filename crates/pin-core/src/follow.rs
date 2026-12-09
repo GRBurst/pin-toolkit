@@ -128,7 +128,6 @@ pub enum NotRead {
 /// Admission (§F.3, D444): the only way to an [`Admitted`].
 /// Order (D444): `NotFollowed`, the switch, the plugin's own refusal, the
 /// resolve set, the allowed host, the parsed path (VD75), the path prefix.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T12
 pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead> {
     let (host, project, git_ref, file) = match e {
         External::Refused(Refusal::NotFollowed) => return Err(NotRead::NotFollowed),

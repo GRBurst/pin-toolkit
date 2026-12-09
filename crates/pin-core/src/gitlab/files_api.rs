@@ -27,7 +27,6 @@ pub enum FileRead {
 impl GitLabClient {
     /// One GET of `file` of `p` at `git_ref` (`None`: `HEAD`) with this
     /// client's token.
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1a.T10
     pub(crate) async fn file_raw(
         &self,
         p: &ProjectPath,
