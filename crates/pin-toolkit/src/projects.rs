@@ -274,7 +274,8 @@ pub fn settings(
     // rules (Lane A review N6).
     debug_assert!(eff.rules.is_sorted_by_key(|r| r.key));
     let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::new(trust))
-        .with_anyway(eff.anyway.clone());
+        .with_anyway(eff.anyway.clone())
+        .with_send_followed_text(eff.send_followed_text);
     Ok(ProjectSettings {
         policy: Arc::new(policy),
         moved,

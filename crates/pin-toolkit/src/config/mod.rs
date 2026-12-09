@@ -4126,6 +4126,7 @@ mod tests {
 
 #[cfg(test)]
 mod follow_keys_tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     use super::*;
@@ -4137,6 +4138,32 @@ mod follow_keys_tests {
         let text = "version = 1\n[plugins.gitlab-ci]\nfollow = false\n";
         let err = global::parse(Path::new("g.toml"), text).unwrap_err();
         assert!(err.0.contains("follow"), "{}", err.0);
+    }
+
+    /// V1e1a.T4 (P §11.5, §11.6): `send-followed-text` is global only: a
+    /// repository file refuses it, the global file reads it.
+    #[test]
+    fn send_followed_text_global_only() {
+        let text = "version = 1\nsend-followed-text = true\n";
+        assert!(repo::parse(Path::new(".pin-toolkit.toml"), text).is_err());
+        let g = global::parse(Path::new("g.toml"), text).unwrap();
+        assert_eq!(g.send_followed_text, Some(true));
+    }
+
+    /// V1e1a.T4 (P §11.5): the folded setting reaches the policy built
+    /// for each project (`Policy::send_followed_text`).
+    #[test]
+    fn send_followed_text_reaches_policy() {
+        let layer = global::parse(
+            Path::new("g.toml"),
+            "version = 1\nsend-followed-text = true\n",
+        )
+        .unwrap();
+        let eff = Effective::fold(&[layer]);
+        let (trust, own) =
+            crate::projects::trust_inputs(&eff, &eff, None, "gitlab.com", &BTreeMap::new());
+        let s = crate::projects::settings(&eff, &BTreeSet::new(), (trust, own)).unwrap();
+        assert!(s.policy.send_followed_text());
     }
 
     /// V1e1a.T2 (P §9.6, PD64): `follow` in a repository file, folded; no
