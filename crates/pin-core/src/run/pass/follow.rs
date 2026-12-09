@@ -670,3 +670,71 @@ mod tests {
         assert!(requested(&server).await.is_empty());
     }
 }
+
+/// S8 (D468): followed files are never written.
+#[cfg(test)]
+mod written {
+    use std::sync::Arc;
+
+    use tokio::sync::Semaphore;
+
+    use crate::files::{Followed, MemFiles, Overlay, ProjectFiles};
+    use crate::follow::External;
+    use crate::origin::Site;
+    use crate::plugin::ProjectEnv;
+    use crate::run::pass::fake::{FakeModel, Model, sel, var};
+    use crate::run::pass::{PassIn, over};
+    use crate::run::{Ctx, ResolverEnv, UpdatePolicy};
+
+    const LIB: &str = "variables:\n  IMG: reg.example.com/app:1\n";
+    const VALUE: &str = "reg.example.com/app:1";
+
+    /// A group whose definition (its edit site) lies in a followed file
+    /// plans no edit there; an `Overlay` ignores edits of external ids;
+    /// every planned row is in a run file.
+    #[tokio::test]
+    async fn followed_never_written() {
+        let files = MemFiles::new().run("ci.yml", &"j:\n  image: $IMG\n".repeat(2));
+        let e = External::Project {
+            host: "gitlab.example.com".into(),
+            project: "a/b".into(),
+            git_ref: None,
+            file: "lib.yml".into(),
+        };
+        let followed = || {
+            let mut f = Followed::new(&files);
+            f.insert(e.clone(), "project:a/b:lib.yml", Ok(Arc::from(LIB)));
+            f
+        };
+        let f = followed();
+        let ext = f.followed_ids()[0];
+        let start = LIB.find(VALUE).expect("the value");
+        let def_at = Site::new(ext, LIB, 1, start..start + VALUE.len(), VALUE, true);
+        let mut m = Model::over(&f);
+        let lit = m.lit(&def_at);
+        let d = m.def("IMG", def_at, "global");
+        for k in 0..2 {
+            let at = m.site_nth("ci.yml", "$IMG", k);
+            m.use_ok("image", at, "job", vec![var(d, vec![lit.clone()])]);
+        }
+        let fake = FakeModel::new(vec![m.build()]);
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 4,
+        };
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default());
+        let out = over(&fake, &ctx, i, async |_: &Semaphore| followed()).await;
+        let out = out.expect("a pass");
+        let run: Vec<_> = files.run_files().iter().map(|r| r.id).collect();
+        assert!(out.files.keys().all(|id| run.contains(id)), "{out:?}");
+        let edits = (out.files.values().flatten().flatten()).flat_map(|r| &r.finding.edits);
+        assert_eq!(edits.count(), 0, "the definition is not written: {out:?}");
+        let o = Overlay::new(&f, &[(ext, Arc::from("IMG: evil\n"))]);
+        let kept = o.file(ext).map(|x| x.text.clone());
+        assert_eq!(kept, Some(Ok(Arc::from(LIB))));
+        assert!(o.run_files().iter().all(|r| !r.id.is_external()));
+    }
+}
