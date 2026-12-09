@@ -26,6 +26,8 @@ use crate::cli::{self, Cli};
 use crate::{Process, defaults};
 
 use self::global::HostBinding;
+use self::owner::EntryKind;
+use self::repo::FileKind;
 
 pub mod env;
 pub mod global;
@@ -1832,6 +1834,25 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
     }
     let path = root.join(REPO_FILE);
     let file = crate::walk::shown(&p.cwd, &path);
+    let role = owner_checked(p, root);
+    Ok(match read_config(p, &path, file, role, FileKind::Repo)? {
+        None => RootFile::Absent,
+        Some((file, layer)) => RootFile::Read(file, Box::new(layer)),
+    })
+}
+
+/// The config file at `path`, shown as `file`, opened once by
+/// [`owner::open_config`] (checked where `role` says the owner check
+/// applies: no symbolic link, D595) and parsed as `kind`; `None`: absent.
+/// A refused file (D520, D521), a read or a parse error is the project's
+/// [`ErrorEntry`].
+fn read_config(
+    p: &Process,
+    path: &Path,
+    file: String,
+    role: Option<Role>,
+    kind: FileKind,
+) -> Result<Option<(String, Layer)>, ErrorEntry> {
     let display = PathBuf::from(&file);
     let entry = |Fatal(text): Fatal| {
         let prefix = format!("{file}: ");
@@ -1842,23 +1863,24 @@ fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntr
             message,
         }
     };
-    let role = owner_checked(p, root);
     let checked = role.is_some();
     let refused = |why| entry(Fatal(refusal_message(why, role).to_string()));
-    let mut handle = match owner::open_config(&path, checked) {
+    let mut handle = match owner::open_config(path, checked) {
         Ok(owner::Opened::File(handle)) => handle,
-        Ok(owner::Opened::Absent) => return Ok(RootFile::Absent),
+        Ok(owner::Opened::Absent) => return Ok(None),
         Ok(owner::Opened::Refused(why)) => return Err(refused(why)),
         Err(e) => return Err(entry(read_error(&e, &display))),
     };
-    if checked && !owner(p, &path, || owner_of(&handle)).trusted() {
-        return Err(refused(owner::Refusal::NotOwned));
+    // The opener refused every entry but a regular file.
+    let owner = || owner(p, path, || owner_of(&handle));
+    if checked && let owner::Verdict::Refuse(why) = owner::verdict(EntryKind::Regular, owner()) {
+        return Err(refused(why));
     }
     let mut text = String::new();
     std::io::Read::read_to_string(&mut handle, &mut text)
         .map_err(|e| entry(read_error(&e, &display)))?;
-    let layer = repo::parse(&display, &text).map_err(entry)?;
-    Ok(RootFile::Read(file, Box::new(layer)))
+    let layer = repo::parse_as(kind, &display, &text).map_err(entry)?;
+    Ok(Some((file, layer)))
 }
 
 /// The project's config error for a refused root file, after `"{file}: "`

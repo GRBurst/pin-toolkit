@@ -41,7 +41,6 @@ pub enum Verdict {
 
 /// Whether an entry of `kind` owned by `owner` is read (D520): only a
 /// regular file owned by the current user or root.
-// build-up: MG.T15 (load_project combines the opener and the owner)
 pub fn verdict(kind: EntryKind, owner: super::Owner) -> Verdict {
     match kind {
         EntryKind::Symlink => Verdict::Refuse(Refusal::Symlink),
