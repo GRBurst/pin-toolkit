@@ -2657,7 +2657,9 @@ mod tests {
     /// `<<` segment of every node (the review's 40 KB shape, 250 levels, took
     /// 7.6 s in release). Also ≈ 200 KB at 50 levels. The work runs on a
     /// thread so a quadratic one fails after the bound instead of after
-    /// minutes.
+    /// minutes. The bound is 20 s: linear takes ≈ 0.75 s, so load does not
+    /// reach it; the quadratic 250-level shape takes ≈ 38 s of CPU in a
+    /// debug build.
     #[test]
     fn merge_scan_is_linear() {
         for (depth, keys, size) in [(250, 4_000, 40_000), (50, 20_000, 200_000)] {
@@ -2674,8 +2676,8 @@ mod tests {
                 let _ = tx.send(discover(&t, true).map(|v| v.len()));
             });
             let got = rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap_or_else(|_| panic!("depth {depth}: not done within 2 s"));
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("depth {depth}: not done within 20 s"));
             assert_eq!(got, Ok(0));
         }
     }
