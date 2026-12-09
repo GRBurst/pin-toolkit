@@ -281,13 +281,63 @@ pub(crate) struct Routed {
     pub used: Option<SourceEntry>,
 }
 
-/// The source order (D473); T1's stub: `admit` through the API.
+/// The source order (D473): no entry → `admit`; a local entry, an off
+/// switch, a URL host not allowed or a prefix not covering the URL
+/// project → passed over (a note naming the entry, then `admit`); a URL
+/// host outside the resolve set → unreadable, no fallback (VD44); else the
+/// URL's host and project with the want's ref and file.
 #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T1
-pub(crate) fn route(env: &ProjectEnv, e: &External, _in_followed_file: bool) -> Routed {
-    Routed {
-        note: None,
+pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> Routed {
+    let api = |note| Routed {
+        note,
         read: admit(env, e).map(|a| (a, Via::Api)),
         used: None,
+    };
+    let External::Project {
+        project,
+        git_ref,
+        file,
+        ..
+    } = e
+    else {
+        return api(None);
+    };
+    let Some(entry) = env.sources.entry(project, in_followed_file) else {
+        return api(None);
+    };
+    let passed = |why: &str| api(Some(not_used(entry, why)));
+    let Source::GitLab { host, project: up } = &entry.source else {
+        return passed(LOCAL_LATER);
+    };
+    if !env.api_sources {
+        return passed(SOURCES_OFF);
+    }
+    let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
+        let why = entry_host_unknown(entry, host);
+        let (note, used) = (None, None);
+        return Routed {
+            note,
+            read: Err(NotRead::Unreadable(why)),
+            used,
+        };
+    };
+    if !env.remote_reads.host_allowed(&key) {
+        return passed(&reads_not_allowed(&key));
+    }
+    if !env.remote_reads.allows(&key, up) {
+        return passed(&reads_not_allowed_for(&key, up));
+    }
+    let (project, git_ref, file) = (up.clone(), git_ref.clone(), file.clone());
+    let a = Admitted {
+        host: key,
+        project,
+        git_ref,
+        file,
+    };
+    Routed {
+        note: None,
+        read: Ok((a, Via::Url)),
+        used: Some(entry.clone()),
     }
 }
 
@@ -637,6 +687,227 @@ mod tests {
                     assert!(followed.is_none_or(|e| e.layer != "repository"));
                 }
             }
+        }
+    }
+
+    const MIRROR: &str = "mirror.example";
+
+    /// `teamA/lib` (repository config) → `https://mirror.example/m/lib`.
+    fn lib_entry() -> SourceEntry {
+        src("teamA/lib", "repository", url(MIRROR, "m/lib"))
+    }
+
+    /// `env()` with `api-sources` on, `mirror.example` in the resolve set
+    /// and allowed, and `entry` for `teama/lib` in the repository slot.
+    fn url_env(entry: SourceEntry) -> ProjectEnv {
+        let mut env = ProjectEnv {
+            api_sources: true,
+            gitlab_hosts: vec!["Mirror.example:443".into()],
+            ..env()
+        };
+        env.remote_reads.hosts.insert(MIRROR.into(), None);
+        env.sources.insert(Slot::Repo, &path("teama/lib"), entry);
+        env
+    }
+
+    fn api(env: &ProjectEnv, e: &External) -> Result<(Admitted, Via), NotRead> {
+        admit(env, e).map(|a| (a, Via::Api))
+    }
+
+    /// D473: without an entry for the want (none, another project's, or a
+    /// repository entry for a followed want) `route` is `admit`, over the
+    /// `admit` test envs and both switch values.
+    #[test]
+    fn route_no_entry_is_admit() {
+        let mut hosts = env();
+        hosts.gitlab_hosts = vec!["Other.example".into()];
+        hosts
+            .remote_reads
+            .hosts
+            .insert("other.example".into(), None);
+        let envs = [
+            env(),
+            with_paths(&["acme"]),
+            ProjectEnv {
+                api_includes: false,
+                ..env()
+            },
+            ProjectEnv {
+                remote_reads: RemoteReads::default(),
+                ..env()
+            },
+            hosts,
+        ];
+        let wants = [
+            on(PRIMARY, "acme/app"),
+            on("GitLab.Example.com:443", "Acme/App"),
+            on(PRIMARY, "acme-evil/x"),
+            on("evil.example", "acme/app"),
+            on("other.example", "acme/app"),
+            on(PRIMARY, "acme/../x"),
+            External::Refused(Refusal::NotFollowed),
+            External::Refused(Refusal::Unreadable("why".into())),
+        ];
+        for base in &envs {
+            for api_sources in [false, true] {
+                let mut other = ProjectEnv {
+                    api_sources,
+                    ..base.clone()
+                };
+                let e = src("o/p", "global", url(PRIMARY, "o/p"));
+                other.sources.insert(Slot::Trusted, &path("o/p"), e);
+                let mut repo = other.clone();
+                let e = src("acme/app", "repository", url(PRIMARY, "m/app"));
+                repo.sources.insert(Slot::Repo, &path("Acme/App"), e);
+                for w in &wants {
+                    for (env, followed) in [(&other, false), (&other, true), (&repo, true)] {
+                        let r = route(env, w, followed);
+                        assert_eq!(r.read, api(env, w), "{w:?}");
+                        assert_eq!((r.note, r.used), (None, None), "{w:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// D473: the switch first (V §10): an off switch is the reason even for
+    /// a URL host outside the resolve set; then `admit` decides.
+    #[test]
+    fn route_switch_first() {
+        let w = on(PRIMARY, "TeamA/lib");
+        let unknown = src("teamA/lib", "repository", url("unknown.example", "m/lib"));
+        for entry in [lib_entry(), unknown] {
+            let env = ProjectEnv {
+                api_sources: false,
+                ..url_env(entry.clone())
+            };
+            let r = route(&env, &w, false);
+            assert_eq!(r.note, Some(not_used(&entry, SOURCES_OFF)));
+            assert_eq!(r.read, api(&env, &w));
+            assert!(r.read.is_ok());
+            assert_eq!(r.used, None);
+        }
+    }
+
+    /// VD44: a URL host outside the resolve set makes the include
+    /// unreadable; no fallback to the include host.
+    #[test]
+    fn route_vd44_unreadable() {
+        let entry = src("teamA/lib", "repository", url("unknown.example", "m/lib"));
+        let mut env = url_env(entry.clone());
+        env.remote_reads
+            .hosts
+            .insert("unknown.example".into(), None);
+        let w = on(PRIMARY, "teama/lib");
+        assert!(admit(&env, &w).is_ok());
+        let r = route(&env, &w, false);
+        let why = entry_host_unknown(&entry, "unknown.example");
+        assert_eq!(r.read, Err(NotRead::Unreadable(why)));
+        assert_eq!((r.note, r.used), (None, None));
+    }
+
+    /// Row 91: a URL host not allowed for remote reads passes the entry
+    /// over; `admit` then reads the include from its own host.
+    #[test]
+    fn route_host_not_allowed_passed_over() {
+        let mut env = url_env(lib_entry());
+        env.remote_reads.hosts.remove(MIRROR);
+        let w = on(PRIMARY, "teama/lib");
+        let r = route(&env, &w, false);
+        let why = reads_not_allowed(MIRROR);
+        assert_eq!(r.note, Some(not_used(&lib_entry(), &why)));
+        assert_eq!(r.read, api(&env, &w));
+        assert!(r.read.is_ok());
+        assert_eq!(r.used, None);
+    }
+
+    /// Row 91: an allowed URL host whose paths do not cover the URL project.
+    #[test]
+    fn route_prefix_passed_over() {
+        let mut env = url_env(lib_entry());
+        let ps = vec![PathPrefix::parse("m-evil").expect("prefix")];
+        env.remote_reads.hosts.insert(MIRROR.into(), Some(ps));
+        let w = on(PRIMARY, "teama/lib");
+        let r = route(&env, &w, false);
+        let why = reads_not_allowed_for(MIRROR, &path("m/lib"));
+        assert_eq!(r.note, Some(not_used(&lib_entry(), &why)));
+        assert_eq!(r.read, api(&env, &w));
+        assert_eq!(r.used, None);
+    }
+
+    /// D480: a local path is kept and passed over, whatever the switch.
+    #[test]
+    fn route_local_passed_over() {
+        let local = src(
+            "teamA/lib",
+            "global",
+            Source::Local {
+                path: "/srv".into(),
+            },
+        );
+        for api_sources in [false, true] {
+            let mut env = ProjectEnv {
+                api_sources,
+                ..env()
+            };
+            env.sources
+                .insert(Slot::Trusted, &path("teama/lib"), local.clone());
+            let w = on(PRIMARY, "teama/lib");
+            for followed in [false, true] {
+                let r = route(&env, &w, followed);
+                assert_eq!(r.note, Some(not_used(&local, LOCAL_LATER)));
+                assert_eq!(r.read, api(&env, &w));
+                assert_eq!(r.used, None);
+            }
+        }
+    }
+
+    /// D473, D476: the URL's host (`host_key`) and project, the want's ref
+    /// and file; the host tests are the URL host's, not the include's.
+    #[test]
+    fn route_url_admitted() {
+        let entry = src(
+            "teamA/lib",
+            "repository",
+            url("Mirror.example:443", "m/lib"),
+        );
+        let mut env = url_env(entry.clone());
+        env.remote_reads.hosts.remove(PRIMARY);
+        let w = on(PRIMARY, "TeamA/Lib");
+        assert!(admit(&env, &w).is_err(), "the include host is not allowed");
+        let r = route(&env, &w, false);
+        let a = Admitted {
+            host: MIRROR.into(),
+            project: path("m/lib"),
+            git_ref: Some("v1".into()),
+            file: "ci/a.yml".into(),
+        };
+        assert_eq!(r.read, Ok((a, Via::Url)));
+        assert_eq!((r.note, r.used), (None, Some(entry)));
+    }
+
+    /// VD74, D475: a note names the entry's config key, never the want's
+    /// spelling (followed text, VD62).
+    #[test]
+    fn route_note_names_config_key() {
+        let w = on(PRIMARY, "TEAMA/LIB");
+        let mut env = url_env(lib_entry());
+        let mut notes = vec![];
+        env.api_sources = false;
+        notes.push(route(&env, &w, false).note);
+        env.api_sources = true;
+        env.remote_reads.hosts.remove(MIRROR);
+        notes.push(route(&env, &w, false).note);
+        let ps = vec![PathPrefix::parse("x").expect("prefix")];
+        env.remote_reads.hosts.insert(MIRROR.into(), Some(ps));
+        notes.push(route(&env, &w, false).note);
+        for n in notes {
+            let n = n.expect("a passed-over note");
+            assert!(
+                n.contains("sources entry teamA/lib (repository config)"),
+                "{n}"
+            );
+            assert!(!n.contains("TEAMA/LIB"), "{n}");
         }
     }
 
