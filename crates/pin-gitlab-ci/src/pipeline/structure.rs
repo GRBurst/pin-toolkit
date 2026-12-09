@@ -53,15 +53,28 @@ fn text_of(v: &Value) -> Option<&str> {
 /// non-empty string scalar is the pipeline error `extends: entry <n> is not a
 /// job name` (D372; GitLab reads it as an unknown key).
 pub(crate) fn bases(m: &Map) -> Option<Result<Vec<String>, Skip>> {
+    Some(written_bases(m)?.map(|bs| bs.into_iter().map(|(b, _)| b).collect()))
+}
+
+/// A base name and, in a followed file, the `<label>:<line>` it is written at.
+type Written = (String, Option<String>);
+
+/// `bases`, each with `<label>:<line>` when written in a followed file
+/// (D550: a reason names that, never the base).
+fn written_bases(m: &Map) -> Option<Result<Vec<Written>, Skip>> {
     let entries = match m.get("extends")? {
         Value::Seq(xs) => xs.iter().collect(),
         Value::Scalar(s) if s.null => return None,
         v => vec![v],
     };
     let names = entries.into_iter().enumerate().map(|(i, x)| {
+        let at = match x {
+            Value::Scalar(s) => s.followed_at(),
+            _ => None,
+        };
         text_of(x)
             .filter(|t| !t.is_empty())
-            .map(String::from)
+            .map(|t| (t.to_string(), at))
             .ok_or_else(|| policy(format!("extends: entry {} is not a job name", i + 1)))
     });
     Some(names.collect())
@@ -113,10 +126,10 @@ impl Extender<'_> {
     /// `ancestors` are the keys above it on the chain. Returns the merged map
     /// and its hop count (0 without `extends`).
     fn resolve(&mut self, key: &str, v: &Map, ancestors: &[String]) -> Result<(Map, usize), Skip> {
-        let Some(bs) = bases(v) else {
+        let Some(written) = written_bases(v) else {
             return Ok((v.clone(), 0));
         };
-        let bs = bs?;
+        let written = written?;
         let config = self.config;
         if let Some((m, h)) = self.memo.get(key) {
             let (m, h) = (m.clone(), *h);
@@ -127,11 +140,15 @@ impl Extender<'_> {
             }
             return Ok((m, h));
         }
-        for b in &bs {
+        for (b, at) in &written {
             if config.get(b).is_none() {
-                return Err(policy(format!("extends: {b} is not defined")));
+                return Err(policy(match at {
+                    Some(at) => format!("extends: entry at {at} is not defined"),
+                    None => format!("extends: {b} is not defined"),
+                }));
             }
         }
+        let bs: Vec<String> = written.into_iter().map(|(b, _)| b).collect();
         for b in &bs {
             if !matches!(config.get(b), Some(Value::Map(_))) {
                 return Err(policy(format!("extends: {b} is not a mapping")));
@@ -288,7 +305,7 @@ impl Refs<'_> {
             _ if budget::over() => return (v.clone(), 0),
             Value::Map(m) => Rc::as_ptr(m) as *const (),
             Value::Seq(xs) => Rc::as_ptr(xs) as *const (),
-            Value::Reference(p) => return self.reference(p),
+            Value::Reference(p, at) => return self.reference(p, at.as_deref()),
             _ => return (v.clone(), 0),
         };
         if !self.chain.is_empty() && self.over_budget() {
@@ -338,11 +355,16 @@ impl Refs<'_> {
 
     /// The target of a reference, resolved with the reference on the chain.
     /// A failure inside the target is reported where it happens (innermost).
-    fn reference(&mut self, p: &[String]) -> (Value, usize) {
+    /// A reference in a followed file is named by `at` (`<label>:<line>`,
+    /// D550), never by its names.
+    fn reference(&mut self, p: &[String], at: Option<&str>) -> (Value, usize) {
         if self.over_budget() {
             return self.too_large();
         }
-        let text = format!("[{}]", p.join(", "));
+        let text = match at {
+            Some(at) => format!(" at {at}"),
+            None => format!(": [{}]", p.join(", ")),
+        };
         if p.is_empty() {
             return self.broken(&text, "is not valid");
         }
@@ -399,7 +421,7 @@ impl Refs<'_> {
 
     fn broken(&mut self, path: &str, why: &str) -> (Value, usize) {
         self.broke = true;
-        let skip = policy(format!("!reference: {path} {why}"));
+        let skip = policy(format!("!reference{path} {why}"));
         (Value::Broken(Rc::new(skip)), 0)
     }
 

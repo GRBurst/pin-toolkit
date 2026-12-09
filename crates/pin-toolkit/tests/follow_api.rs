@@ -213,3 +213,71 @@ async fn switch_adds_only_its_kind() {
     }
     assert!(added > 0, "the switch added no request anywhere");
 }
+
+// ---------------------------------------------------------------------------
+// D550 (T30.H1, T29.H3): model reasons built from followed nodes are
+// value-free; placements for T34b's `follow-markers` set
+// ---------------------------------------------------------------------------
+
+/// `a` reads `$A`, which `vars.yml` of `teama/ci-lib` defines; `f` reads
+/// the run file's `$TAG`.
+const MARKER_APP: &str = "include:\n  - project: teama/ci-lib\n    file: vars.yml\nvariables:\n  TAG: \"1\"\na:\n  image: evil.example.com/a:$A-1\nf:\n  image: evil.example.com/f:$TAG\n";
+
+/// One `vars.yml` per placement, each failing the pipeline or `$A` alone.
+macro_rules! lib {
+    ($name:ident, $body:expr) => {
+        static $name: [Served; 1] = [("teama/ci-lib", "vars.yml", $body)];
+    };
+}
+lib!(M_DOLLAR, "variables:\n  A: \"${glpat-secret:-x}\"\n");
+lib!(M_STEP2, "variables:\n  A: \"x$[[ glpat-secret ]]\"\n");
+lib!(M_REF_SCALAR, "variables:\n  A: !reference glpat-secret\n");
+lib!(
+    M_REF_SEQ,
+    "variables:\n  A: !reference [.glpat-secret, k]\n"
+);
+lib!(
+    M_EXTENDS,
+    "variables:\n  A: \"1\"\n.t:\n  extends: .glpat-secret\n"
+);
+lib!(
+    M_TRIGGER,
+    "variables:\n  A: \"1\"\nbridge:\n  trigger:\n    project: glpat-secret/x\n"
+);
+
+/// A typed ref cannot hold the marker; `followed_include_ref_typed_value_free`
+/// (pin-gitlab-ci) covers that placement.
+#[tokio::test]
+async fn model_reasons_no_marker() {
+    let at = "teama/ci-lib:vars.yml";
+    let cases: [(&'static [Served], String); 6] = [
+        (&M_DOLLAR, format!("unsupported expansion at {at}:2")),
+        (&M_STEP2, format!("$[[ ]] interpolation at {at}:2 (step 2)")),
+        (&M_REF_SCALAR, format!("!reference at {at}:2 is not valid")),
+        (&M_REF_SEQ, format!("!reference at {at}:2 not found")),
+        (
+            &M_EXTENDS,
+            format!("extends: entry at {at}:4 is not defined"),
+        ),
+        (
+            &M_TRIGGER,
+            format!("$TAG is also used at {at}:5 (forwarded to a downstream project"),
+        ),
+    ];
+    for (i, (served, want)) in cases.iter().enumerate() {
+        for out in ["-v", "--json"] {
+            let argv = [
+                "pin-toolkit",
+                out,
+                "--gitlab-host",
+                "gitlab.example.com",
+                "--api-includes",
+            ];
+            let files = [(".gitlab-ci.yml", MARKER_APP)];
+            let run = run_stub(&format!("marker-{i}{out}"), &files, &[], served, &argv).await;
+            assert_no_marker(&run);
+            let all = format!("{}{}", run.out.stdout, run.out.stderr);
+            assert!(all.contains(want.as_str()), "{out}: want {want}\n{all}");
+        }
+    }
+}

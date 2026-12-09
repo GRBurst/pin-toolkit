@@ -348,7 +348,7 @@ fn overridden(
         }),
         _ => {}
     }
-    let reference = |v: &Value| matches!(v, Value::Reference(_));
+    let reference = |v: &Value| matches!(v, Value::Reference(..));
     let items = match base {
         Value::Seq(xs) => xs.iter().any(reference),
         _ => false,

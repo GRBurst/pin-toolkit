@@ -28,7 +28,9 @@ pub(crate) enum Value {
     Scalar(Rc<Scalar>),
     Map(Rc<Map>),
     Seq(Rc<Vec<Value>>),
-    Reference(Rc<Vec<String>>),
+    /// The names, and `<label>:<line>` when the tag is in a followed file
+    /// (D550: a reason names that, never the names).
+    Reference(Rc<Vec<String>>, Option<Rc<str>>),
     Broken(Rc<Skip>),
     Opaque,
 }
@@ -45,6 +47,21 @@ pub(crate) struct Scalar {
     pub top: Option<String>,
     pub doc: usize,
     pub aliased: bool,
+    /// The followed file's label (D550; `None` in a run or context file).
+    pub label: Option<Rc<str>>,
+}
+
+impl Scalar {
+    /// D550 (VD62, S7): `<label>:<line>` of a scalar of a followed file, which
+    /// a reason names instead of the scalar's text; `None` elsewhere.
+    pub(crate) fn followed_at(&self) -> Option<String> {
+        (self.label.as_ref()).map(|l| format!("{l}:{}", self.site.line + 1))
+    }
+}
+
+/// The label a scalar of `file` carries (D550): `label` for a followed file.
+fn label_of(file: FileId, label: &str) -> Option<Rc<str>> {
+    file.is_external().then(|| Rc::from(label))
 }
 
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
@@ -106,11 +123,21 @@ impl Map {
     }
 }
 
-/// The merged value of `docs[index]` of a file (`None` without a root).
-pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -> Option<Value> {
+/// The merged value of `docs[index]` of a file (`None` without a root);
+/// `label` names a followed file in reasons (D550).
+pub(crate) fn file_value(
+    file: FileId,
+    label: &str,
+    text: &str,
+    docs: &[Doc],
+    index: usize,
+) -> Option<Value> {
     let doc = docs.get(index)?;
+    let label = label_of(file, label);
     let mut cx = Ctx {
         file,
+        lines: label.as_ref().map(|_| LineIndex::new(text)),
+        label,
         text,
         doc,
         inside: ends_inside(text, docs),
@@ -124,7 +151,7 @@ pub(crate) fn file_value(file: FileId, text: &str, docs: &[Doc], index: usize) -
 #[cfg(test)]
 pub(crate) fn parse_map(text: &str) -> Map {
     let docs = pin_core::yaml::tree(text).expect("valid YAML");
-    match file_value(FileId(0), text, &docs, 0) {
+    match file_value(FileId(0), "", text, &docs, 0) {
         Some(Value::Map(m)) => Rc::unwrap_or_clone(m),
         other => panic!("not a map: {other:?}"),
     }
@@ -249,6 +276,9 @@ fn merge_memo(a: &Value, b: &Value, memo: &mut HashMap<(*const Map, *const Map),
 /// anchors built so far (VD25: an alias shares its anchor's `Rc`).
 struct Ctx<'a> {
     file: FileId,
+    /// A followed file's label and line index (D550).
+    label: Option<Rc<str>>,
+    lines: Option<LineIndex>,
     text: &'a str,
     doc: &'a Doc,
     /// Per line: its end lies inside a multi-line token.
@@ -267,7 +297,7 @@ impl Ctx<'_> {
         match t {
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
-                let mut v = scalar(self.file, self.text, s, comment_ok);
+                let mut v = scalar(self.file, self.label.as_ref(), self.text, s, comment_ok);
                 if let Some(v) = Rc::get_mut(&mut v) {
                     // Built for an alias (`anchor`): a copy, not the anchor's own.
                     v.aliased = !self.busy.is_empty();
@@ -304,11 +334,21 @@ impl Ctx<'_> {
                 while after.starts_with('#') {
                     after = after.split_once('\n').map_or("", |(_, r)| r).trim_start();
                 }
+                // D550: in a followed file the tag is named by label and line.
+                let at = match (&self.label, &self.lines) {
+                    (Some(l), Some(x)) => {
+                        Some(Rc::from(format!("{l}:{}", x.line_of(span.start) + 1)))
+                    }
+                    _ => None,
+                };
                 if after.starts_with(['[', '-']) {
                     let names = args.iter().map(|w| w.value.clone()).collect();
-                    Value::Reference(Rc::new(names))
+                    Value::Reference(Rc::new(names), at)
                 } else {
-                    let text = format!("!reference: {after} is not valid");
+                    let text = match at {
+                        Some(at) => format!("!reference at {at} is not valid"),
+                        None => format!("!reference: {after} is not valid"),
+                    };
                     Value::Broken(Rc::new(Skip::new(ReasonClass::Policy, text)))
                 }
             }
@@ -371,11 +411,13 @@ fn merge_into(m: &mut Map, v: &Value) -> bool {
 /// `Site` rule of the merged tree (D297); the value is what `select` returned.
 pub(crate) fn file_scalars<T>(
     file: FileId,
+    label: &str,
     text: &str,
     docs: &[Doc],
     select: impl Fn(&ScalarRef) -> Option<T>,
 ) -> Vec<(T, Rc<Scalar>)> {
     let inside = ends_inside(text, docs);
+    let label = label_of(file, label);
     let mut out = Vec::new();
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
         for s in root.scalars() {
@@ -384,7 +426,7 @@ pub(crate) fn file_scalars<T>(
             }
             let Some(t) = select(s) else { continue };
             let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
-            out.push((t, scalar(file, text, s, comment_ok)));
+            out.push((t, scalar(file, label.as_ref(), text, s, comment_ok)));
         }
     }
     out
@@ -404,7 +446,13 @@ fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
 }
 
 /// The scalar of one value token (`top` is its first mapping key).
-pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) -> Rc<Scalar> {
+pub(crate) fn scalar(
+    file: FileId,
+    label: Option<&Rc<str>>,
+    text: &str,
+    s: &ScalarRef,
+    comment_ok: bool,
+) -> Rc<Scalar> {
     let null =
         s.style == Style::Plain && matches!(s.value.as_str(), "" | "~" | "null" | "Null" | "NULL");
     let top = s.path.iter().find_map(|seg| match seg {
@@ -419,6 +467,7 @@ pub(crate) fn scalar(file: FileId, text: &str, s: &ScalarRef, comment_ok: bool) 
         top,
         doc: s.doc,
         aliased: false,
+        label: label.cloned(),
     })
 }
 
@@ -483,8 +532,8 @@ mod tests {
         let text: String = (0..n).map(|i| format!("j{i}: {{image: a:$X}}\n")).collect();
         let docs = pin_core::yaml::tree(&text).unwrap();
         steps::probes(10 * n);
-        assert!(file_value(FileId(0), &text, &docs, 0).is_some());
-        let picked = file_scalars(FileId(0), &text, &docs, |_| Some(()));
+        assert!(file_value(FileId(0), "", &text, &docs, 0).is_some());
+        let picked = file_scalars(FileId(0), "", &text, &docs, |_| Some(()));
         assert!(picked.len() >= n);
         assert!(picked.iter().all(|(_, s)| s.site.comment_ok));
     }
@@ -571,7 +620,7 @@ mod tests {
     fn reference_tag_kept() {
         let m = parse_map("IMG: !reference [.v, variables, IMG]\n");
         match m.get("IMG") {
-            Some(Value::Reference(r)) => assert_eq!(**r, [".v", "variables", "IMG"]),
+            Some(Value::Reference(r, _)) => assert_eq!(**r, [".v", "variables", "IMG"]),
             other => panic!("{other:?}"),
         }
     }
@@ -590,7 +639,7 @@ mod tests {
             m.get("b")
         );
         assert!(
-            matches!(m.get("c"), Some(Value::Reference(_))),
+            matches!(m.get("c"), Some(Value::Reference(..))),
             "{:?}",
             m.get("c")
         );
@@ -695,7 +744,7 @@ mod tests {
         );
         for k in ["a", "b", "c"] {
             assert!(
-                matches!(m.get(k), Some(Value::Reference(_))),
+                matches!(m.get(k), Some(Value::Reference(..))),
                 "{k}: {:?}",
                 m.get(k)
             );

@@ -1180,7 +1180,7 @@ impl<'a> Unmatched<'a> {
             let s = match binding(m, name) {
                 None => continue,
                 Some(Value::Scalar(s)) => s,
-                Some(Value::Reference(_)) if bound => continue,
+                Some(Value::Reference(..)) if bound => continue,
                 Some(_) => return None,
             };
             if via.is_none() && !self.rels.contains_key(&s.site.file) {
@@ -1381,8 +1381,17 @@ pub(super) fn forwarding(
         };
         let Some(at) = at else { continue };
         let scope = scope(Some(name));
+        // D550 (VD62 rev. 5): a trigger in a followed file is described
+        // without its child path or downstream project.
+        let followed = at.file.is_external();
         let what = match child(job, &scope) {
             Child::Read(rel) => format!("forwarded to child pipeline {rel}"),
+            Child::Unread { .. } if followed => {
+                "forwarded to a child pipeline, which cannot be read".to_owned()
+            }
+            Child::Downstream(_) if followed => {
+                "forwarded to a downstream project (not followed in this version)".to_owned()
+            }
             Child::Unread { path, cause } => {
                 format!("forwarded to child pipeline {path}, which cannot be read ({cause})")
             }

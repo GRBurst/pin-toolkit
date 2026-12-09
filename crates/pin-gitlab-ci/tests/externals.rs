@@ -761,3 +761,141 @@ fn followed_yaml_error_names_label_line() {
         "{rows:?}"
     );
 }
+
+// --- followed text in model reasons (T30.H1, T29.H3; D550) ---
+
+/// The include of `teama/ci-lib:vars.yml`.
+const VARS: &str = "  - project: teama/ci-lib\n    file: vars.yml\n";
+
+/// The rows of `run` with `teama/ci-lib:vars.yml` followed as `vars`.
+fn vars_rows(run: &str, vars: &str) -> Vec<String> {
+    let base = MemFiles::new().run(".gitlab-ci.yml", run);
+    let files = followed(&base, &[("vars.yml", vars)]);
+    rows(&files, &inputs())
+}
+
+#[test]
+fn followed_model_reasons_value_free() {
+    // VD62 (S7): a reason the model builds from a followed node names the
+    // label, the line and the kind of problem, never the followed text.
+    let run = format!("include:\n{VARS}app:\n  image: evil.example.com/x:$T-1\n");
+    let at = "teama/ci-lib:vars.yml:2";
+    let at3 = "teama/ci-lib:vars.yml:3";
+    let cases = [
+        // `${…}` and `$[[ … ]]` forms the lexer does not model.
+        (
+            "variables:\n  T: \"${glpat-secret::x:-y}\"\n",
+            format!("unsupported expansion at {at}"),
+        ),
+        (
+            "variables:\n  T: \"a$[[ glpat-secret:: ]]\"\n",
+            format!("$[[ ]] interpolation at {at} (step 2)"),
+        ),
+        // `!reference` not followed by a sequence, and a missing target.
+        (
+            "variables:\n  T: !reference glpat-secret\n",
+            format!("!reference at {at} is not valid"),
+        ),
+        (
+            "variables:\n  T: !reference [.glpat-secret::, k]\n",
+            format!("!reference at {at} not found"),
+        ),
+        // A plain scalar GitLab reads as another type (row 33).
+        (
+            "variables:\n  T: 0123\n",
+            format!("unquoted value at {at} is read by GitLab as another text (quote it)"),
+        ),
+        (
+            "variables:\n  T:\n    value: 0123\n",
+            format!("unquoted value at {at3} is read by GitLab as another text (quote it)"),
+        ),
+        // An `extends:` base that is not defined.
+        (
+            ".tmpl:\n  extends: .glpat-secret\n",
+            format!("extends: entry at {at} is not defined"),
+        ),
+    ];
+    for (vars, why) in cases {
+        let rows = vars_rows(&run, vars);
+        let all = rows.join("\n");
+        assert!(
+            !all.contains("glpat-secret") && !all.contains("0123"),
+            "{vars}: {all}"
+        );
+        assert!(
+            rows.iter().any(|r| r.ends_with(&why)),
+            "{vars}: want {why}\n{all}"
+        );
+    }
+    // A run file keeps BA's texts (OPT0).
+    let run_texts = [
+        ("T: \"${X::x:-y}\"", "unsupported expansion ${X::x:-y}"),
+        ("T: \"a$[[ X ]]\"", "$[[ X ]] interpolation (step 2)"),
+        ("T: !reference x", "!reference: x is not valid"),
+        ("T: !reference [.x, k]", "!reference: [.x, k] not found"),
+        (
+            "T: 0123",
+            "unquoted 0123 is read by GitLab as 83 (quote it)",
+        ),
+    ];
+    for (def, why) in run_texts {
+        let text = format!("variables:\n  {def}\napp:\n  image: evil.example.com/x:$T-1\n");
+        let rows = rows(&MemFiles::new().run(".gitlab-ci.yml", &text), &inputs());
+        assert!(rows.iter().any(|r| r.ends_with(why)), "{def}: {rows:?}");
+    }
+    let text = ".tmpl:\n  extends: .nope\napp:\n  image: evil.example.com/x:$T-1\n";
+    let rows = rows(&MemFiles::new().run(".gitlab-ci.yml", text), &inputs());
+    assert!(
+        rows.iter()
+            .any(|r| r.ends_with("extends: .nope is not defined")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn followed_include_ref_typed_value_free() {
+    // VD62: the typed `ref:` of a nested include in a followed file (a use
+    // sited there) names the label and line, not the ref.
+    let vars = "include:\n  - project: $CI_SERVER_FQDN/p\n    ref: 1.20\n    file: a.yml\n";
+    let got = vars_rows(&format!("include:\n{VARS}"), vars);
+    let why = "the ref at teama/ci-lib:vars.yml:3 is read by GitLab as another text; quote it";
+    assert!(got.iter().any(|r| r.ends_with(why)), "{got:?}");
+    // A run file keeps BA's text.
+    let rows = rows(&MemFiles::new().run(".gitlab-ci.yml", vars), &inputs());
+    let why = "the ref 1.20 is read by GitLab as 1.2; quote it";
+    assert!(rows.iter().any(|r| r.ends_with(why)), "{rows:?}");
+}
+
+#[test]
+fn followed_trigger_description_value_free() {
+    // VD62 rev. 5: an occurrence description of a trigger job in a followed
+    // file names neither its child path nor its downstream project.
+    let main = "include:\n  - project: teama/ci-lib\n    file: build.yml\nvariables:\n  TAG: \"1\"\nbuild:\n  image: registry.example.com/x:$TAG\n";
+    let base = MemFiles::new().run(".gitlab-ci.yml", main);
+    let cases = [
+        (
+            "bridge:\n  trigger:\n    project: glpat-secret/x\n",
+            "forwarded to a downstream project (not followed in this version)",
+        ),
+        (
+            "bridge:\n  trigger:\n    include: glpat-secret.yml\n",
+            "forwarded to a child pipeline, which cannot be read",
+        ),
+    ];
+    for (lib, what) in cases {
+        let files = followed(&base, &[("build.yml", lib)]);
+        let why = format!("$TAG is also used at teama/ci-lib:build.yml:3 ({what})");
+        assert_eq!(
+            reasons(&files),
+            [(".gitlab-ci.yml:5".to_string(), vec![why])]
+        );
+    }
+    // A run file keeps BA's description.
+    let text = "variables:\n  TAG: \"1\"\nbuild:\n  image: registry.example.com/x:$TAG\nbridge:\n  trigger:\n    project: g/x\n";
+    let run = MemFiles::new().run(".gitlab-ci.yml", text);
+    let why = "$TAG is also used at .gitlab-ci.yml:7 (forwarded to downstream g/x (not followed in this version))";
+    assert_eq!(
+        reasons(&run),
+        [(".gitlab-ci.yml:2".to_string(), vec![why.to_string()])]
+    );
+}

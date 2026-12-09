@@ -43,7 +43,7 @@ pub(crate) fn file_targets(
     extra: &ImagePaths,
 ) -> Vec<(&'static str, bool, Rc<Scalar>)> {
     let lines = LineIndex::new(&m.text);
-    file_scalars(m.id, &m.text, &m.docs, |s| {
+    file_scalars(m.id, &m.display, &m.text, &m.docs, |s| {
         if let Some(kind) = image_kind(&s.path) {
             return s.value.contains('$').then_some((kind, false));
         }
@@ -62,7 +62,7 @@ pub(crate) fn declared_images(m: &FileModel, extra: &ImagePaths) -> Vec<(FileId,
     }
     let lines = LineIndex::new(&m.text);
     let literal = |s: &ScalarRef| image_kind(&s.path).is_none() && !s.value.contains('$');
-    file_scalars(m.id, &m.text, &m.docs, |s| {
+    file_scalars(m.id, &m.display, &m.text, &m.docs, |s| {
         (literal(s) && image_path(m, &lines, extra, s)).then_some(())
     })
     .into_iter()

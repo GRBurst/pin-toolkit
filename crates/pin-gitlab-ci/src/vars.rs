@@ -373,8 +373,22 @@ pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCt
 
 /// Row 33 (VD28, D327): a plain scalar that GitLab's YAML reads as another
 /// type has no known text, so it is a policy skip (quote it).
+/// In a followed file the value is named by `<label>:<line>` (D550).
 fn typed(s: &Scalar) -> Option<Skip> {
-    let text = match reading(s)? {
+    let reading = reading(s)?;
+    if let (Some(at), false) = (s.followed_at(), reading == Reading::Same) {
+        let text = match reading {
+            Reading::Rejected(w) => {
+                format!("unquoted value at {at} is a YAML {w}, which GitLab rejects (quote it)")
+            }
+            Reading::Unsure => format!(
+                "unquoted value at {at} has a line break; GitLab may read it differently (quote it)"
+            ),
+            _ => format!("unquoted value at {at} is read by GitLab as another text (quote it)"),
+        };
+        return Some(Skip::new(ReasonClass::Policy, text));
+    }
+    let text = match reading {
         Reading::Same => return None,
         Reading::As(r) => format!("unquoted {} is read by GitLab as {r} (quote it)", s.value),
         Reading::Rejected(w) => format!(
@@ -404,7 +418,11 @@ pub(crate) fn typed_ref(s: &Scalar) -> Option<Skip> {
     let Some(Reading::As(typed)) = reading(s) else {
         return None;
     };
-    let text = format!("the ref {} is read by GitLab as {typed}; quote it", s.value);
+    // D550: in a followed file the ref is named by `<label>:<line>`.
+    let text = match s.followed_at() {
+        Some(at) => format!("the ref at {at} is read by GitLab as another text; quote it"),
+        None => format!("the ref {} is read by GitLab as {typed}; quote it", s.value),
+    };
     Some(Skip::new(ReasonClass::Policy, text))
 }
 
@@ -869,7 +887,7 @@ fn expand(
                     range,
                 },
             ),
-            Tok::Unsupported(range) => st.fail(unsupported_text(&s.value[range])),
+            Tok::Unsupported(range) => st.fail(unsupported_in(s, &s.value[range])),
             Tok::Var { name, .. } => {
                 let name = &s.value[name];
                 if let Some(i) = st.stack.iter().position(|n| n == name) {
@@ -1019,6 +1037,20 @@ pub(crate) fn unsupported_text(tok: &str) -> Skip {
         "$$" => "$$ escape (not modelled)".to_owned(),
         t if t.starts_with("$[[") => format!("{t} interpolation (step 2)"),
         t => format!("unsupported expansion {t}"),
+    };
+    Skip::new(ReasonClass::Policy, text)
+}
+
+/// `unsupported_text` of token `tok` of `s`; in a followed file named by
+/// `<label>:<line>` and the kind of form, never the token (D550, VD62).
+fn unsupported_in(s: &Scalar, tok: &str) -> Skip {
+    let at = match s.followed_at() {
+        Some(at) if tok != "$$" => at,
+        _ => return unsupported_text(tok),
+    };
+    let text = match tok.starts_with("$[[") {
+        true => format!("$[[ ]] interpolation at {at} (step 2)"),
+        false => format!("unsupported expansion at {at}"),
     };
     Skip::new(ReasonClass::Policy, text)
 }

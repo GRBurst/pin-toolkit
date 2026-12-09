@@ -157,7 +157,7 @@ fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
 /// The configuration mapping of a run file's text.
 fn config_map(id: FileId, text: &str) -> Option<Rc<Map>> {
     let docs = pin_core::yaml::tree(text).ok()?;
-    match config_doc(&docs).and_then(|i| file_value(id, text, &docs, i)) {
+    match config_doc(&docs).and_then(|i| file_value(id, "", text, &docs, i)) {
         Some(Value::Map(config)) => Some(config),
         _ => None,
     }

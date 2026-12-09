@@ -170,7 +170,7 @@ impl<'f> Loader<'f> {
             None => LoadError::Parse(e.msg),
         })?;
         let config_index = config_doc(&docs);
-        let config = config_index.and_then(|i| file_value(file.id, &text, &docs, i));
+        let config = config_index.and_then(|i| file_value(file.id, &file.display, &text, &docs, i));
         Ok(Rc::new(FileModel {
             id: file.id,
             rel: file.rel.clone(),

@@ -724,7 +724,10 @@ fn unread(m: &FileModel, doc: usize) -> Failed {
 fn entry_docs(m: &FileModel) -> Vec<(Value, Option<Failed>)> {
     let doc = |i| match m.config_index == Some(i) {
         true => Some((m.config.clone()?, None)),
-        false => Some((file_value(m.id, &m.text, &m.docs, i)?, Some(unread(m, i)))),
+        false => Some((
+            file_value(m.id, &m.display, &m.text, &m.docs, i)?,
+            Some(unread(m, i)),
+        )),
     };
     (0..m.docs.len()).filter_map(doc).collect()
 }
