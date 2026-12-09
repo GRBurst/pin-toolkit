@@ -180,6 +180,23 @@ pub fn repo_url(name: &str, v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A `[plugins.gitlab-ci.sources]` value (D479): a URL or a local path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceValue {
+    /// `project` (parsed) on `host` (`host_key` form).
+    Url {
+        host: String,
+        project: String,
+    },
+    Local(String),
+}
+
+/// Validates the `sources` value `v` of setting `name` (D479); the
+/// message names `name`, never `v`. T2's stub refuses every value (T13).
+pub fn source_value(name: &str, _v: &str) -> Result<SourceValue, String> {
+    Err(format!("{name}: not checked yet"))
+}
+
 /// A concrete host of the [`PUBLIC_REGISTRIES`](pin_core::registry_host::PUBLIC_REGISTRIES)
 /// entry `p` for a hint: a wildcard entry names one of its hosts (T38 N2).
 fn example_host(p: &str) -> String {

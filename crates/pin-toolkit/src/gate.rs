@@ -67,6 +67,9 @@ pub struct HostCtx {
 pub struct GitlabHosts {
     pub resolve: BTreeSet<String>,
     pub allowed: RemoteReads,
+    /// The hosts of the `sources` URL entries (`api-sources`, D481; T12).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1b.T2
+    pub sources: BTreeSet<String>,
 }
 
 impl GitlabHosts {
@@ -84,6 +87,7 @@ impl GitlabHosts {
         Self {
             resolve,
             allowed: crate::config::remote_reads(eff, primary),
+            sources: BTreeSet::new(),
         }
     }
 }
@@ -747,8 +751,16 @@ mod tests {
             allowed: RemoteReads {
                 hosts: [("gitlab.example.com".to_string(), None)].into(),
             },
+            sources: BTreeSet::new(),
         };
         assert_eq!(api_includes_hosts(&c), hosts(&["gitlab.example.com"]));
+    }
+
+    /// V1e1b.T2 (D481): without a `sources` URL entry there is no URL host.
+    #[test]
+    fn gitlab_hosts_without_sources_have_no_url_host() {
+        let eff = Effective::fold(&[]);
+        assert!(GitlabHosts::of(&eff, PRIMARY).sources.is_empty());
     }
 
     fn layer(origin: Origin, v: Option<bool>) -> (Origin, Layer) {
@@ -1346,6 +1358,7 @@ mod tests {
                         allowed: RemoteReads {
                             hosts: key.iter().map(|k| (k.clone(), None)).collect(),
                         },
+                        sources: BTreeSet::new(),
                     };
                     if key.is_some() {
                         asked += 1;

@@ -161,6 +161,9 @@ pub struct Layer {
     pub follow: Option<bool>,
     /// `plugins.gitlab-ci.api-includes` (every file layer, env, CLI; P §9.9).
     pub api_includes: Option<bool>,
+    /// `[plugins.gitlab-ci.sources]` (global, repository; D479): folded key
+    /// → (key as written, value).
+    pub sources: BTreeMap<String, (String, value::SourceValue)>,
     /// `send-followed-text` (global, env, CLI; P §11.5).
     pub send_followed_text: Option<bool>,
     /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
@@ -321,6 +324,8 @@ pub struct Effective {
     pub follow: bool,
     /// `plugins.gitlab-ci.api-includes` (P §9.9): the Files API may be used.
     pub api_includes: bool,
+    /// `[plugins.gitlab-ci.sources]` per slot (D472; T14 folds them).
+    pub sources: EffSources,
     /// `send-followed-text` (P §11.5): text of followed files may reach an
     /// untrusted registry.
     pub send_followed_text: bool,
@@ -423,6 +428,7 @@ impl Effective {
             own_path_api: acc.own_path_api.unwrap_or(defaults::OWN_PATH_API),
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
+            sources: EffSources::default(),
             send_followed_text: acc
                 .send_followed_text
                 .unwrap_or(defaults::SEND_FOLLOWED_TEXT),
@@ -815,6 +821,14 @@ pub fn state_path(env: &BTreeMap<String, String>) -> Option<(PathBuf, Origin)> {
                 (path, Origin::Default)
             })
         })
+}
+
+/// The effective `[plugins.gitlab-ci.sources]` entries (D472, D482): the
+/// repository slot and the trusted slot (global; with its origin).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffSources {
+    pub repo: BTreeMap<String, (String, value::SourceValue)>,
+    pub trusted: BTreeMap<String, (String, value::SourceValue, Origin)>,
 }
 
 /// Where a configuration value comes from (`config show --origin`): the
@@ -2328,6 +2342,18 @@ mod tests {
         apply(&eff, &mut r);
         assert_eq!(read(&r), set);
         assert_eq!(r.limits, eff.limits);
+    }
+
+    /// V1e1b.T2 (D479): no layer sets `[plugins.gitlab-ci.sources]`, so
+    /// there is no entry (T14 folds them).
+    #[test]
+    fn fold_without_sources_is_empty() {
+        assert!(Layer::default().sources.is_empty());
+        assert_eq!(Effective::fold(&[]).sources, EffSources::default());
+        assert_eq!(
+            Effective::fold(&[Layer::default()]).sources,
+            EffSources::default()
+        );
     }
 
     /// The built-in moved-tag settings are pin-core's constants (D80).

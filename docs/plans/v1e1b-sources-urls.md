@@ -98,7 +98,7 @@ Acceptance:
   `sources_url_hosts_gitlab_only`, `sources_is_empty`. Stub: T1's. Planted: `insert` overwrites the slot →
   `sources_insert_nearest_first` red. Size ≈ 12.
   files: crates/pin-core/src/follow.rs · verify: TC sources_ && OPT0 · check: `grep -q 'fn sources_insert_nearest_first' crates/pin-core/src/follow.rs` · depends: T1
-- [ ] V1e1b.T2: Toolkit scaffold (D479, D485; §F.7). `config/value.rs`: `pub enum SourceValue { Url { host, project }, Local(String) }`
+- [x] V1e1b.T2: Toolkit scaffold (D479, D485; §F.7). `config/value.rs`: `pub enum SourceValue { Url { host, project }, Local(String) }`
   and `pub fn source_value(name, v) -> Result<SourceValue, String>` as a typed wrong stub (`Err` naming `name`);
   `config/mod.rs`: `Layer.sources: BTreeMap<String, (String, SourceValue)>` (folded key → key as written, value) next to
   `Layer.api_includes` (l.163, the precedent for a `plugins.gitlab-ci.*` setting; rev. 2 H1: not `PluginLayer`, whose ≈ 14
