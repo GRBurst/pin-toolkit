@@ -381,7 +381,7 @@ async fn config_check_global_form_only() {
     assert_eq!(out.code, 2, "{}", out.stdout);
     assert!(
         out.stderr
-            .contains("trusted-groups entry `relative/x` must be a folder below $HOME"),
+            .contains("trusted-groups[0] must be a folder below $HOME"),
         "{}",
         out.stderr
     );

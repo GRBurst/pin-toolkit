@@ -154,26 +154,27 @@ pub fn resolve_trusted(
     home: Option<&Path>,
     global: &str,
 ) -> Result<Vec<PathBuf>, Fatal> {
-    let refuse = |e: &str| {
+    // N1 (K echo rule): the entry's index, never its value.
+    let refuse = |i: usize| {
         Fatal(format!(
-            "{global}: trusted-groups entry `{e}` must be a folder below $HOME"
+            "{global}: trusted-groups[{i}] must be a folder below $HOME"
         ))
     };
-    let resolve = |e: &String| {
-        let home = home.ok_or_else(|| refuse(e))?;
+    let resolve = |(i, e): (usize, &String)| {
+        let home = home.ok_or_else(|| refuse(i))?;
         let path = match e.strip_prefix("~/") {
             Some(rest) => home.join(rest),
             None => PathBuf::from(e),
         };
         if !path.is_absolute() {
-            return Err(refuse(e));
+            return Err(refuse(i));
         }
         match canonical_prefix(&path) {
             Some(c) if c != home && c.starts_with(home) => Ok(c),
-            _ => Err(refuse(e)),
+            _ => Err(refuse(i)),
         }
     };
-    entries.iter().map(resolve).collect()
+    entries.iter().enumerate().map(resolve).collect()
 }
 
 /// `path` (absolute) with its longest existing ancestor canonical and
@@ -627,9 +628,9 @@ mod tests {
             resolve_trusted(&entries, home, g)
         };
         let ok = |entries: &[&str]| resolve(entries, Some(&home));
-        let refused = |e: &str| {
+        let refused = |i: usize| {
             Err(Fatal(format!(
-                "{g}: trusted-groups entry `{e}` must be a folder below $HOME"
+                "{g}: trusted-groups[{i}] must be a folder below $HOME"
             )))
         };
         let abs = |rel: &str| dir.join(rel).display().to_string();
@@ -648,7 +649,7 @@ mod tests {
         );
         assert_eq!(ok(&[]), Ok(vec![]));
         assert_eq!(resolve(&[], None), Ok(vec![]));
-        assert_eq!(resolve(&["~/p"], None), refused("~/p"), "no $HOME");
+        assert_eq!(resolve(&["~/p"], None), refused(0), "no $HOME");
         for e in [
             "/etc",
             "/",
@@ -666,7 +667,7 @@ mod tests {
             "~/..",
             "~/p/../..",
         ] {
-            assert_eq!(ok(&["~/p", e]), refused(e), "{e}");
+            assert_eq!(ok(&["~/p", e]), refused(1), "{e}");
         }
         for e in [
             abs("home"),
@@ -674,7 +675,7 @@ mod tests {
             abs("outside"),
             abs("home/../outside"),
         ] {
-            assert_eq!(ok(&[&e]), refused(&e), "{e}");
+            assert_eq!(ok(&[&e]), refused(0), "{e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

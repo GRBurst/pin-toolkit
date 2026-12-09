@@ -400,16 +400,16 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     control_free(&rest).map_err(fatal)?;
     host_tables(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
-    if let Some(e) = file
+    if let Some((i, _)) = file
         .trusted_groups
         .iter()
         .flatten()
-        .find(|e| !entry_form(e))
+        .enumerate()
+        .find(|(_, e)| !entry_form(e))
     {
+        // N1 (K echo rule): the key and the index, never the value.
         let key = name::TRUSTED_GROUPS;
-        return Err(fatal(format!(
-            "{key} entry `{e}` must be a folder below $HOME"
-        )));
+        return Err(fatal(format!("{key}[{i}] must be a folder below $HOME")));
     }
     let remote = file.repo_remote_reads.as_ref();
     let remote_allow =
@@ -672,7 +672,8 @@ pub(crate) mod tests {
             "",
         ] {
             let text = format!("version = 1\ntrusted-groups = [\"/ok\", \"{bad}\"]\n");
-            let want = format!("{PATH}: trusted-groups entry `{bad}` must be a folder below $HOME");
+            // N1: the index, not the value.
+            let want = format!("{PATH}: trusted-groups[1] must be a folder below $HOME");
             assert_eq!(parse_text(&text), Err(Fatal(want)), "{text}");
         }
     }

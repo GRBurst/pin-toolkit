@@ -131,3 +131,46 @@ async fn loose_root_lenient_strict_warns() {
                 config): an include glob that matches nothing includes nothing\n";
     assert!(out.stderr.contains(line), "{}", out.stderr);
 }
+
+/// T22d (N1, K echo rule): a `trusted-groups` entry that is not a folder
+/// below `$HOME` is named by its key and index; its value is not echoed.
+#[tokio::test]
+async fn trusted_groups_error_names_index_not_value() {
+    let (_dir, home) = home_tree("cp-n1-run");
+    global_toml(
+        &home,
+        "version = 1\ntrusted-groups = [\"/etc/s3cr3t-cp\"]\n",
+    );
+    let repo = repo_at(&home.join("repo"), "alpine:3.19");
+
+    let out = run(&repo, &[], &home, &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("trusted-groups[0] must be a folder below $HOME"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("s3cr3t"), "{}", out.stderr);
+}
+
+/// T22d: the form check (`global::parse`) names the key and index too.
+#[tokio::test]
+async fn trusted_groups_form_error_names_index_not_value() {
+    let (_dir, home) = home_tree("cp-n1-form");
+    global_toml(
+        &home,
+        "version = 1\ntrusted-groups = [\"~/ok\", \"relative/cp-x\"]\n",
+    );
+    let repo = repo_at(&home.join("repo"), "alpine:3.19");
+
+    let out = run(&repo, &[], &home, &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("trusted-groups[1] must be a folder below $HOME"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("cp-x"), "{}", out.stderr);
+}
