@@ -128,7 +128,9 @@ pub async fn execute_with(
         Err(e) => return usage(&e),
     };
     let mut out = Output::default();
-    let diag = Diagnostics::default();
+    // Shared with the run's `Ctx` (D447, D544): the follow phase warns into
+    // the same collector.
+    let diag = Arc::new(Diagnostics::default());
     let mut end = End::default();
     for var in env::unknown_vars(&p.env) {
         let text = format!("ignoring unknown environment variable {var}");
@@ -207,7 +209,7 @@ async fn run_mode(
     p: &Process,
     cli: &Cli,
     mode: Mode,
-    (out, diag, end): (&mut Output, &Diagnostics, &mut End),
+    (out, diag, end): (&mut Output, &Arc<Diagnostics>, &mut End),
     tune: impl FnOnce(&mut ResolverEnv),
     debug: Trace,
 ) -> Result<(), Fatal> {
@@ -439,7 +441,7 @@ async fn run_mode(
     // One context: the memo and the clients are the run's (P §5.9, D164).
     let run_trust = projects::trust_inputs(&run_eff, &run_eff, None, &renv.gitlab.primary, &p.env);
     let run_settings = projects::settings(&run_eff, &BTreeSet::new(), run_trust).map_err(Fatal)?;
-    let mut ctx = Ctx::for_run(run_settings, now_unix(), renv);
+    let mut ctx = Ctx::for_run(run_settings, now_unix(), renv).with_diagnostics(Arc::clone(diag));
     let options = RunOptions {
         dry_run: run_eff.dry_run,
         check: run_eff.check,

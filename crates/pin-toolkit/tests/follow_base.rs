@@ -145,7 +145,8 @@ fn drop_s40_lines(s: &str) -> (String, usize) {
 /// Rule 2 (summary): the header `<S> skipped, <U> unresolved, <W>
 /// warning(s)` counts `dropped` fewer warnings; a block left with nothing
 /// to report (no skip, no unresolved, no warning, no orphan note) loses its
-/// header, as `summary_block` prints none.
+/// header, as `summary_block` prints none. A header counting fewer than
+/// `dropped` is a wrong count, never mapped (T30a L2, D544).
 fn fix_header(s: &str, dropped: usize) -> String {
     if dropped == 0 {
         return s.to_string();
@@ -156,7 +157,9 @@ fn fix_header(s: &str, dropped: usize) -> String {
             let Some((sk, un, w)) = header(l) else {
                 return Some(l.to_string());
             };
-            let w = w.checked_sub(dropped)?;
+            let w = w
+                .checked_sub(dropped)
+                .unwrap_or_else(|| panic!("header counts {w} warning(s), {dropped} dropped"));
             if sk + un + w == 0 && !orphans {
                 return None;
             }
@@ -494,8 +497,26 @@ async fn capture(name: &str, files: &[(&str, &str)], repos: &[&str], argv: &[&st
     }
 }
 
+/// The S40 warnings (D467) [`base_view`] strips from `out`: stderr lines,
+/// and JSON `warnings` entries (`None` for a human run).
+fn s40_count(out: &Out) -> (usize, Option<usize>) {
+    let json = match &out.stdout {
+        Stdout::Json(v) => Some(
+            (v.get("warnings").and_then(Value::as_array))
+                .map_or(0, |ws| ws.iter().filter(|w| s40_entry(w)).count()),
+        ),
+        Stdout::Text(_) => None,
+    };
+    (drop_s40_lines(&out.stderr).1, json)
+}
+
+/// The S40 warnings each run of a corpus prints (D467; both modes): rule 2
+/// maps what is there, never a delta that is absent (T29a, D544).
+const S40_PRINTED: &[(&str, usize)] = &[("s40", 1), ("remote", 1)];
+
 /// The goldens: every corpus × mode × format, `config show --origin` and
-/// `--help`, each through [`base_view`] (D442).
+/// `--help`, each through [`base_view`] (D442); each run's S40 warnings
+/// are [`S40_PRINTED`]'s count, so rule 2 is never vacuous.
 #[tokio::test]
 async fn follow_base_goldens() {
     for c in CORPORA {
@@ -504,6 +525,9 @@ async fn follow_base_goldens() {
                 let argv: Vec<&str> = ["pin-toolkit", f].iter().chain(flags).copied().collect();
                 let name = format!("{}_{mode}_{format}", c.name);
                 let out = capture(&name, c.files, c.repos, &argv).await;
+                let s40 = (S40_PRINTED.iter().find(|(n, _)| *n == c.name)).map_or(0, |(_, k)| *k);
+                let json = (format == "json").then_some(s40);
+                assert_eq!(s40_count(&out), (s40, json), "{name}: S40 warnings");
                 insta::assert_snapshot!(name, render(&base_view(&out)));
             }
         }
@@ -720,6 +744,15 @@ fn base_view_maps_d442_forms() {
     // Never row 82 for `template:`: such a line is a regression, not a delta.
     let wrong = human(&format!("skipped ({})\n", row82(TEMPLATE)), "");
     assert_eq!(base_view(&wrong), wrong);
+}
+
+/// A header counting fewer warnings than the S40 lines dropped is a wrong
+/// count: `base_view` panics instead of hiding it (T30a L2, D544).
+#[test]
+#[should_panic(expected = "header counts 0 warning(s), 1 dropped")]
+fn base_view_header_underflow_panics() {
+    let h = "4 skipped, 0 unresolved, 0 warnings";
+    base_view(&ba_human(&new_why, h, &s40_line(TEMPLATE)));
 }
 
 /// Exactness: BASE plus each listed delta alone maps to BASE; near misses
