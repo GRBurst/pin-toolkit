@@ -357,6 +357,13 @@ pub fn parse(path: &Path, text: &str) -> Result<Layer, Fatal> {
     parse_as(FileKind::Repo, path, text)
 }
 
+/// S27's error for the first `sources` entry of `layer` naming a local
+/// path, after the file's `"{file}: "` prefix; `None`: URLs only.
+pub(crate) fn local_source(layer: &Layer) -> Option<String> {
+    let local = (layer.sources.values()).find(|(_, v)| matches!(v, value::SourceValue::Local(_)));
+    local.map(|(key, _)| format!("{}: {S27_LOCAL_PATH}", value::source_name(key)))
+}
+
 /// Parse `text` read from `path` as a `kind` file.
 pub fn parse_as(kind: FileKind, path: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = path.display();
@@ -443,14 +450,11 @@ pub fn parse_as(kind: FileKind, path: &Path, text: &str) -> Result<Layer, Fatal>
         layer.api_includes = t.api_includes;
         layer.api_sources = t.api_sources;
         layer.sources = value::sources_table(&t.sources).map_err(fatal)?;
-        let local =
-            (layer.sources.values()).find(|(_, v)| matches!(v, value::SourceValue::Local(_)));
         // D593: a group file may name local paths (P §11.6).
         if kind == FileKind::Repo
-            && let Some((key, _)) = local
+            && let Some(msg) = local_source(&layer)
         {
-            let name = value::source_name(key);
-            return Err(fatal(format!("{name}: {S27_LOCAL_PATH}")));
+            return Err(fatal(msg));
         }
         // Decision 17: the entry index locates a bad host, never its value.
         for (i, h) in t.gitlab_hosts.iter().flatten().enumerate() {

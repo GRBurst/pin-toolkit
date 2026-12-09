@@ -119,3 +119,128 @@ async fn group_config_through_symlinked_parent() {
         out.stdout
     );
 }
+
+/// A group file with a trust key (a repository file's config error,
+/// D524) and `pin.style = "off"`.
+const TRUST_OFF: &str =
+    "version = 1\ntrusted-registries = [\"r.example/x\"]\n[pin]\nstyle = \"off\"\n";
+
+/// PT-G16 (PD46, D523, D592, D593; §L L2): a loose project's own file in
+/// a trusted group is its innermost group layer: the loose files of G and
+/// the repository `G/a` both get G's file as `# group`, its trust key
+/// applied, no error. In CI with a named global listing G but no opt-in
+/// it is ignored for both; in CI unnamed it is G's repository layer (the
+/// trust key is G's config error) and `a` runs without a group. A local
+/// `sources` path in it is S27's config error for G only; `a` runs with
+/// it as a group entry (noted, not read, D480).
+#[tokio::test]
+async fn loose_project_in_trusted_group() {
+    let (_dir, home) = home_tree("loose-in-group");
+    let global = global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", TRUST_OFF);
+    write(&g, ".gitlab-ci.yml", "image: alpine:3.19\n");
+    let a = repo_at(&g.join("a"), "node:20");
+    let show = ["config", "show", "--origin"];
+    let off = "pin.style = \"off\"  # group\n";
+    let trust = "trusted-registries = [\"r.example/x\"]  # group\n";
+
+    let out = run(&g, &[], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(ci_file(&g), "image: alpine:3.19\n", "{}", out.stderr);
+    assert_eq!(ci_file(&a), "image: node:20\n", "{}", out.stderr);
+    for cwd in [&g, &a] {
+        let out = run(cwd, &show, &home, &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stdout.contains(off), "{}", out.stdout);
+        assert!(out.stdout.contains(trust), "{}", out.stdout);
+    }
+
+    // CI, the global named, no opt-in: ignored for both.
+    let ci = [("CI", "true")];
+    let named = global.display().to_string();
+    for cwd in [&g, &a] {
+        let argv = ["--global-config", &named, "config", "show", "--origin"];
+        let out = run(cwd, &argv, &home, &ci).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+    }
+    // CI unnamed: G's repository layer, `a` without a group.
+    let out = run(&g, &show, &home, &ci).await;
+    assert_ne!(out.code, 0, "{}", out.stdout);
+    let refused = ".pin-toolkit.toml: `trusted-registries` is not allowed in a repository config";
+    assert!(out.stderr.contains(refused), "{}", out.stderr);
+    let out = run(&a, &show, &home, &ci).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+
+    // S27: a local path is G's config error only.
+    let local = "[plugins.gitlab-ci.sources]\n\"x/y\" = \"../../.config/glab-cli\"\n";
+    write(&g, ".pin-toolkit.toml", &format!("{}{local}", style("off")));
+    let out = run(&g, &[], &home, &[]).await;
+    let s27 = ".pin-toolkit.toml: plugins.gitlab-ci.sources.\"x/y\": local paths in \
+               [plugins.gitlab-ci.sources] are allowed only";
+    assert!(out.stderr.contains(s27), "{}", out.stderr);
+    assert_eq!(
+        out.stderr.matches("local paths in").count(),
+        1,
+        "{}",
+        out.stderr
+    );
+    let out = run(&a, &show, &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains(off), "{}", out.stdout);
+
+    // D592: a URL there is G's repository entry, `a`'s group entry.
+    let url = "[plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/x/y\"\n";
+    write(&g, ".pin-toolkit.toml", &format!("{}{url}", style("off")));
+    let entry = "plugins.gitlab-ci.sources.\"x/y\" = \"https://gitlab.example.com/x/y\"";
+    for (cwd, label) in [(&g, "repo"), (&a, "group")] {
+        let out = run(cwd, &show, &home, &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let want = format!("{entry}  # {label}\n");
+        assert!(out.stdout.contains(&want), "{want}\n{}", out.stdout);
+    }
+}
+
+/// D595: an explicit path argument
+/// through a symbolic link to a parent folder (`link -> real`) into a
+/// loose project whose root file the user owns still reads that file —
+/// the root is canonicalised once and its file opened beneath it, no
+/// `is a symbolic link` refusal; the same for a trusted loose group root.
+#[cfg(unix)]
+#[tokio::test]
+async fn loose_root_through_symlinked_parent() {
+    let (dir, home) = home_tree("loose-symlinked-parent");
+    global_toml(&home, TRUSTED);
+    let real = dir.join("real");
+    write(&real, "x/.pin-toolkit.toml", &style("off"));
+    write(&real, "x/.gitlab-ci.yml", "image: alpine:3.19\n");
+    std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+    let g = home.join("projects");
+    write(&g, "y/.pin-toolkit.toml", &style("off"));
+    write(&g, "y/.gitlab-ci.yml", "image: node:20\n");
+    std::os::unix::fs::symlink(&g, dir.join("glink")).unwrap();
+
+    // From `$HOME`, which does not hold them: each file's parent is its
+    // loose root (D161).
+    for (arg, root, image) in [
+        (
+            dir.join("link/x/.gitlab-ci.yml"),
+            real.join("x"),
+            "alpine:3.19",
+        ),
+        (dir.join("glink/y/.gitlab-ci.yml"), g.join("y"), "node:20"),
+    ] {
+        let arg = arg.display().to_string();
+        let out = run(&home, &[&arg], &home, &[]).await;
+        assert_eq!(out.code, 0, "{arg}: {}", out.stderr);
+        assert!(!out.stderr.contains("symbolic link"), "{}", out.stderr);
+        assert_eq!(
+            ci_file(&root),
+            format!("image: {image}\n"),
+            "{}",
+            out.stderr
+        );
+    }
+}

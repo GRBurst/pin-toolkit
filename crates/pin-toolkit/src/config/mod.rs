@@ -1717,9 +1717,12 @@ pub fn load_project(
     cli: &Cli,
 ) -> Result<Loaded, ErrorEntry> {
     let groups = group_layers(p, run, root, cli)?;
-    let repo = match &run.named {
-        Some(named) => Some(named.clone()),
-        None => match root_layer(p, root, cli)? {
+    let repo = match (&run.named, &groups.canonical) {
+        (Some(named), _) => Some(named.clone()),
+        // `--no-config`, or the root file taken by the chain (PD46, D523).
+        (None, None) => None,
+        (None, Some(_)) if groups.root_taken => None,
+        (None, Some(canonical)) => match root_layer(p, root, canonical)? {
             RootFile::Absent => None,
             RootFile::Read(shown, layer) => Some((shown, *layer)),
         },
@@ -1728,7 +1731,12 @@ pub fn load_project(
     let mut layers = Vec::with_capacity(4 + groups.layers.len());
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
     layers.extend(groups.layers.into_iter().map(|l| (Origin::Group, l)));
-    let gated = (repo.is_some() && run.named.is_none()).then_some(layers.len());
+    // A trusted loose root's own file, the innermost group layer, is gated
+    // and holds the repository `sources` slot (D523, D592).
+    let gated = match groups.loose {
+        true => Some(layers.len() - 1),
+        false => (repo.is_some() && run.named.is_none()).then_some(layers.len()),
+    };
     layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
     layers.push((Origin::Env, run.env.clone()));
     layers.push((Origin::Cli, run.cli.clone()));
@@ -1760,6 +1768,13 @@ struct Groups {
     files: Vec<String>,
     dirs: Vec<PathBuf>,
     skips: Vec<GroupSkip>,
+    /// The canonical root (D595); none with `--no-config`.
+    canonical: Option<PathBuf>,
+    /// The root's own file is the chain's (PD46, D523): read as the
+    /// innermost group layer (`loose`, the last of `layers`) or skipped;
+    /// either way not the repository layer.
+    root_taken: bool,
+    loose: bool,
 }
 
 /// The group layers of the project at `root` (D518, D537, §F.8): none
@@ -1768,7 +1783,9 @@ struct Groups {
 /// link swapped in later is refused), whose files are read unless
 /// `--config` names the repository file. Each file goes through the
 /// checked opener; a refused or unreadable file is the project's config
-/// error (D520, D540). Files are shown relative to the canonical cwd.
+/// error (D520, D540). A trusted loose root's own file is read last, as
+/// the innermost layer (PD46); a local `sources` path there is S27's
+/// error (D593). Files are shown relative to the canonical cwd.
 fn group_layers(
     p: &Process,
     run: &RunConfig,
@@ -1799,16 +1816,36 @@ fn group_layers(
         ..Groups::default()
     };
     if run.named.is_some() {
+        out.canonical = Some(canonical);
         return Ok(out);
     }
+    let parse = |d: &Path, t: &str| repo::parse_as(FileKind::Group, d, t);
     for path in &chain.files {
-        let parse = |d: &Path, t: &str| repo::parse_as(FileKind::Group, d, t);
         let read = read_config(p, path, shown(path), Some(Role::Loose), parse)?;
         if let Some((file, layer)) = read {
             out.files.push(file);
             out.layers.push(layer.tagged(Origin::Group));
         }
     }
+    // PD46: in the repository slot, so S27 holds for this project (D593).
+    let loose = chain.loose.as_deref();
+    if let Some((file, layer)) = loose.map_or(Ok(None), |path| {
+        read_config(p, path, shown(path), Some(Role::Loose), parse)
+    })? {
+        if let Some(message) = repo::local_source(&layer) {
+            let line = None;
+            return Err(ErrorEntry {
+                file,
+                line,
+                message,
+            });
+        }
+        out.files.push(file);
+        out.layers.push(layer.tagged(Origin::Group));
+        out.loose = true;
+    }
+    let own = |f: &PathBuf| f.parent() == Some(canonical.as_path());
+    out.root_taken = loose.is_some() || chain.skipped.iter().any(|(f, _)| own(f));
     out.skips = (chain.skipped.iter())
         .map(|(file, why)| GroupSkip {
             file: shown(file),
@@ -1819,6 +1856,7 @@ fn group_layers(
             },
         })
         .collect();
+    out.canonical = Some(canonical);
     Ok(out)
 }
 
@@ -1889,25 +1927,23 @@ fn named_layer(p: &Process, cli: &Cli) -> Result<Option<(String, Layer)>, Fatal>
 
 /// A project root's own `.pin-toolkit.toml` (D178).
 enum RootFile {
-    /// None there, or `--no-config`.
+    /// None there.
     Absent,
     /// Read: as shown in messages, and its layer.
     Read(String, Box<Layer>),
 }
 
-/// `<root>/.pin-toolkit.toml`, if it exists; none with `--no-config`.
-/// Opened once by [`owner::open_config`]: not through a symbolic link
-/// where the owner check ([`owner_checked`], D178, D182) applies, never
-/// blocking. The owner check sees the open handle, and that handle is
-/// read (T11 review L1). A refused file (D178a, D520, D521) and a read or
-/// parse error are the project's [`ErrorEntry`].
-fn root_layer(p: &Process, root: &Path, cli: &Cli) -> Result<RootFile, ErrorEntry> {
-    if cli.opts.no_config {
-        return Ok(RootFile::Absent);
-    }
-    let path = root.join(REPO_FILE);
-    let file = crate::walk::shown(&p.cwd, &path);
-    let role = owner_checked(p, root);
+/// `<root>/.pin-toolkit.toml`, if it exists, shown as `root` gives it and
+/// opened beneath the `canonical` root (D595: a link in a parent folder
+/// is no refusal). Opened once by [`owner::open_config`]: not through a
+/// symbolic link where the owner check ([`owner_checked`], D178, D182)
+/// applies, never blocking. The owner check sees the open handle, and
+/// that handle is read (T11 review L1). A refused file (D178a, D520,
+/// D521) and a read or parse error are the project's [`ErrorEntry`].
+fn root_layer(p: &Process, root: &Path, canonical: &Path) -> Result<RootFile, ErrorEntry> {
+    let path = canonical.join(REPO_FILE);
+    let file = crate::walk::shown(&p.cwd, &root.join(REPO_FILE));
+    let role = owner_checked(p, canonical);
     Ok(match read_config(p, &path, file, role, repo::parse)? {
         None => RootFile::Absent,
         Some((file, layer)) => RootFile::Read(file, Box::new(layer)),
