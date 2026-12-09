@@ -48,10 +48,11 @@ async fn run(cwd: &Path, argv: &[&str], home: &Path, extra: &[(&str, &str)]) -> 
     .await
 }
 
-/// T22b (L2, D537, K D131): `--no-config` drops the trusted group file
-/// of the project; the warning names its count and its shown path.
+/// T22b (L2, D537, D597 amended): `--no-config` reads no global file, so
+/// it names no group file: the trusted folder's file is not dropped, the
+/// run prints no group warning.
 #[tokio::test]
-async fn no_config_names_dropped_group_files() {
+async fn no_config_names_no_group_files() {
     let (_dir, home) = home_tree("cp-no-config");
     global_toml(&home, TRUSTED);
     let g = home.join("projects");
@@ -64,15 +65,33 @@ async fn no_config_names_dropped_group_files() {
 
     let out = run(&a, &["--no-config"], &home, &[]).await;
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(
-        out.stderr
-            .contains("--no-config bypasses 1 group config file: ../.pin-toolkit.toml"),
-        "{}",
-        out.stderr
-    );
+    assert!(!out.stderr.contains("group config"), "{}", out.stderr);
 }
 
-/// T22b: `--config` with a named file drops the group file the same way.
+/// D597 amended: `--no-config` does not touch the global file. Unreadable
+/// (mode 000), it causes neither an error nor a warning.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_config_does_not_read_global_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, home) = home_tree("cp-no-config-unreadable");
+    let global = global_toml(&home, TRUSTED);
+    std::fs::set_permissions(&global, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let g = home.join("projects");
+    write(
+        &g,
+        ".pin-toolkit.toml",
+        "version = 1\n[pin]\nstyle = \"off\"\n",
+    );
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+
+    let out = run(&a, &["--no-config"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+/// T22b: `--config` with a named file drops the group file; the global
+/// file is read there, so the warning names it.
 #[tokio::test]
 async fn config_names_dropped_group_files() {
     let (_dir, home) = home_tree("cp-config");

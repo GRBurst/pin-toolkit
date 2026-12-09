@@ -1500,37 +1500,17 @@ pub fn repo_bypassed(
     Some(msg)
 }
 
-/// L2 (D537): the folders `--no-config` would have trusted. It reads no
-/// global file, so the global file the run would read is peeked for its
-/// `trusted-groups` only; nothing else of it is applied, and any error
-/// leaves none (the peek must not fail a run that drops every file).
-fn peeked_trusted(p: &Process, cli: &Cli) -> Vec<PathBuf> {
-    let Ok(source) = global_source_read(p, cli) else {
-        return Vec::new();
-    };
-    let Ok(global) = global_layer(p, &source) else {
-        return Vec::new();
-    };
-    let shown = global.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
-    let entries = global
-        .as_ref()
-        .and_then(|(l, _)| l.trusted_groups.as_deref());
-    let home = group::canonical_home(&p.env);
-    group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), &shown).unwrap_or_default()
-}
-
-/// The stderr warning when `--no-config`, `--config` or
-/// `PIN_TOOLKIT_CONFIG` drops group files that would otherwise be read
-/// (D537; L2, K D131): the source, the count and the shown names; never a
-/// value. `dropped` is [`Loaded::group_dropped`].
+/// The stderr warning when `--config` or `PIN_TOOLKIT_CONFIG` drops group
+/// files that would otherwise be read (D537; L2, K D131): the source, the
+/// count and the shown names; never a value. `dropped` is
+/// [`Loaded::group_dropped`]. `--no-config` reads no global file, so it
+/// drops and names nothing (D597 amended).
 pub fn group_bypassed(p: &Process, cli: &Cli, dropped: &[String]) -> Option<String> {
     if dropped.is_empty() {
         return None;
     }
     let flag = |n: &str| keys::get(n).and_then(|k| k.flags.first().copied());
-    let source = if cli.opts.no_config {
-        flag(keys::name::NO_CONFIG)?
-    } else if cli.opts.config.is_some() {
+    let source = if cli.opts.config.is_some() {
         flag(keys::name::CONFIG_REPO_FILE)?
     } else {
         env::config_path(&p.env)?;
@@ -1608,7 +1588,7 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
     let entries = (global.as_ref()).and_then(|(l, _)| l.trusted_groups.as_deref());
     let shown = global_file.as_deref().unwrap_or_default();
     let trusted_groups = if cli.opts.no_config {
-        peeked_trusted(p, cli)
+        Vec::new()
     } else {
         group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), shown)?
     };
@@ -1645,12 +1625,6 @@ pub fn global_source(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
     if cli.opts.no_config {
         return Ok(GlobalSource::NoConfig);
     }
-    global_source_read(p, cli)
-}
-
-/// [`global_source`] without the `--no-config` check (L2: see
-/// [`peeked_trusted`]).
-fn global_source_read(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
     let named = (cli.opts.global_config.clone().map(|f| (f, Origin::Cli)))
         .or_else(|| env::global_config_path(&p.env).map(|f| (f, Origin::Env)));
     if let Some((given, origin)) = named {
@@ -1878,10 +1852,12 @@ fn group_layers(
     root: &Path,
     cli: &Cli,
 ) -> Result<Groups, ErrorEntry> {
+    // Nothing is read with `--no-config`: no chain is probed, no file named.
+    if cli.opts.no_config {
+        return Ok(Groups::default());
+    }
     let canonical = match std::fs::canonicalize(root) {
         Ok(canonical) => canonical,
-        // Nothing is read with `--no-config`, so nothing needs a chain.
-        Err(_) if cli.opts.no_config => return Ok(Groups::default()),
         Err(e) => {
             return Err(ErrorEntry {
                 file: crate::walk::shown(&p.cwd, root),
@@ -1901,19 +1877,13 @@ fn group_layers(
     let chain = group::chain(&input, &group::FsProbe);
     let cwd = std::fs::canonicalize(&p.cwd).unwrap_or_else(|_| p.cwd.clone());
     let shown = |path: &Path| crate::walk::shown(&cwd, path);
-    // L2: what `--no-config` or `--config` drops (D537) is named, not read.
+    // L2: what `--config` drops (D537) is named, not read.
     let dropped: Vec<String> = chain
         .files
         .iter()
         .chain(chain.loose.iter())
         .map(|f| shown(f))
         .collect();
-    if cli.opts.no_config {
-        return Ok(Groups {
-            dropped,
-            ..Groups::default()
-        });
-    }
     let mut out = Groups {
         dirs: chain.dirs.iter().rev().cloned().collect(),
         dropped,
