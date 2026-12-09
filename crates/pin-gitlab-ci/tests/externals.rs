@@ -899,3 +899,23 @@ fn followed_trigger_description_value_free() {
         [(".gitlab-ci.yml:2".to_string(), vec![why.to_string()])]
     );
 }
+
+#[test]
+fn nested_component_host_normalised() {
+    // Review L4 (D554; VD59): the nested component's host is compared in
+    // `host_key` form, so a case or `:443` variant of the file's own host is
+    // read there, on the file's host; another host stays refused.
+    let on = |f: &str| at(OTHER, "g/p", Some("1.0.0"), f);
+    for host in ["Git.Other.Example", "git.other.example:443"] {
+        let text = format!("include:\n  - component: {host}/g/p/c@1.0.0\n");
+        let (_, wants) = nested(at(OTHER, "g/lib", None, "build.yml"), &text);
+        assert_eq!(
+            wants[0].alternatives,
+            [on("templates/c.yml"), on("templates/c/template.yml")],
+            "{host}"
+        );
+    }
+    let text = "include:\n  - component: git.other.example:8443/g/p/c@1.0.0\n";
+    let (_, wants) = nested(at(OTHER, "g/lib", None, "build.yml"), text);
+    assert_eq!(wants[0].alternatives, unreadable(OTHER_HOST));
+}

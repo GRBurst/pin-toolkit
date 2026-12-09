@@ -149,9 +149,29 @@ fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
             Err(Cause::Outside) => refuse("outside the repository"),
             Err(_) => refuse("not found"),
         },
-        IncTarget::Component { host: h, .. } if h != host => refuse(OTHER_HOST),
+        // Review L4 (D554): compared in `host_key` form (case, `:443`); a
+        // match is read on the file's host as written there.
+        IncTarget::Component { host: h, .. } if !same_host(h, host) => refuse(OTHER_HOST),
+        IncTarget::Component {
+            project,
+            name,
+            version,
+            ..
+        } => IncTarget::Component {
+            host: host.clone(),
+            project: project.clone(),
+            name: name.clone(),
+            version: version.clone(),
+        }
+        .alternatives(&Ok(host.clone())),
         other => other.alternatives(&Ok(host.clone())),
     }
+}
+
+/// `a` and `b` name one host in `host_key` form; an unparseable one never.
+fn same_host(a: &str, b: &str) -> bool {
+    let key = pin_core::registry_host::host_key;
+    key(a).is_some_and(|a| key(b).is_some_and(|b| a == b))
 }
 
 /// The configuration mapping of a run file's text.
