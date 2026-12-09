@@ -622,8 +622,14 @@ fn fold_rules(layers: &[Layer]) -> Vec<Rule> {
     let mut rules: Vec<(usize, Rule)> = defaults.collect();
     let off_at = layers.iter().rposition(|l| l.variables.is_some());
     let off_at = off_at.filter(|&i| layers[i].variables == Some(false));
+    let mut group = 0;
     for (pos, l) in layers.iter().enumerate() {
-        let (o, rank) = (l.origin, l.origin.rank());
+        let (o, mut rank) = (l.origin, l.origin.rank());
+        if o == Origin::Group {
+            // D517: group layer i (0 = outermost) ranks `RANK_GROUP_BASE + i`.
+            rank = rank.saturating_add(group);
+            group += 1;
+        }
         let base = l.base_settings();
         if !base.is_empty() {
             let label = l.style_label.clone().unwrap_or_else(|| o.base_label());
@@ -1278,16 +1284,13 @@ fn cell_policy(eff: &Effective) -> Policy {
 /// judged against its own base. Names only, never values (D125).
 pub fn weaker_than_start(eff: &Effective, start: &Effective) -> Vec<(Decider, Vec<&'static str>)> {
     let (nested_policy, start_policy) = (cell_policy(eff), cell_policy(start));
-    // A repository rule is named by its index in the file, the last key of
-    // its sort key (`rule_of`, as `fold_rules` labels it); its base
-    // settings (no selector) are `Config`.
+    // A rule of a file a user edits (the repository's, a group's; D517) is
+    // named by its index in the file, the last key of its sort key
+    // (`rule_of`, as `fold_rules` labels it); its base settings (no
+    // selector) are `Config`.
+    let file_rule = |r: &Rule| r.key.0 == RANK_REPO || is_group_rank(r.key.0);
     let rules: Vec<(&Rule, Option<u16>)> = (eff.rules.iter())
-        .map(|r| {
-            (
-                r,
-                (r.selectors() > 0 && r.key.0 == RANK_REPO).then_some(r.key.3),
-            )
-        })
+        .map(|r| (r, (r.selectors() > 0 && file_rule(r)).then_some(r.key.3)))
         .collect();
     let mut found: BTreeMap<Decider, Vec<&'static str>> = BTreeMap::new();
     let mut add = |d: Decider, key: &'static str| {
@@ -2850,6 +2853,101 @@ mod tests {
         assert_eq!((base.selectors(), base.set.update), (0, Some(true)));
     }
 
+    /// A layer from `origin` with `[pin] style` and `[[pin.rules]]` `rules`
+    /// (selectors `what`, `whose`; each `style`).
+    fn styled(origin: Origin, style: Option<Style>, rules: &[(Option<&str>, Style)]) -> Layer {
+        let rule = |(i, (what, style)): (usize, &(Option<&str>, Style))| PinRuleSpec {
+            what: what.and_then(What::parse),
+            where_: None,
+            whose: Some(Whose::ThirdParty),
+            set: Settings {
+                style: Some(*style),
+                ..Settings::NONE
+            },
+            index: i as u16,
+            label: None,
+        };
+        Layer {
+            origin,
+            style,
+            rules: (!rules.is_empty()).then(|| rules.iter().enumerate().map(rule).collect()),
+            ..Layer::default()
+        }
+    }
+
+    /// MG.T8 (D517 amended, review H3; P §6.2, D187; PT-C21 group half):
+    /// one rank per group layer, outermost lowest, all below the
+    /// repository's; an inner group's `[pin]` beats an outer group's more
+    /// specific rule, the repository beats both; one `group` label.
+    #[test]
+    fn fold_group_layers() {
+        use Origin::{Global, Group, Repo};
+        let cell = Subject {
+            plugin: "gitlab-ci",
+            kind: "image",
+            where_: Where::Literal,
+            whose: Some(Whose::ThirdParty),
+        };
+        let decide = |layers: &[Layer]| {
+            let e = Effective::fold(layers);
+            (e.style, cell_policy(&e).decide(&cell).style)
+        };
+        let (digest, off) = (Style::Digest, Style::Off);
+        let global = || Layer::default().tagged(Global);
+        // `pin.style`: inner beats outer, the repository beats both.
+        let outer = styled(Group, Some(off), &[]);
+        let inner = styled(Group, Some(digest), &[]);
+        let layers = [global(), outer.clone(), inner.clone()];
+        assert_eq!(decide(&layers), (digest, digest), "inner over outer");
+        let repo = styled(Repo, Some(off), &[]);
+        let layers = [global(), outer.clone(), inner.clone(), repo];
+        assert_eq!(decide(&layers), (off, off), "repo over both");
+        // (a) an outer group's rule against the inner group's `[pin]`.
+        let outer_rule = styled(Group, None, &[(None, off)]);
+        let a = decide(&[global(), outer_rule, inner.clone()]).1;
+        // (b) an outer rule with two selectors against an inner one with one.
+        let outer_two = styled(Group, None, &[(Some("gitlab-ci"), off)]);
+        let inner_one = styled(Group, None, &[(None, digest)]);
+        let b = decide(&[global(), outer_two, inner_one]).1;
+        assert_eq!((a, b), (digest, digest), "(a), (b)");
+        // Ranks and labels of the group rules.
+        let e = Effective::fold(&[global(), outer.clone(), styled(Group, None, &[(None, off)])]);
+        let ranks: Vec<(u16, &str)> = (e.rules.iter())
+            .filter(|r| r.key.0 != RANK_DEFAULTS)
+            .map(|r| (r.key.0, r.label.as_str()))
+            .collect();
+        let want = [
+            (RANK_GROUP_BASE, "group"),
+            (RANK_GROUP_BASE + 1, "pin.rules[0] in group"),
+        ];
+        assert_eq!(ranks, want);
+        assert!(
+            ranks
+                .iter()
+                .all(|(r, _)| is_group_rank(*r) && *r < RANK_REPO)
+        );
+        // `[pin.resolve-anyway] other-readers`: the repository over a group.
+        let i = AnywayCase::ALL
+            .iter()
+            .position(|c| *c == AnywayCase::OtherReaders);
+        let anyway = |origin, on| {
+            let mut l = Layer::default().tagged(origin);
+            l.anyway[i.unwrap()].0 = Some(on);
+            l
+        };
+        let other = |layers: &[Layer]| {
+            let e = Effective::fold(layers);
+            e.anyway.setting(AnywayCase::OtherReaders).0
+        };
+        assert!(!other(&[
+            global(),
+            anyway(Group, true),
+            anyway(Repo, false)
+        ]));
+        assert!(other(&[global(), anyway(Group, true)]));
+        assert!(other(&[anyway(Group, false), anyway(Group, true)]));
+    }
+
     /// PD26, PD62 (T15): `debug` overrides the three settings; otherwise
     /// each verbosity is its own level.
     #[test]
@@ -3990,6 +4088,27 @@ mod tests {
             rules: rule.map(|r| vec![spec(r)]),
             ..Layer::default()
         }
+    }
+
+    /// MG.T8 (D517): a group file's rule is a file rule a user edits, named
+    /// like the repository's (D210).
+    #[test]
+    #[cfg(feature = "gitlab-ci")]
+    fn weaker_than_start_names_group_rules() {
+        use Decider::{Config, Rule as R};
+        use keys::name::PIN_MIN_AGE_DAYS as AGE;
+        let age = |d| Settings {
+            min_age_days: Some(d),
+            ..Settings::NONE
+        };
+        let third = || selected(None, None, Some(Whose::ThirdParty));
+        let literal = selected(None, Some(Where::Literal), None);
+        let start =
+            Effective::fold(&[ruled(Origin::Repo, Settings::NONE, Some((literal, age(7))))]);
+        let group = ruled(Origin::Group, Settings::NONE, Some((third(), age(0))));
+        let nested = Effective::fold(&[group]);
+        let want = vec![(Config, vec![AGE]), (R(0), vec![AGE])];
+        assert_eq!(weaker_than_start(&nested, &start), want);
     }
 
     /// D210 (revised: T38 M1): per cell of the selector grid (compiled

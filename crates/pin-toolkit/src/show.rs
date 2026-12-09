@@ -234,8 +234,11 @@ fn rule_origin(r: &Rule) -> String {
     }
 }
 
-/// The layer of rank `rank` (D187).
+/// The layer of rank `rank` (D187); every group layer's is `group` (D517).
 fn rank_origin(rank: u16) -> Origin {
+    if config::is_group_rank(rank) {
+        return Origin::Group;
+    }
     [Origin::Repo, Origin::Env, Origin::Cli]
         .into_iter()
         .find(|o| o.rank() == rank)
@@ -1233,6 +1236,17 @@ mod tests {
         let text = render(&l, "gitlab.com", true);
         let first = text.lines().find(|l| l.starts_with("pin."));
         assert_eq!(first, Some("pin.style = \"off\"  # repo"), "{text}");
+    }
+
+    /// MG.T8 (D517, PD15): every group layer's rank shows as `group`.
+    #[test]
+    fn fold_group_rule_origin() {
+        use crate::config::{RANK_DEFAULTS, RANK_GROUP_BASE, RANK_REPO};
+        for r in [RANK_GROUP_BASE, RANK_GROUP_BASE + 1, RANK_REPO - 1] {
+            assert_eq!(rank_origin(r), Origin::Group, "{r}");
+        }
+        assert_eq!(rank_origin(RANK_DEFAULTS), Origin::Default);
+        assert_eq!(rank_origin(RANK_REPO), Origin::Repo);
     }
 
     /// M-C.T19 (P §8.8, D200, L2): `pin.rules` is one inline array in
