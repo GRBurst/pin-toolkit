@@ -4,7 +4,7 @@
 //! unknown key (D17). Pure: the caller reads the file and names it.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use pin_core::keys::{self, Kind, MAX_CONCURRENCY, name};
 use pin_core::policy::PathPrefix;
@@ -148,13 +148,11 @@ struct GlobalFile {
     #[serde(rename = "repo-remote-reads")]
     repo_remote_reads: Option<RepoRemoteReadsTable>,
     plugins: Option<PluginsTable>,
-    /// P §6.1, D519: accepted, not read yet.
+    /// P §6.1, D519: each entry checked by [`entry_form`] only.
     #[serde(rename = "trusted-groups")]
-    #[allow(dead_code)] // build-up: MG.T5
     trusted_groups: Option<Vec<String>>,
-    /// PD44, D522: accepted, not read yet.
+    /// PD44, D522.
     #[serde(rename = "group-config-in-ci")]
-    #[allow(dead_code)] // build-up: MG.T5
     group_config_in_ci: Option<bool>,
 }
 
@@ -375,6 +373,16 @@ fn registry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HostName>, 
     Ok(Some(host))
 }
 
+/// D536 (F2): a `trusted-groups` entry is absolute or `~/…` (not `~`
+/// alone) without a `..` component. Pure: no `HOME`, no filesystem, so
+/// `config check --global` never resolves an entry; canonicalisation and
+/// the below-`HOME` test run when a run reads the file (D519).
+pub fn entry_form(e: &str) -> bool {
+    (e.starts_with('/') || e.starts_with("~/"))
+        && e != "~/"
+        && !Path::new(e).components().any(|c| c == Component::ParentDir)
+}
+
 /// Parse the global config `text` read from `display` (shown in messages).
 pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let p = display.display();
@@ -392,6 +400,17 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     control_free(&rest).map_err(fatal)?;
     host_tables(&table).map_err(fatal)?;
     let file: GlobalFile = toml::from_str(text).map_err(|e| fatal(toml_error(&e, text)))?;
+    if let Some(e) = file
+        .trusted_groups
+        .iter()
+        .flatten()
+        .find(|e| !entry_form(e))
+    {
+        let key = name::TRUSTED_GROUPS;
+        return Err(fatal(format!(
+            "{key} entry `{e}` must be a folder below $HOME"
+        )));
+    }
     let remote = file.repo_remote_reads.as_ref();
     let remote_allow =
         remote_entries("allow", remote.and_then(|t| t.allow.as_ref())).map_err(fatal)?;
@@ -479,6 +498,8 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         trusted_registries,
         trusted_registries_set,
         trust_gitlab_registry: file.trust_gitlab_registry,
+        trusted_groups: file.trusted_groups,
+        group_config_in_ci: file.group_config_in_ci,
         own_path_api: file.own_path_api,
         follow: None,
         api_includes,
@@ -616,6 +637,44 @@ pub(crate) mod tests {
         assert_eq!(l.trusted_registries.len(), 1);
         let l = parse_text("version = 1\njson = true\n").unwrap();
         assert!(!l.trusted_registries_set && l.trusted_registries.is_empty());
+    }
+
+    /// MG.T5 (D519, D536; P §6.1, PT-G13, F2): both group keys are read;
+    /// every `trusted-groups` entry is checked by form only (absolute or
+    /// `~/…`, not `~` alone, no `..`): no `HOME`, no filesystem, so a
+    /// missing folder parses.
+    #[test]
+    fn global_group_keys() {
+        let text = "version = 1\ntrusted-groups = [\"~/w\", \"/abs/not-there\"]\n\
+                    group-config-in-ci = true\n";
+        let l = parse_text(text).expect("form-valid entries");
+        let want = vec!["~/w".to_string(), "/abs/not-there".to_string()];
+        assert_eq!(
+            (l.trusted_groups, l.group_config_in_ci),
+            (Some(want), Some(true))
+        );
+        let l = parse_text("version = 1\ntrusted-groups = []\ngroup-config-in-ci = false\n");
+        let l = l.expect("an empty list");
+        assert_eq!(
+            (l.trusted_groups, l.group_config_in_ci),
+            (Some(vec![]), Some(false))
+        );
+        let l = parse_text("version = 1\n").expect("no keys");
+        assert_eq!((l.trusted_groups, l.group_config_in_ci), (None, None));
+        for bad in [
+            "relative/x",
+            "~",
+            "~/",
+            "~/a/../b",
+            "/a/..",
+            "~user/x",
+            "./x",
+            "",
+        ] {
+            let text = format!("version = 1\ntrusted-groups = [\"/ok\", \"{bad}\"]\n");
+            let want = format!("{PATH}: trusted-groups entry `{bad}` must be a folder below $HOME");
+            assert_eq!(parse_text(&text), Err(Fatal(want)), "{text}");
+        }
     }
 
     #[test]
