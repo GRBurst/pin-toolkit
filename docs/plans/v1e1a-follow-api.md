@@ -414,43 +414,43 @@ T0 (at BA): every consumer above confirmed at its line (`rows.rs` :39, :150, :15
 
 | Scenario/row | Check (task) | Planted violation → red |
 |---|---|---|
-| S22 / row 43 | `s22_api_includes_reads_once` (T27), `followed_reader_blocks` (T18) | unreadable = empty → `default_reason_row_82` (T15) [ ] |
-| S22 default, S63 / row 82 | `s22_default_*` (T31), `default_run_no_files_api_request` (T28) | Files API with switch off → T28 [ ] |
-| S23 / row 43b | `s23_*` (T31), `gitlab_file_hint_unbound_404`, `gitlab_file_job_token_hint` (T10) | unreadable = reads nothing → S23 pinned [ ] |
-| S24 / row 43c | `s24_*` (T32), `follow_off_reason_row_43c` (T15), `phase_follow_off_asks_nothing` (T12) | fetch under follow=false → T12 [ ] |
-| S28 / row 61, VD62 | `s28_*` (T34), `guard_skips_untrusted` (T23), `guarded_row_reference_as_written` (T24) | drop guard → evil request [ ]; print composed → no-marker [ ]; quote in parse error → `parse_use_error_no_followed_value` (T21) + S28 variant [ ] |
+| S22 / row 43 | `s22_api_includes_reads_once` (T27), `followed_reader_blocks` (T18) | unreadable = empty → `default_reason_row_82` (T15) [x] |
+| S22 default, S63 / row 82 | `s22_default_*` (T31), `default_run_no_files_api_request` (T28) | Files API with switch off → T28 [x] |
+| S23 / row 43b | `s23_*` (T31), `gitlab_file_hint_unbound_404`, `gitlab_file_job_token_hint` (T10) | unreadable = reads nothing → S23 pinned [x] |
+| S24 / row 43c | `s24_*` (T32), `follow_off_reason_row_43c` (T15), `phase_follow_off_asks_nothing` (T12) | fetch under follow=false → T12 [x] |
+| S28 / row 61, VD62 | `s28_*` (T34), `guard_skips_untrusted` (T23), `guarded_row_reference_as_written` (T24) | drop guard → evil request [x]; print composed → no-marker [x]; quote in parse error → `parse_use_error_no_followed_value` (T21) + S28 variant [x] |
 | S29 / row 62 | `s29_*` (T35), `guard_trusted_looks_up` (T23) | — (positive control) |
-| S30 / row 62, L5 | `s30_*`, `vg6_*` (T36), `l5_warning_*` (T7) | warn only when sent → second run silent [ ] |
+| S30 / row 62, L5 | `s30_*`, `vg6_*` (T36), `l5_warning_*` (T7) | warn only when sent → second run silent [x] |
 | S34 / row 64 | `s34_*` (T33) | — (regression guard) |
-| S39 / VD55 | `s39_*` (T32), `wants_need_dollar_or_run_definition` (T17) | fetch for every pipeline [ ] |
+| S39 / VD55 | `s39_*` (T32), `wants_need_dollar_or_run_definition` (T17) | fetch for every pipeline [x] |
 | S40 / row 63 | `s40_*` (T32), `template_keeps_d301` (T15), `phase_not_followed_warns_s40_text` (T12) | — |
-| S43 (API) / VD54 | `s43_*` (T33), `external_ok_alias_bomb_too_large` (T20) | drop node budget [ ] |
-| S44 / row 68, VD56 | `s44_*` (T33), `use_at_external_true_for_followed` (T26) | `$`-only condition [ ] |
-| S52 / row 71 | `s52_*` (T35), `guard_pin_own_not_trusted` (T23) | `pin.own` trusted [ ] |
-| S68 / row 92 | `s68_*` (T37), `repo_only_api_includes_gated` (T3) | switch folded before gate [ ]; gate line on stdout [ ] |
-| S69 (a)–(c) / VD71 | `s69_*`, `resolution_hosts_allowed` (T38), `admit_host_not_allowed` (T8) | skip host test [ ]; resolve-set host allowed (T3) [ ]; host before switch (T8) [ ] |
+| S43 (API) / VD54 | `s43_*` (T33), `external_ok_alias_bomb_too_large` (T20) | drop node budget [x] |
+| S44 / row 68, VD56 | `s44_*` (T33), `use_at_external_true_for_followed` (T26) | `$`-only condition [x] |
+| S52 / row 71 | `s52_*` (T35), `guard_pin_own_not_trusted` (T23) | `pin.own` trusted [x] |
+| S68 / row 92 | `s68_*` (T37), `repo_only_api_includes_gated` (T3) | switch folded before gate [x]; gate line on stdout [x] |
+| S69 (a)–(c) / VD71 | `s69_*`, `resolution_hosts_allowed` (T38), `admit_host_not_allowed` (T8) | skip host test [x]; resolve-set host allowed (T3) [x]; host before switch (T8) [x] |
 | S70 / row 91 | `s70_*` (T39), `admit_prefix_segment_bounded` (T8) | — (P's PT-C34 table is the oracle) |
-| PT-C34 (k) / VD76 | `ptc34_k*` (T39), `file_raw_301_one_request` (T9) | follow redirect [ ] |
-| PT-C34 (l) / VD75 | `ptc34_l*` (T39), `admit_invalid_paths`, `admit_carries_parsed_path` (T8) | match as written, send normalised [ ] |
-| row 70 / VD59 | `row70_*`, `file_host_property` (T40), `nested_*` (T19) | nested include to run's server [ ] |
+| PT-C34 (k) / VD76 | `ptc34_k*` (T39), `file_raw_301_one_request` (T9) | follow redirect [x] |
+| PT-C34 (l) / VD75 | `ptc34_l*` (T39), `admit_invalid_paths`, `admit_carries_parsed_path` (T8) | match as written, send normalised [x] |
+| row 70 / VD59 | `row70_*`, `file_host_property` (T40), `nested_*` (T19) | nested include to run's server [x] |
 | VG6 | `vg6_*` (T36) | drop guard (T34 plant) |
-| VD63 | `request_host_is_location_host` (T25) | parse again with another host rule [ ] |
-| S8 never written | `followed_never_written` (T13) | followed file `in_run: true` [ ] |
-| S9 tokens | `gitlab_file_token_only_for_bound_host`, `gitlab_file_job_token_only_ci_host`, `gitlab_file_gitlab_token_only_primary` (T10), S69 (b) (T38) | primary token everywhere [ ]; job token everywhere [ ] |
-| VD45, VD43, S10 | `phase_limit_150`, `phase_limit_order_independent`, `phase_limit_one_warning`, `phase_warnings_capped`, `phase_chain_parses_once`, `phase_bounds_checked_in_release` (T12b); `limit_150`, memo, latency orders (T41) | no memo [ ]; reserve at fetch completion [ ]; warn per limited label [ ]; pass every followed id each round [ ] |
+| VD63 | `request_host_is_location_host` (T25) | parse again with another host rule [x] |
+| S8 never written | `followed_never_written` (T13) | followed file `in_run: true` [x] |
+| S9 tokens | `gitlab_file_token_only_for_bound_host`, `gitlab_file_job_token_only_ci_host`, `gitlab_file_gitlab_token_only_primary` (T10), S69 (b) (T38) | primary token everywhere [x]; job token everywhere [x] |
+| VD45, VD43, S10 | `phase_limit_150`, `phase_limit_order_independent`, `phase_limit_one_warning`, `phase_warnings_capped`, `phase_chain_parses_once`, `phase_bounds_checked_in_release` (T12b); `limit_150`, memo, latency orders (T41) | no memo [x]; reserve at fetch completion [x]; warn per limited label [x]; pass every followed id each round [x] |
 | PT-C22 (its `api-includes` switch; `api-sources`: V1e-1b, D511) | T3 layer tests; S68 (T37); `follow`'s layers (P §9.6): T2, S24 | — |
 | PT-C25 (its reads) | S69, S70 (T38, T39) | — |
-| M-R N1, N4, D268, D274 | T7b; `derive_ask_implies_gated_host` (T7c); T37 | `None` host key not gated → T7c [ ] |
-| row 45b (the skip; case D: V1e-1c) | `followed_definition_row_45b`, `followed_definition_not_case_c` (T26b), `row45b_*` (T33) | followed definition tagged `OutsideRun` → case-C pin [ ] |
-| S12 / VG6 stale paths | `stale_*` (T23b), `vg6_*` over `exfil-stale` (T36) | stale path without the guard → evil request [ ] |
-| S7 / VD62 printers | `guarded_*` (T24); `rule4_reason_followed_as_written`, `rule1_entry_followed_site_label_only`, `notes_followed_no_marker`, `stale_row_followed_as_written` (T24b); `markers_four_placements` (T34b); `assert_no_marker` in every A-lane scenario (T43 counts) | rule-4 reason with composed text [ ]; rule-1 entry with the followed literal [ ]; notes token text of a followed site [ ] |
-| VD47 representative | `guard_mixed_group_uses_run_text` (T23) | first use regardless [ ] |
-| VD60 over followed files | `prescan_again_sees_followed_file` (T13b) | skip `followed_ids` [ ] |
-| S28 variant (YAML error) | `external_ok_yaml_error_value_free` (T20), `markers_four_placements` (T34b), S28 variant (T34) | pass the parser's message on [ ] |
+| M-R N1, N4, D268, D274 | T7b; `derive_ask_implies_gated_host` (T7c); T37 | `None` host key not gated → T7c [x] |
+| row 45b (the skip; case D: V1e-1c) | `followed_definition_row_45b`, `followed_definition_not_case_c` (T26b), `row45b_*` (T33) | followed definition tagged `OutsideRun` → case-C pin [x] |
+| S12 / VG6 stale paths | `stale_*` (T23b), `vg6_*` over `exfil-stale` (T36) | stale path without the guard → evil request [x] |
+| S7 / VD62 printers | `guarded_*` (T24); `rule4_reason_followed_as_written`, `rule1_entry_followed_site_label_only`, `notes_followed_no_marker`, `stale_row_followed_as_written` (T24b); `markers_four_placements` (T34b); `assert_no_marker` in every A-lane scenario (T43 counts) | rule-4 reason with composed text [x]; rule-1 entry with the followed literal [x]; notes token text of a followed site [x] |
+| VD47 representative | `guard_mixed_group_uses_run_text` (T23) | first use regardless [x] |
+| VD60 over followed files | `prescan_again_sees_followed_file` (T13b) | skip `followed_ids` [x] |
+| S28 variant (YAML error) | `external_ok_yaml_error_value_free` (T20), `markers_four_placements` (T34b), S28 variant (T34) | pass the parser's message on [x] |
 | S1 / D507 | doctests with positive twins (T8); T43 visibility greps | — (compile_fail with twin) |
-| S4 host form / D512 | `admit_host_key_form` (T8), `gitlab_file_memo_key_is_host_key` (T10) | keep the raw host [ ] |
-| S11 escaping | T40's nested label | nested label printed unescaped [ ] |
-| D513 (review L7) | `nested_local_pattern_refused` (T19), `unrecorded_with_switch_on_says_limit` (T15) | nested glob followed [ ]; off text with the switch on [ ] |
+| S4 host form / D512 | `admit_host_key_form` (T8), `gitlab_file_memo_key_is_host_key` (T10) | keep the raw host [x] |
+| S11 escaping | T40's nested label | nested label printed unescaped [x] |
+| D513 (review L7) | `nested_local_pattern_refused` (T19), `unrecorded_with_switch_on_says_limit` (T15) | nested glob followed [x]; off text with the switch on [x] |
 | D544 (checkpoint H1, sec M1, L2) | `s40_warning_reaches_the_user`, `not_found_include_warns_once`, `include_limit_summaries_reach_the_user` (T29a), `follow_base_goldens` S40 count, `base_view_header_underflow_panics` | detached `Diagnostics` [x]; vacuous `base_view` [x] |
 | D545 (checkpoint H2) | `tree_nesting_capped`, `external_ok_deep_nesting_is_error`, `deep_run_file_is_a_parse_error`, `deep_followed_file_is_not_read` (T29b) | no depth cap [x] (stack overflow) |
 | D546 (checkpoint M1) | `phase_limit_state_bounded`, `phase_limit_later_alternative_recorded` (T29c) | a record per want past the limit [x] |
@@ -467,9 +467,9 @@ T0 (at BA): every consumer above confirmed at its line (`rows.rs` :39, :150, :15
 | D557 | `reference_and_extends_chains_bounded`, `extends_long_chain_lower_keys_resolve` (T29n) | limit checked after descending [x] (stack overflow); naive cut memoising 12 [x] |
 | D558 | `path_budget_refuses_deep_flow`, `path_budget_keeps_realistic`, `external_ok_path_budget_too_large`, `path_budget_run_and_followed`; `path_budget_peak_rss` (ignored) (T29o) | no path budget [x] (2.83 GB) |
 | D565 | `closed_collections_hold_no_spare_capacity` (pin-core `yaml::tree`); `pass_peak_memory_follow_heavy` (ignored, release) (T29w) | growth slack kept [x] (capacity 4 for 1 item) |
-| S46 (guard half) | `s46_*` (T35) | derived own path treated as trusted [ ] |
+| S46 (guard half) | `s46_*` (T35) | derived own path treated as trusted [x] |
 | S42 default variant | V1e-2 (D511) | — |
-| OPT0, D442 | `follow_base_goldens`, `base_view_maps_d442_forms`, `base_view_removes_only_listed` (T0b), T28 | `base_view` guard at BA (T0b); a `template:` row-82 line mapped → `base_view_maps_d442_forms` [ ] |
+| OPT0, D442 | `follow_base_goldens`, `base_view_maps_d442_forms`, `base_view_removes_only_listed` (T0b), T28 | `base_view` guard at BA (T0b); a `template:` row-82 line mapped → `base_view_maps_d442_forms` [x] |
 
 ### §F Snippets
 
@@ -692,17 +692,17 @@ fn base_view(out: &Out) -> Out {
 | Invariant | Check | Plant | Seen |
 |---|---|---|---|
 | S1 | `admitted_has_no_public_constructor`, `admit_is_crate_private` with positive twins (T8); T9/T10 take `&Admitted`; T43 visibility greps (D507) | — (compile_fail with twin) | — |
-| S2 | `admit_*` (T8), S69 (a)/(c), S70, PT-C34 (l), T28 | host before switch; resolve-set host allowed; Files API with switch off | [ ] |
-| S3 | `file_raw_301_one_request` (T9), PT-C34 (k) | D71 client | [ ] |
-| S4 | `admit_carries_parsed_path`, `admit_host_key_form` (T8), PT-C34 (l) | match raw, send normalised; keep the raw host | [ ] |
-| S5 | `guard_*` (T23), S28, S52, S46 guard half (T35), VG6 (T36) | drop guard; `pin.own` trusted; first use regardless; derived own path trusted | [ ] |
-| S6 | `nested_project_uses_file_host` (T19), `file_host_property` (T40) | nested include to run's server | [ ] |
-| S7 | `guarded_*` (T24), T24b's printer tests, T21, `markers_four_placements` (T34b), `assert_no_marker` in every A-lane scenario | print composed; quote in parse error; rule-4 composed; rule-1 followed literal; notes token text | [ ] |
-| S8 | `followed_never_written` (T13) | `in_run: true` | [ ] |
-| S9 | `gitlab_file_token_only_for_bound_host`, `gitlab_file_job_token_only_ci_host`, `gitlab_file_gitlab_token_only_primary` (T10), S69 (b) | primary token everywhere; job token everywhere | [ ] |
-| S10 | `phase_limit_*`, `phase_warnings_capped`, `phase_chain_parses_once`, `phase_bounds_checked_in_release` (T12b); T41 | reserve at fetch completion; warn per limited label; pass every followed id each round | [ ] |
-| S11 | T40's escaped nested label | nested label printed unescaped | [ ] |
-| S12 | `stale_*` (T23b), `vg6_*` over `exfil-stale` (T36); §A.2 call-site list (T0, T30) | stale path without the guard | [ ] |
+| S2 | `admit_*` (T8), S69 (a)/(c), S70, PT-C34 (l), T28 | host before switch; resolve-set host allowed; Files API with switch off | [x] |
+| S3 | `file_raw_301_one_request` (T9), PT-C34 (k) | D71 client | [x] |
+| S4 | `admit_carries_parsed_path`, `admit_host_key_form` (T8), PT-C34 (l) | match raw, send normalised; keep the raw host | [x] |
+| S5 | `guard_*` (T23), S28, S52, S46 guard half (T35), VG6 (T36) | drop guard; `pin.own` trusted; first use regardless; derived own path trusted | [x] |
+| S6 | `nested_project_uses_file_host` (T19), `file_host_property` (T40) | nested include to run's server | [x] |
+| S7 | `guarded_*` (T24), T24b's printer tests, T21, `markers_four_placements` (T34b), `assert_no_marker` in every A-lane scenario | print composed; quote in parse error; rule-4 composed; rule-1 followed literal; notes token text | [x] |
+| S8 | `followed_never_written` (T13) | `in_run: true` | [x] |
+| S9 | `gitlab_file_token_only_for_bound_host`, `gitlab_file_job_token_only_ci_host`, `gitlab_file_gitlab_token_only_primary` (T10), S69 (b) | primary token everywhere; job token everywhere | [x] |
+| S10 | `phase_limit_*`, `phase_warnings_capped`, `phase_chain_parses_once`, `phase_bounds_checked_in_release` (T12b); T41 | reserve at fetch completion; warn per limited label; pass every followed id each round | [x] |
+| S11 | T40's escaped nested label | nested label printed unescaped | [x] |
+| S12 | `stale_*` (T23b), `vg6_*` over `exfil-stale` (T36); §A.2 call-site list (T0, T30) | stale path without the guard | [x] |
 
 **G.3 Lane controls.** A1: the Files API stub serves a file whose job reads nothing → S22's row changes (red). A2: the evil stub registered as trusted → S28 pins (red). A3: `remote-reads = true` on `gitlab.com` in S69 (a) → a request appears (red). A4: concurrency 1 vs 4 → max in-flight changes (red).
 

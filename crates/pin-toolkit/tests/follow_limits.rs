@@ -260,6 +260,7 @@ async fn limit_150() {
     let ci = app(&project_includes(&all));
     let files = [(".gitlab-ci.yml", ci.as_str())];
     let (run, seen) = run_lab("limit", &files, &[], leaves(&all), |_| 0, &argv(&[])).await;
+    assert_no_marker(&run);
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     assert_eq!(seen.api.len(), 150, "{:?}", seen.api);
     let want: Vec<String> = all[..150]
@@ -322,6 +323,8 @@ async fn latency_orders_equal() {
         )
         .await;
         let (a, b) = (a.0, b.0);
+        assert_no_marker(&a);
+        assert_no_marker(&b);
         assert_eq!(a.out.code, b.out.code, "{label}");
         assert_eq!(a.out.stdout, b.out.stdout, "{label}");
         assert_eq!(a.out.stderr, b.out.stderr, "{label}");
@@ -348,6 +351,7 @@ async fn nested_10000_one_warning() {
     let ci = app(&project_includes(&names(1)));
     let files = [(".gitlab-ci.yml", ci.as_str())];
     let (run, seen) = run_lab("nested", &files, &[], bodies, |_| 0, &argv(&[])).await;
+    assert_no_marker(&run);
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     assert_eq!(seen.api.len(), 150, "{}", seen.api.len());
     // The first 149 entries are read; 9 851 are not, the first is n00150.
@@ -375,6 +379,7 @@ async fn one_file_named_twice_one_request() {
     .into();
     let files = [(".gitlab-ci.yml", ci.as_str())];
     let (run, _) = run_lab("memo", &files, &[], bodies.clone(), |_| 0, &argv(&[])).await;
+    assert_no_marker(&run);
     let shared = format!("{FILES_API}shared.yml/raw?ref=HEAD");
     assert_eq!(
         run.files_api.iter().filter(|r| **r == shared).count(),
@@ -390,6 +395,7 @@ async fn one_file_named_twice_one_request() {
         ("p2/.gitlab-ci.yml", one.as_str()),
     ];
     let (run, _) = run_lab("memo2", &two, &["p1", "p2"], bodies, |_| 0, &argv(&[])).await;
+    assert_no_marker(&run);
     assert_eq!(run.files_api, [shared], "{:?}", run.requests);
 }
 
@@ -412,6 +418,7 @@ async fn in_flight_within_concurrency() {
             &argv(&flags),
         )
         .await;
+        assert_no_marker(&run);
         assert_eq!(run.files_api.len(), 20, "c={c}");
         let limit: usize = c.parse().unwrap();
         assert!(seen.peak <= limit, "c={c}: {} in flight", seen.peak);
@@ -446,6 +453,7 @@ async fn chain_of_150_large_files() {
     let files = [(".gitlab-ci.yml", ci.as_str())];
     let start = Instant::now();
     let (run, _) = run_lab("chain", &files, &[], bodies, |_| 0, &argv(&[])).await;
+    assert_no_marker(&run);
     let took = start.elapsed();
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     let want: Vec<String> = all
