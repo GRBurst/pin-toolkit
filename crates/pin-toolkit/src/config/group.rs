@@ -121,7 +121,6 @@ fn reason(input: &ChainInput<'_>, dir: &Path) -> Option<Skip> {
 /// `dir` (canonical) meets conditions 2–4 of a group folder (D530):
 /// strictly below `home`, neither it nor a folder between `home` and it
 /// holds a `.git` entry, and `trusted` lists it or a folder above it.
-// build-up: MG.T20 (config check FILE calls it)
 pub fn is_group_dir(dir: &Path, home: &Path, trusted: &[PathBuf], probe: &impl Probe) -> bool {
     dir != home
         && dir.starts_with(home)

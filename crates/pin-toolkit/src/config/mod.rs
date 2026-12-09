@@ -2042,14 +2042,34 @@ fn read_error(e: &std::io::Error, display: &Path) -> Fatal {
 /// `config check [--global|--repo] FILE` (D114): read `file` (relative to
 /// the cwd, named as given) and parse it as the run does, with the same
 /// messages; offline, no env or CLI layer. Returns the stdout line.
-pub fn check(p: &Process, file: &Path, global: bool) -> Result<String, Fatal> {
-    let text = read_named(&p.cwd.join(file), file)?;
+pub fn check(p: &Process, cli: &Cli, file: &Path, global: bool) -> Result<String, Fatal> {
+    let path = p.cwd.join(file);
+    let text = read_named(&path, file)?;
     if global {
         global::parse(file, &text)?;
+    } else if is_group_file(p, cli, &path)? {
+        repo::parse_as(repo::FileKind::Group, file, &text)?;
     } else {
         repo::parse(file, &text)?;
     }
     Ok(format!("{}: ok\n", file.display()))
+}
+
+/// D530 (P §6.1): `path` is a group file when its folder meets conditions
+/// 2–4 and a `trusted-groups` entry of the global config a run would read
+/// lists it. Only `config check FILE` resolves the entries here; `--global`
+/// never does (D536, F2).
+fn is_group_file(p: &Process, cli: &Cli, path: &Path) -> Result<bool, Fatal> {
+    let Some(dir) = path.parent().and_then(|d| std::fs::canonicalize(d).ok()) else {
+        return Ok(false);
+    };
+    let source = global_source(p, cli)?;
+    let global = global_layer(p, &source)?;
+    let shown = global.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+    let entries = (global.as_ref()).and_then(|(l, _)| l.trusted_groups.as_deref());
+    let home = group::canonical_home(&p.env);
+    let trusted = group::resolve_trusted(entries.unwrap_or_default(), home.as_deref(), &shown)?;
+    Ok(home.is_some_and(|h| group::is_group_dir(&dir, &h, &trusted, &group::FsProbe)))
 }
 
 /// A fatal error (exit 2 before the run, T-D22).

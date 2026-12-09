@@ -318,3 +318,71 @@ async fn json_group_files() {
         "{v}"
     );
 }
+
+/// D530 (P §6.1, PD46): `config check FILE` parses a file in a group folder
+/// (trusted, below `$HOME`, no `.git` on the way) with the group schema, so
+/// `trusted-registries` is a key of it; the same file in an untrusted folder
+/// is a repository file and the trust refusal names the key.
+#[tokio::test]
+async fn config_check_group_file() {
+    let (_dir, home) = home_tree("config-check-group");
+    global_toml(&home, TRUSTED);
+    let text = "version = 1\ntrusted-registries = [\"r.example/x\"]\n";
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", text);
+    let out = run(&g, &["config", "check", ".pin-toolkit.toml"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    let u = home.join("other");
+    write(&u, ".pin-toolkit.toml", text);
+    let out = run(&u, &["config", "check", ".pin-toolkit.toml"], &home, &[]).await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(
+        out.stderr
+            .contains("`trusted-registries` is not allowed in a repository config"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// D536, F2 (P §6.1): `config check --global` checks the form of the
+/// `trusted-groups` entries only: it never resolves them against `HOME`,
+/// which here does not exist.
+#[tokio::test]
+async fn config_check_global_form_only() {
+    let (_dir, home) = home_tree("config-check-form");
+    let absent = home.join("homeless-shelter");
+    write(
+        &home,
+        "ok.toml",
+        "version = 1\ntrusted-groups = [\"~/work\", \"/home/u/projects\"]\n",
+    );
+    let out = run(
+        &home,
+        &["config", "check", "--global", "ok.toml"],
+        &absent,
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    write(
+        &home,
+        "bad.toml",
+        "version = 1\ntrusted-groups = [\"relative/x\"]\n",
+    );
+    let out = run(
+        &home,
+        &["config", "check", "--global", "bad.toml"],
+        &absent,
+        &[],
+    )
+    .await;
+    assert_eq!(out.code, 2, "{}", out.stdout);
+    assert!(
+        out.stderr
+            .contains("trusted-groups entry `relative/x` must be a folder below $HOME"),
+        "{}",
+        out.stderr
+    );
+}

@@ -254,7 +254,7 @@ async fn run_mode(
     }
     // `config check` reads one file and nothing else (D114).
     if let (Mode::ConfigCheck { global }, Some(file)) = (mode, cli.check_file()) {
-        out.stdout = config::check(p, file, global)?;
+        out.stdout = config::check(p, cli, file, global)?;
         return Ok(());
     }
     // `config schema` reads nothing (O10).
