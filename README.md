@@ -1010,8 +1010,8 @@ control them arrive in this version. What a run prints changes:
   `sources entry <K> (<layer> config) is not used (<why>)`, where `<layer>` is
   `repository` or `global`, and `<why>` is `api-sources = false`, `remote
   reads to <h> are not allowed` (the host from your config, in host-key form),
-  `project moved` (a `3xx`: no second request) or `local paths are not read in
-  this version`. The next source is tried. The notes name the key only, never
+  `the URL's project is outside the host's remote-read-paths`, `project moved`
+  (a `3xx`: no second request) or `local paths are not read in this version`. The next source is tried. The notes name the key only, never
   the URL or its path.
 - **Host not enabled.** A URL host that is neither the primary host nor in the
   repository's `gitlab-hosts` gives `include <label> could not be read
@@ -1023,12 +1023,14 @@ control them arrive in this version. What a run prints changes:
 - **Transport errors.** Through an entry: `include <label> could not be read
   (sources entry <K> (<layer> config): <class>)`, where `<class>` is the error
   without its request URL (`: TLS: <why>` when TLS is the cause).
-- **Paths that still show.** A project path can name a user, so the notes
-  leave it out, but three places still show the URL's project path, and that
-  is accepted: the warnings, rows, JSON and `--debug` lines of a nested include
+- **Paths that still show.** A project path can name a user, so the `sources`
+  notes leave it out, but four places still show the URL's project path, and
+  that is accepted: the warnings, rows, JSON and `--debug` lines of a nested include
   of a file read through a URL (e.g. `include jdoe-glpat-secret/ci-lib@v1.0:y.yml
   could not be read (HTTP 404; …)`); a transport error of a nested read in the
-  same source as its parent, which is read through the URL without an entry; and
+  same source as its parent, which is read through the URL without an entry; the
+  `-v` variable notes of a name defined in a nested file of a URL-read file
+  (e.g. `$SHARED_TAG is defined in jdoe-private/ci-lib@v1.0:inner.yml`); and
   the `--debug` HTTP trace, which shows the request URL of every read through a
   `sources` URL, with the project path in it.
 - **A nested include can be the one not read.** When the same address is read
@@ -3114,14 +3116,20 @@ from, instead of the GitLab API of the primary host:
   inside a followed file uses the global entry only, so a repository cannot
   point another project's nested includes at a host of its choice.
 - **Order.** An entry is tried before the API fallback. An entry that is not
-  used (the switch is off, the host is not allowed or not enabled, a `3xx`, a
-  local path) is passed over: the include goes to the next source, with a `-v`
-  note (see Behaviour changes (V1e-1b)).
+  used (the switch is off, the host is not allowed, the project is outside the
+  host's `remote-read-paths`, a `3xx`, a local path) is passed over: the include
+  goes to the next source, with a `-v` note (see Behaviour changes (V1e-1b)).
+  A host that is not enabled is not read at all: the include fails with a
+  warning and no request, and no other source is tried (see Behaviour changes
+  (V1e-1b)).
 - **Switch.** The URL is read only with `api-sources` on (see
   [Remote reads](#remote-reads)).
 - **Host.** The URL's host must be the primary host or in the repository's
   `gitlab-hosts`, and allowed for remote reads. A global entry's host needs the
   same, because the global file has no `gitlab-hosts` key.
+- **Pinning.** `ref` is resolved on the include's own host, not on the URL's
+  host, so the URL host must serve the same commits (a mirror). The text comes
+  from the URL.
 - **Credential.** The URL host's own credential: a `[hosts]` binding for that
   host (`token-env` or `registry`), or `CI_JOB_TOKEN` when it is the CI server.
   `GITLAB_TOKEN` goes only to the primary host; any other host is read

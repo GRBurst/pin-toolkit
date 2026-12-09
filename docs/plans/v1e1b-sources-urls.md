@@ -502,10 +502,12 @@ fixture into its own directory, never edit it.
   note; the host-not-allowed note (D475) names a host from the user's config in host_key form";
   outline `docs/plans/v1e1-outline.md` §1 ticked. SPEC0 ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-1b close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T35
-- [ ] V1e1b.T37: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
+- [x] V1e1b.T37: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
   against this plan, the spec rows of §E and the lessons of main's brief. Output `$RD/final-review-1.md`; fixes `T37a…`
   (RED first, spot check each).
   files: — · verify: verdict approve · check: — · depends: T36
+- [x] V1e1b.T37a: final review L1/L3/L4 docs (README "Order", "Paths that still show", "Pinning" and the `<why>` list; VD74 wording, spec §14.1 residual; D484). Review `final-review-1.md`, verdict merge.
+  files: README.md, docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1b-sources-urls.md · verify: readme_keys · depends: T37
 
 ## Design notes (not router tasks; read first)
 
