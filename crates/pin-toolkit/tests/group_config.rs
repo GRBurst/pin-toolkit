@@ -789,3 +789,168 @@ async fn group_sources_entries() {
         assert!(!text.contains("canary"), "{text}");
     }
 }
+
+/// The `config show --origin` lines of `out` holding any of `needles`.
+fn lines_of(out: &Output, needles: &[&str]) -> Vec<String> {
+    let has = |l: &&str| needles.iter().any(|n| l.contains(n));
+    out.stdout.lines().filter(has).map(str::to_string).collect()
+}
+
+/// PT-G6 (P §6.1, D537): `--no-config` reads no group file (nor the
+/// global config, which may be missing, nor the repository's); a named
+/// repository file (`--config F`, `PIN_TOOLKIT_CONFIG=F`) replaces group
+/// and repository files, so no group file is read; `--global-config G`
+/// names the global config whose `trusted-groups` then count.
+#[tokio::test]
+async fn no_config_and_config_flag() {
+    let (_dir, home) = home_tree("no-config-and-config");
+    global_toml(&home, TRUSTED);
+    let g = home.join("projects");
+    let body = "[plugins.gitlab-ci]\nfollow = false\n";
+    write(&g, ".pin-toolkit.toml", &format!("{}{body}", style("off")));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+    write(&a, ".pin-toolkit.toml", &style("off"));
+    write(&home, "f.toml", &style("digest"));
+    let f = home.join("f.toml").display().to_string();
+    let show = ["config", "show", "--origin"];
+    let probe = ["# config.", "pin.style", "gitlab-ci.follow"];
+    let with = |flags: &[&str]| -> Vec<String> {
+        let mut argv = show.to_vec();
+        argv.extend_from_slice(flags);
+        argv.iter().map(|s| s.to_string()).collect()
+    };
+    let go = |flags: Vec<String>, extra: Vec<(&'static str, String)>| {
+        let (a, home) = (a.clone(), home.clone());
+        async move {
+            let argv: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let vars: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            run(&a, &argv, &home, &vars).await
+        }
+    };
+
+    // The control: the group's file applies.
+    let out = go(with(&[]), vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let files = lines_of(&out, &["# config.group-files"]);
+    assert_eq!(
+        files,
+        ["# config.group-files = [\"../.pin-toolkit.toml\"]  # group"]
+    );
+
+    // `--no-config`: no group layer, no global, no repository file.
+    let out = go(with(&["--no-config"]), vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let l = lines_of(&out, &probe);
+    assert!(
+        l.contains(&"# config.global-file = \"none\"  # --no-config".into()),
+        "{l:?}"
+    );
+    assert!(
+        l.contains(&"# config.group-files = []  # default".into()),
+        "{l:?}"
+    );
+    assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+    assert!(
+        l.contains(&"plugins.gitlab-ci.follow = true  # default".into()),
+        "{l:?}"
+    );
+
+    // With a missing global named, nothing is read: no error either.
+    let missing = home.join("missing.toml").display().to_string();
+    let out = go(with(&["--no-config", "--global-config", &missing]), vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stderr, "");
+    let l = lines_of(&out, &probe);
+    assert!(
+        l.contains(&"# config.global-file = \"none\"  # --no-config".into()),
+        "{l:?}"
+    );
+    assert!(
+        l.contains(&"# config.group-files = []  # default".into()),
+        "{l:?}"
+    );
+
+    // `--config F` and `PIN_TOOLKIT_CONFIG=F` replace the group and the
+    // repository files; the group's `follow = false` is not read.
+    let named = go(with(&["--config", &f]), vec![]).await;
+    let env = go(with(&[]), vec![("PIN_TOOLKIT_CONFIG", f.clone())]).await;
+    for (how, out) in [("--config", named), ("PIN_TOOLKIT_CONFIG", env)] {
+        assert_eq!(out.code, 0, "{how}: {}", out.stderr);
+        let l = lines_of(&out, &probe);
+        assert!(
+            l.contains(&"# config.group-files = []  # default".into()),
+            "{how}: {l:?}"
+        );
+        assert!(
+            l.contains(&"pin.style = \"digest\"  # repo".into()),
+            "{how}: {l:?}"
+        );
+        assert!(
+            l.contains(&"plugins.gitlab-ci.follow = true  # default".into()),
+            "{how}: {l:?}"
+        );
+        assert!(!out.stdout.contains("# group"), "{how}: {}", out.stdout);
+    }
+
+    // `--global-config G`: the named global's `trusted-groups` count.
+    global_toml(&home, "version = 1\n");
+    let out = go(with(&[]), vec![]).await;
+    assert!(
+        out.stdout.contains("# config.group-files = []"),
+        "{}",
+        out.stdout
+    );
+    write(&home, "gl.toml", TRUSTED);
+    let named = home.join("gl.toml").display().to_string();
+    let out = go(with(&["--global-config", &named]), vec![]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let files = lines_of(&out, &["# config.group-files"]);
+    assert_eq!(
+        files,
+        ["# config.group-files = [\"../.pin-toolkit.toml\"]  # group"]
+    );
+}
+
+/// PT-G7 (P §5.6, D167, D263): `config show --origin` in a project below
+/// nested trusted groups labels the group values `# group` and lists the
+/// group files, outermost first, in `config.group-files`; without
+/// `--origin` the list is there, the labels are not.
+#[tokio::test]
+async fn config_show_group_origin() {
+    let (_dir, home) = home_tree("show-group-origin");
+    global_toml(&home, TRUSTED);
+    let h = home.join("projects");
+    let g = h.join("g");
+    let body = "[plugins.gitlab-ci]\nfollow = false\n";
+    write(&h, ".pin-toolkit.toml", &format!("{}{body}", style("off")));
+    write(&g, ".pin-toolkit.toml", &style("digest"));
+    let a = repo_at(&g.join("a"), "alpine:3.19");
+    write(
+        &a,
+        ".pin-toolkit.toml",
+        "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n",
+    );
+
+    let out = run(&a, &["config", "show", "--origin"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let l = lines_of(&out, &["# group", "# repo", "# config.group"]);
+    let files =
+        "# config.group-files = [\"../../.pin-toolkit.toml\", \"../.pin-toolkit.toml\"]  # group";
+    let want = [
+        "# config.repo-file = \".pin-toolkit.toml\"  # repo",
+        files,
+        "pin.style = \"digest\"  # group",
+        "plugins.gitlab-ci.follow = false  # group",
+        "plugins.gitlab-ci.api-includes = true  # repo",
+    ];
+    let order = |l: &str| want.iter().position(|w| *w == l);
+    let mut got: Vec<_> = l.iter().filter_map(|l| order(l)).collect();
+    got.sort_unstable();
+    got.dedup();
+    assert_eq!(got.len(), want.len(), "{l:#?}");
+    let out = run(&a, &["config", "show"], &home, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let files = "# config.group-files = [\"../../.pin-toolkit.toml\", \"../.pin-toolkit.toml\"]\n";
+    assert!(out.stdout.contains(files), "{}", out.stdout);
+    assert!(!out.stdout.contains("# group"), "{}", out.stdout);
+}
