@@ -1237,6 +1237,59 @@ async fn moved_and_release_age_layers() {
     }
 }
 
+/// PT-C23 group half (P §8.6, §6.2): `[moved-tags]` and `[pin]
+/// release-age-*` in a trusted group's file fold like a repository file's —
+/// origin `group` — and the repository's key beats the group's per key,
+/// env beats both (the global file still refuses the tables).
+#[tokio::test]
+async fn moved_and_release_age_layers_group() {
+    let group = "version = 1\n[moved-tags]\ngit-exact = \"warn\"\nimage-exact = \"quiet\"\n\
+                 [pin]\nmin-age-days = 7\nrelease-age-unknown = \"block\"\n\
+                 release-age-releases = false\nrelease-age-undated = \"commit-date\"\n";
+    let repo = "version = 1\n[moved-tags]\nimage-exact = \"block\"\n\
+                [pin]\nrelease-age-unknown = \"allow\"\n";
+    let keys = [
+        "moved-tags.git-exact",
+        "moved-tags.image-exact",
+        "moved-tags.floating",
+        "pin.min-age-days",
+        "pin.release-age-unknown",
+        "pin.release-age-releases",
+        "pin.release-age-undated",
+    ];
+    let show = ["config", "show", "--origin"];
+    let lines = |out: &pin_toolkit::Output| -> Vec<String> {
+        keys.iter().map(|k| show_line(out, k).unwrap()).collect()
+    };
+
+    let (_d, a, vars) = group_world("moved-age-group", Some(group), None, "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(
+        lines(&out),
+        [
+            "moved-tags.git-exact = \"warn\"  # group",
+            "moved-tags.image-exact = \"quiet\"  # group",
+            "moved-tags.floating = \"quiet\"  # default",
+            "pin.min-age-days = 7  # group",
+            "pin.release-age-unknown = \"block\"  # group",
+            "pin.release-age-releases = false  # group",
+            "pin.release-age-undated = \"commit-date\"  # group",
+        ]
+    );
+
+    let (_d, a, mut vars) = group_world("moved-age-group-repo", Some(group), Some(repo), "");
+    vars.push(("PIN_TOOLKIT_MOVED_TAGS_GIT_EXACT".into(), "block".into()));
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    let got = lines(&out);
+    assert_eq!(got[0], "moved-tags.git-exact = \"block\"  # env");
+    assert_eq!(got[1], "moved-tags.image-exact = \"block\"  # repo");
+    assert_eq!(got[3], "pin.min-age-days = 7  # group");
+    assert_eq!(got[4], "pin.release-age-unknown = \"allow\"  # repo");
+    assert_eq!(got[5], "pin.release-age-releases = false  # group");
+}
+
 /// PT-C10 (guard, M-C.T17): the old `[update]` table is an unknown field,
 /// with no hint.
 #[tokio::test]
@@ -1490,6 +1543,54 @@ async fn pin_own_config() {
     assert!(out.stderr.contains("unknown field `pin`"), "{}", out.stderr);
 }
 
+/// PT-C20 group half (P §6.2, D202): `pin.own` in a trusted group's file
+/// applies (origin `group`) and a repository's own list replaces it; the
+/// group file's entries are checked like a repository's (a whole public
+/// registry is an error naming the index, never the value).
+#[tokio::test]
+async fn pin_own_config_group() {
+    let show = ["config", "show", "--origin"];
+    let own = |v: &str| format!("version = 1\n[pin]\nown = {v}\n");
+    let (_d, a, vars) = group_world(
+        "pin-own-group",
+        Some(&own("[\"registry.example.com/team\"]")),
+        None,
+        "",
+    );
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(
+        show_line(&out, "pin.own").as_deref(),
+        Some("pin.own = [\"registry.example.com/team\"]  # group")
+    );
+
+    let (_d, a, vars) = group_world(
+        "pin-own-group-repo",
+        Some(&own("[\"registry.example.com/team\"]")),
+        Some(&own("[\"other.example.com/mine\"]")),
+        "",
+    );
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        show_line(&out, "pin.own").as_deref(),
+        Some("pin.own = [\"other.example.com/mine\"]  # repo"),
+        "the repository replaces the group's list"
+    );
+
+    let (_d, a, vars) = group_world(
+        "pin-own-group-public",
+        Some(&own("[\"docker.io\"]")),
+        None,
+        "",
+    );
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    let want = "pin.own[0] would trust a whole public registry (docker.io); name a path \
+                (e.g. docker.io/myorg)";
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+}
+
 /// PT-C19 (P §11.2, M-C.T22): `trusted-registries` concatenates global,
 /// env and CLI entries in layer order; the origin names every layer.
 #[tokio::test]
@@ -1690,6 +1791,106 @@ async fn api_sources_layers(show: &[&str]) {
 
 #[cfg(not(feature = "gitlab-ci"))]
 async fn api_sources_layers(_: &[&str]) {}
+
+/// PT-C22 group half (P §6.2, §9.9, §9.10; D590): a remote switch set
+/// `true` in a trusted group's file — `own-path-api`, and (with the plugin)
+/// `plugins.gitlab-ci.api-includes` and `api-sources` — is origin `group`;
+/// the repository's `false` beats it, env beats both; and the remote-read
+/// gate never sees a group layer: under `deny` the same switch in the
+/// repository's own file is "not applied" with a warning, in the group's
+/// no warning (T33 holds the gate side; here the layer facts).
+#[tokio::test]
+async fn remote_switch_layers_group() {
+    let show = ["config", "show", "--origin"];
+    #[cfg_attr(not(feature = "gitlab-ci"), allow(unused_mut))]
+    let mut on = String::from("version = 1\nown-path-api = true\n");
+    #[cfg(feature = "gitlab-ci")]
+    on.push_str("[plugins.gitlab-ci]\napi-includes = true\napi-sources = true\n");
+    let mut keys = vec!["own-path-api"];
+    if cfg!(feature = "gitlab-ci") {
+        keys.extend([
+            "plugins.gitlab-ci.api-includes",
+            "plugins.gitlab-ci.api-sources",
+        ]);
+    }
+    let lines = |out: &pin_toolkit::Output| -> Vec<String> {
+        keys.iter()
+            .map(|k| show_line(out, k).unwrap_or_default())
+            .collect()
+    };
+    let group_lines: Vec<String> = keys
+        .iter()
+        .map(|k| format!("{k} = true  # group"))
+        .collect();
+
+    let (_d, a, vars) = group_world("switch-group", Some(&on), None, "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{}", out.stdout);
+    assert_eq!(lines(&out), group_lines);
+
+    #[cfg_attr(not(feature = "gitlab-ci"), allow(unused_mut))]
+    let mut off = String::from("version = 1\nown-path-api = false\n");
+    #[cfg(feature = "gitlab-ci")]
+    off.push_str("[plugins.gitlab-ci]\napi-includes = false\napi-sources = false\n");
+    let (_d, a, mut vars) = group_world("switch-group-repo", Some(&on), Some(&off), "");
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let repo_lines: Vec<String> = keys
+        .iter()
+        .map(|k| format!("{k} = false  # repo"))
+        .collect();
+    assert_eq!(lines(&out), repo_lines, "the repository beats the group");
+    vars.push(("PIN_TOOLKIT_OWN_PATH_API".into(), "true".into()));
+    let out = run_vars(&a, &show, &vars).await;
+    assert_eq!(
+        show_line(&out, "own-path-api").as_deref(),
+        Some("own-path-api = true  # env")
+    );
+    switch_not_gated().await;
+}
+
+/// The gate side of [`remote_switch_layers_group`]: under `repo-remote-reads
+/// = deny` a repository file's `own-path-api = true` is refused with a
+/// warning; the same line in a trusted group's file is not gated.
+#[cfg(feature = "gitlab-ci")]
+async fn switch_not_gated() {
+    let global = "gitlab-host = \"gitlab.example.com\"\n[repo-remote-reads]\nmode = \"deny\"\n";
+    let file = "version = 1\nown-path-api = true\n[[pin.rules]]\nwhose = \"own\"\nupdate = true\n";
+    let gate_lines = |out: &pin_toolkit::Output| -> Vec<String> {
+        (out.stderr.lines().filter(|l| l.contains(" turns on ")))
+            .map(String::from)
+            .collect()
+    };
+    let run = |name: &'static str, group: Option<&'static str>, repo_file: Option<&'static str>| async move {
+        let (dir, a, vars) = group_world(name, group, repo_file, global);
+        write(
+            &a,
+            ".gitlab-ci.yml",
+            "image: registry.example.com/group/app/x:1.0\n",
+        );
+        support::origin(&a, "https://gitlab.example.com/group/app.git");
+        let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let term = support::ScriptedTerminal::with(false, false, &[]);
+        let out = support::run_term(&a, &["pin-toolkit", "--check"], &pairs, &term, |env| {
+            let closed = "http://127.0.0.1:9".to_string();
+            (env.base_urls.registry).insert("registry.example.com".into(), closed.clone());
+            (env.base_urls.gitlab).insert("gitlab.example.com".into(), format!("{closed}/api/v4"));
+        })
+        .await;
+        drop(dir);
+        out
+    };
+    let out = run("switch-gate-control", None, Some(file)).await;
+    let lines = gate_lines(&out);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    assert!(lines[0].contains("turns on own-path-api"), "{}", out.stderr);
+    assert!(lines[0].contains("not applied"), "{}", out.stderr);
+    let out = run("switch-gate-group", Some(file), None).await;
+    assert_eq!(gate_lines(&out), Vec::<String>::new(), "{}", out.stderr);
+}
+
+#[cfg(not(feature = "gitlab-ci"))]
+async fn switch_not_gated() {}
 
 /// M-C.T25a (P §9.11, D204): a `kind = "gitlab"` binding without
 /// `token-env` loads, shows no token-env line and sends no token.
