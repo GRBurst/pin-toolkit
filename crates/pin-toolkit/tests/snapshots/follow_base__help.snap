@@ -49,6 +49,7 @@ stdout:
 |       --skip <P,…>                Do not run these plugins (repeatable; `skip`, PIN_TOOLKIT_SKIP)
 |       --pin <[SELECTOR=]STYLE>    { what, where, whose } selectors with [pin] settings; the closest layer, then the most specific rule wins; `--pin [SELECTOR=]STYLE`; without a selector it sets pin.style (repeatable; `pin.rules`)
 |       --config <FILE>             Repository config file (default .pin-toolkit.toml at each project root; `config.repo-file`, PIN_TOOLKIT_CONFIG)
+|       --global-config <FILE>      Read FILE as the global config instead of the default; in CI the default is not read (see README "Global config file") (default $XDG_CONFIG_HOME/pin-toolkit/config.toml; `config.global-file`, PIN_TOOLKIT_GLOBAL_CONFIG)
 |       --no-config                 Do not read the global or repo config file (GITLAB_TOKEN then goes to the primary host from flag/env, GITLAB_URI or CI_SERVER_HOST, else gitlab.com) (default false; `no-config`)
 |       --repo-root                 Walk from the git root instead of the current directory (no PATHS) (default false; `repo-root`)
 |       --gitignore                 Skip git-ignored files when walking directories (default true; `walk.gitignore`, PIN_TOOLKIT_GITIGNORE)

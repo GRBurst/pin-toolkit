@@ -206,6 +206,7 @@ async fn config_show_prints_defaults() {
     let units = pin_core::keys::DEFAULT_PROJECT_UNITS;
     let want = format!(
         "# config.global-file = \"none\"\n\
+         # config.group-files = []\n\
          # config.repo-file = \"none\"\n\
          # state.remote-reads-file = \"none\"\n\
          pin.style = \"digest\"\n\
@@ -300,6 +301,7 @@ async fn config_show_prints_global_and_repo_values() {
     let units = pin_core::keys::DEFAULT_PROJECT_UNITS;
     let mut want = format!(
         "# config.global-file = \"xdg/pin-toolkit/config.toml\"\n\
+         # config.group-files = []\n\
          # config.repo-file = \".pin-toolkit.toml\"\n\
          # state.remote-reads-file = \"none\"\n\
          pin.style = \"digest\"\n\
@@ -427,7 +429,7 @@ async fn config_show_prints_the_effective_primary_host() {
     .await;
     assert!(
         out.stdout
-            .starts_with("# config.global-file = \"none\"\n# config.repo-file = \"none\"\n"),
+            .starts_with("# config.global-file = \"none\"\n# config.group-files = []\n# config.repo-file = \"none\"\n"),
         "{}",
         out.stdout
     );
@@ -626,9 +628,10 @@ async fn config_show_origin_global_repo_env_cli() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[..54],
+        lines[..55],
         [
             "# config.global-file = \"xdg/pin-toolkit/config.toml\"  # global",
+            "# config.group-files = []  # default",
             "# config.repo-file = \".pin-toolkit.toml\"  # repo",
             "# state.remote-reads-file = \"none\"  # default",
             "pin.style = \"digest\"  # default",
@@ -752,7 +755,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        lines[3..46],
+        lines[4..47],
         [
             "pin.style = \"digest\"  # default",
             "pin.update = true  # cli",
@@ -808,7 +811,7 @@ async fn config_show_origin_cli_over_env_repo_global() {
     let out = run_config(&root, &["pin-toolkit", "config", "show", "--origin"], &vars).await;
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(
-        (lines[4], lines[6], lines[27], lines[30]),
+        (lines[5], lines[7], lines[28], lines[31]),
         (
             "pin.update = false  # repo",
             "pin.min-age-days = 9  # env",

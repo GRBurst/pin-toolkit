@@ -324,6 +324,13 @@ pub fn render_with(l: &Loaded, primary: &str, origin: bool, extras: &Extras) -> 
         file(&l.global_file),
         global_origin,
     );
+    // D527: the group files read for this project, outermost first.
+    let groups = if l.group_files.is_empty() {
+        Origin::Default
+    } else {
+        Origin::Group
+    };
+    out.meta(name::CONFIG_GROUP_FILES, list(&l.group_files), groups);
     let repo_origin = file_origin(&l.repo_file, Origin::Repo);
     out.meta(name::CONFIG_REPO_FILE, file(&l.repo_file), repo_origin);
     // P §6.6, §9.10: the state file; "none" in CI (I-CI) or without a path.
@@ -741,6 +748,7 @@ mod tests {
             core(&render(&l, "gitlab.com", false)),
             [
                 "# config.global-file = \"none\"",
+                "# config.group-files = []",
                 "# config.repo-file = \"none\"",
                 "# state.remote-reads-file = \"none\"",
                 "pin.style = \"digest\"",
@@ -826,6 +834,7 @@ mod tests {
             core(&render(&l, "gitlab.example.com:8443", false)),
             [
                 "# config.global-file = \"xdg/pin-toolkit/config.toml\"",
+                "# config.group-files = []",
                 "# config.repo-file = \".pin-toolkit.toml\"",
                 "# state.remote-reads-file = \"none\"",
                 "pin.style = \"digest\"",
@@ -1152,6 +1161,7 @@ mod tests {
             core(&text),
             [
                 "# config.global-file = \"none\"  # default",
+                "# config.group-files = []  # default",
                 "# config.repo-file = \"none\"  # default",
                 "# state.remote-reads-file = \"none\"  # default",
                 "pin.style = \"digest\"  # default",
@@ -1348,6 +1358,7 @@ mod tests {
             core(&render(&l, "gitlab.com", true)),
             [
                 "# config.global-file = \"g.toml\"  # global",
+                "# config.group-files = []  # default",
                 "# config.repo-file = \".pin-toolkit.toml\"  # repo",
                 "# state.remote-reads-file = \"none\"  # default",
                 "pin.style = \"digest\"  # default",

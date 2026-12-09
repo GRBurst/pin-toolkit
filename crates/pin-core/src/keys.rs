@@ -286,6 +286,7 @@ pub mod name {
     pub const VARIABLES: &str = "variables";
     pub const CONFIG_REPO_FILE: &str = "config.repo-file";
     pub const CONFIG_GLOBAL_FILE: &str = "config.global-file";
+    pub const CONFIG_GROUP_FILES: &str = "config.group-files";
     pub const REMOTE_READ_HOSTS: &str = "remote-read-hosts";
     pub const NO_CONFIG: &str = "no-config";
     pub const ONLY: &str = "only";
@@ -305,6 +306,7 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
     name::REPO_REMOTE_READS_MODE,
     name::VERBOSITY,
     name::CONFIG_REPO_FILE,
+    name::CONFIG_GLOBAL_FILE,
     name::GITLAB_CI_IMAGE_PATHS,
     name::PIN_RULES,
     name::TRUSTED_REGISTRIES,
@@ -313,6 +315,7 @@ pub const FLAG_EXCEPTIONS: &[&str] = &[
 /// Keys whose env name is not built from the leaf (§D.2).
 pub const ENV_EXCEPTIONS: &[(&str, &str)] = &[
     (name::CONFIG_REPO_FILE, "PIN_TOOLKIT_CONFIG"),
+    (name::CONFIG_GLOBAL_FILE, "PIN_TOOLKIT_GLOBAL_CONFIG"),
     (
         name::REPO_REMOTE_READS_MODE,
         "PIN_TOOLKIT_REPO_REMOTE_READS",
@@ -1102,9 +1105,22 @@ pub static KEYS: &[Key] = &[
         Kind::Path,
         Dflt::Doc("$XDG_CONFIG_HOME/pin-toolkit/config.toml"),
         Layers::NONE,
-        "Global config file (shown only)",
+        "Read FILE as the global config instead of the default; in CI the default is not read (see README \"Global config file\")",
     )
+    // PD44, D522: named by `--global-config`/`PIN_TOOLKIT_GLOBAL_CONFIG`.
+    .env("PIN_TOOLKIT_GLOBAL_CONFIG")
+    .flags(&["--global-config"])
     .class(Class::Trust)
+    .merge(Merge::Never)
+    .show(Show::Comment),
+    // D527 (P §6.6): the group files a project reads, outermost first.
+    Key::new(
+        name::CONFIG_GROUP_FILES,
+        Kind::Strings,
+        Dflt::Doc("[]"),
+        Layers::NONE,
+        "Group config files read for this project, outermost first (shown only)",
+    )
     .merge(Merge::Never)
     .show(Show::Comment),
     Key::new(
@@ -1345,6 +1361,28 @@ mod tests {
         const { assert!(!GLOBAL_CONFIG_IN_CI) };
     }
 
+    /// D527 (P §6.6): `config.group-files` is a meta row like
+    /// `config.global-file`; PD64: the global file is named with
+    /// `--global-config`/`PIN_TOOLKIT_GLOBAL_CONFIG` (D522).
+    #[test]
+    fn group_files_meta_row() {
+        let k = get(name::CONFIG_GROUP_FILES).expect("config.group-files");
+        assert_eq!((k.layers, k.show), (Layers::NONE, Show::Comment));
+        assert_eq!((k.merge, k.default), (Merge::Never, Dflt::Doc("[]")));
+        assert_eq!((k.env, k.flags), (None, &[] as &[&str]));
+        let g = get(name::CONFIG_GLOBAL_FILE).unwrap();
+        assert_eq!(g.flags, ["--global-config"]);
+        assert_eq!(g.env, Some("PIN_TOOLKIT_GLOBAL_CONFIG"));
+        assert!(FLAG_EXCEPTIONS.contains(&name::CONFIG_GLOBAL_FILE));
+        let env = (name::CONFIG_GLOBAL_FILE, "PIN_TOOLKIT_GLOBAL_CONFIG");
+        assert!(ENV_EXCEPTIONS.contains(&env));
+        assert!(
+            g.doc.contains("see README \"Global config file\""),
+            "{}",
+            g.doc
+        );
+    }
+
     /// D515 (P §6.2): exactly these lists take the nearest file layer.
     #[test]
     fn nearest_rows() {
@@ -1457,6 +1495,7 @@ mod tests {
             "PIN_TOOLKIT_TRUSTED_REGISTRIES",
             "PIN_TOOLKIT_TRUST_GITLAB_REGISTRY",
             "PIN_TOOLKIT_GROUP_CONFIG_IN_CI",
+            "PIN_TOOLKIT_GLOBAL_CONFIG",
             "PIN_TOOLKIT_OWN_PATH_API",
             "PIN_TOOLKIT_REPO_REMOTE_READS",
             // D288 (V1d2a.T13).
@@ -1474,7 +1513,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 41);
+        assert_eq!(want.len(), 42);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

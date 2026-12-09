@@ -1498,6 +1498,7 @@ With no configuration file and no environment, `config show` prints every defaul
 <!-- defaults:begin -->
 ```toml
 # config.global-file = "none"
+# config.group-files = []
 # config.repo-file = "none"
 # state.remote-reads-file = "none"
 pin.style = "digest"
@@ -1657,7 +1658,8 @@ and command line add.
 | `debug` | bool | false | E C | `PIN_TOOLKIT_DEBUG` | `--debug` | last | L |
 | `variables` | bool | true | E C | `PIN_TOOLKIT_VARIABLES` | `--variables`, `--no-variables` | last | - |
 | `config.repo-file` | path | .pin-toolkit.toml at each project root | E C | `PIN_TOOLKIT_CONFIG` | `--config` | last | T |
-| `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | — | — | — | T |
+| `config.global-file` | path | $XDG_CONFIG_HOME/pin-toolkit/config.toml | — | `PIN_TOOLKIT_GLOBAL_CONFIG` | `--global-config` | — | T |
+| `config.group-files` | strings | [] | — | — | — | — | - |
 | `remote-read-hosts` | hosts | the primary, unless a shared SaaS host | — | — | — | — | - |
 | `no-config` | bool | false | C | — | `--no-config` | — | - |
 | `only` | plugin ids | — | E C | `PIN_TOOLKIT_ONLY` | `--only` | last | - |

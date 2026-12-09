@@ -196,6 +196,9 @@ pub struct Opts {
     pub pin: Vec<String>,
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<PathBuf>,
+    // PD44, D522: the global config file; inert until MG.T14 reads it.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub global_config: Option<PathBuf>, // build-up: MG.T14
     #[arg(long, global = true)]
     pub no_config: bool,
     #[arg(long, global = true)]

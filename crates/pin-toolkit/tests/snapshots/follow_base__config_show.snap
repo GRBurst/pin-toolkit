@@ -5,6 +5,7 @@ expression: render(&base_view(&out))
 exit: 0
 stdout:
 | # config.global-file = "none"  # default
+| # config.group-files = []  # default
 | # config.repo-file = "none"  # default
 | # state.remote-reads-file = "[HOME]/state/pin-toolkit/remote-reads.toml"  # env
 | pin.style = "digest"  # default
