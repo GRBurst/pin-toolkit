@@ -412,6 +412,11 @@ T0 (at BA): every consumer above confirmed at its line (`rows.rs` :39, :150, :15
 | S4 host form / D512 | `admit_host_key_form` (T8), `gitlab_file_memo_key_is_host_key` (T10) | keep the raw host [ ] |
 | S11 escaping | T40's nested label | nested label printed unescaped [ ] |
 | D513 (review L7) | `nested_local_pattern_refused` (T19), `unrecorded_with_switch_on_says_limit` (T15) | nested glob followed [ ]; off text with the switch on [ ] |
+| D544 (checkpoint H1, sec M1, L2) | `s40_warning_reaches_the_user`, `not_found_include_warns_once`, `include_limit_summaries_reach_the_user` (T29a), `follow_base_goldens` S40 count, `base_view_header_underflow_panics` | detached `Diagnostics` [x]; vacuous `base_view` [x] |
+| D545 (checkpoint H2) | `tree_nesting_capped`, `external_ok_deep_nesting_is_error`, `deep_run_file_is_a_parse_error`, `deep_followed_file_is_not_read` (T29b) | no depth cap [x] (stack overflow) |
+| D546 (checkpoint M1) | `phase_limit_state_bounded`, `phase_limit_later_alternative_recorded` (T29c) | a record per want past the limit [x] |
+| D547 (sec L1) | `gitlab_file_token_for_443_forms`, `auth_for_key_443_equivalent` (T30a) | `auth_for(host_key)` [x] |
+| D548 | `alias_chain_run_file` (T29e) | recursion per alias hop [x] (stack overflow) |
 | S46 (guard half) | `s46_*` (T35) | derived own path treated as trusted [ ] |
 | S42 default variant | V1e-2 (D511) | — |
 | OPT0, D442 | `follow_base_goldens`, `base_view_maps_d442_forms`, `base_view_removes_only_listed` (T0b), T28 | `base_view` guard at BA (T0b); a `template:` row-82 line mapped → `base_view_maps_d442_forms` [ ] |
