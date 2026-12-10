@@ -714,7 +714,7 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | S60 script-reader variant | `s60_script_reader_variant` (T19) | `settle` keeps every lent use; `check_cases` → `[Unseen]` alone → pins | [x] |
 | S60 artifacts variant | `s60_artifacts_variant` (T20) | E pushed before the conflict → the digest variant's row and exit code | [x] |
 | S60 tail (outline plant 2) | `s60_tail_variant` (T20), `lend_needs_every_name` (T9) | `names` = tail def, or `lend` on any name → pinned | [x] |
-| S61 (c) | `s61c_followed_use_only` (T25) | `dissolvable` without its run-file check → a write | [ ] |
+| S61 (c) | `s61c_followed_use_only` (T25) | `dissolvable` without its run-file check → a write | [x] |
 | S61 not-cases for E | `s61_e_never_joins` (T25), `as_seen_set_for_unread_external_only` (T5) | frozen check dropped → pinned | [x] |
 | `Failed.as_seen` only case E | `as_seen_only_case_e` (T6) | `tail_check` sets `as_seen` | [x] |
 | D438 after D486 | `stale` tests (T2) | `stale::failed` reads `as_seen` | [x] |

@@ -577,6 +577,65 @@ mod tests {
         assert!(!dissolves(p, &files, on(&[A]), 0).await);
     }
 
+    /// S61 (c), D414, D434: `TAG` (run file `ci.yml`) read by two uses, one
+    /// of them only in a followed file. Every case on and both uses
+    /// pinnable, the group still does not dissolve (the followed use would
+    /// get no site, no row and no note); with both uses in the run file it
+    /// does.
+    #[tokio::test]
+    async fn dissolvable_false_for_use_in_followed_file() {
+        let all = on(&[A, B, C]);
+        let ci = "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\n";
+        let base = MemFiles::new().run("ci.yml", ci);
+        let vars = "image: reg/worker:$TAG\n";
+        let mut followed = Followed::new(&base);
+        let at = External::Project {
+            host: "gitlab.example.com".into(),
+            project: "teama/ci-lib".into(),
+            git_ref: None,
+            file: "vars.yml".into(),
+        };
+        let id = followed.insert(at, false, "teama/ci-lib:vars.yml", Ok(vars.into()));
+        let mut m = Model::over(&followed);
+        let def_at = m.site("ci.yml", "1.0");
+        let lit = m.lit(&def_at);
+        let d = m.def("TAG", def_at, "global");
+        let at = m.site("ci.yml", "reg/api:$TAG");
+        let parts = vec![prefix(&at, "reg/api:"), var(d, vec![lit.clone()])];
+        m.use_ok("image", at, "job a", parts);
+        let at = Site::new(id, vars, 0, 7..19, "reg/worker:$TAG", true);
+        let parts = vec![prefix(&at, "reg/worker:"), var(d, vec![lit.clone()])];
+        m.use_ok("image", at, "job c", parts);
+        let p = m.build();
+        let fake = FakeModel::new(vec![p.clone()]);
+        let ctx = ctx(all);
+        let dec = decided(&fake, &ctx, p, &followed).await;
+        let in_run = |id| followed.file(id).is_some_and(|f| f.in_run);
+        assert!(
+            !dissolvable(&fake, &ctx, &dec.project, &dec.groups[0], &dec.parsed, &in_run),
+            "a use in a followed file"
+        );
+        let ci = "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\nc:\n  image: reg/worker:$TAG\n";
+        let base = MemFiles::new().run("ci.yml", ci);
+        let mut m = Model::over(&base);
+        let def_at = m.site("ci.yml", "1.0");
+        let lit = m.lit(&def_at);
+        let d = m.def("TAG", def_at, "global");
+        for (job, pfx) in [("job a", "reg/api:"), ("job c", "reg/worker:")] {
+            let at = m.site("ci.yml", &format!("{pfx}$TAG"));
+            let parts = vec![prefix(&at, pfx), var(d, vec![lit.clone()])];
+            m.use_ok("image", at, job, parts);
+        }
+        let p = m.build();
+        let fake = FakeModel::new(vec![p.clone()]);
+        let dec = decided(&fake, &ctx, p, &base).await;
+        let in_run = |id| base.file(id).is_some_and(|f| f.in_run);
+        assert!(
+            dissolvable(&fake, &ctx, &dec.project, &dec.groups[0], &dec.parsed, &in_run),
+            "the same uses in the run file"
+        );
+    }
+
     /// `sites` over `project` decided with every key off, the groups
     /// flagged as `dissolved`.
     async fn drafts(
