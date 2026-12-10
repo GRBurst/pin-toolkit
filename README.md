@@ -1130,9 +1130,10 @@ What else a run prints changes:
   (`ok (resolved anyway: unseen-include; …)`); a D rerun row has none.
   The suffix lists at most three names, then `… +n more`.
 - **A site group without a representative.** When the lent uses of a site
-  group have no representative, the group shows the leak-guard row (`skipped
-  (text from <label> would be sent to …; leak guard …)`), not the `not read`
-  reason. The use gets one row, and no `not read` row is shown for it.
+  group have no representative, the group shows its own row (for instance the
+  leak-guard row, `skipped (text from <label> would be sent to …; leak guard
+  …)`), not the `not read` reason. The use gets one row, and no `not read` row
+  is shown for it.
 - **Different artifacts and other readers.** With `different-artifacts` or
   `other-readers` on, and a conflict for a name defined in a followed file
   while `followed-definition` is off, the row is `skipped ($X is defined in
