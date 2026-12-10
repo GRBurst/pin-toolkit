@@ -633,8 +633,17 @@ async fn owner_check_files() {
     // A single project: the error is the file's.
     let out = run_owned(&b, &[], &home, &[], Some(foreign_files)).await;
     assert_eq!(out.code, 2, "{}", out.stderr);
-    let want = "pin-toolkit: ../.pin-toolkit.toml: not owned by you or root";
+    let want = "pin-toolkit: ../.pin-toolkit.toml: not owned by you or root \
+                (a group config file must be; fix its owner or remove the folder \
+                from trusted-groups)";
     assert!(out.stderr.contains(want), "{}", out.stderr);
+    // T22a (L1, D596): `--config` would drop every group file, no hint.
+    assert!(!out.stderr.contains("--config"), "{}", out.stderr);
+    for e in errors {
+        let message = e["message"].as_str().unwrap();
+        assert!(message.contains("fix its owner or remove"), "{v}");
+        assert!(!message.contains("--config"), "{v}");
+    }
 
     // A symbolic link, even to a file the user owns.
     #[cfg(unix)]

@@ -1671,6 +1671,34 @@ async fn gate_loose_subfolder_two_files() {
     assert_eq!(sources, [want], "{}", out.stdout);
 }
 
+/// H1, GAP 2 of the M-G sweep (PD46, D523, D609): run from the loose
+/// root `x` itself, its own file (not listed, no `.git`) is gated with
+/// the one `deny` line naming `.pin-toolkit.toml`, no read, and its keys
+/// apply as the loose layer: `sources` entry `# repo`, trust key `# group`
+/// (the same lines as from `x/sub`, see `gate_loose_subfolder`).
+#[tokio::test]
+async fn gate_loose_root_itself() {
+    let (_dir, home) = home_tree("gate-loose-root");
+    let (x, global) = loose_tree(&home, DENY, LOOSE_X);
+    let (out, hits) = run_home(&x, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: project .: .pin-toolkit.toml turns on api-includes, \
+         api-sources for gitlab.example.com; {}",
+        deny_rest(&global.display().to_string())
+    );
+    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+    let (out, _) = run_home(&x, &["config", "show", "--origin"], &home).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let keys = probe_keys(&out.stdout);
+    let repo = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # repo"#;
+    let trust = r#"trusted-registries = ["evil.example/x"]  # group"#;
+    for line in [repo, trust] {
+        assert!(keys.iter().any(|k| k == line), "{line}: {}", out.stdout);
+    }
+}
+
 /// H1 boundaries (D601, T35a D608, T39a D609): a file at a listed
 /// folder stays a trusted group layer (not gated, `sources` in the
 /// trusted slot), for a loose root and a repository alike.
