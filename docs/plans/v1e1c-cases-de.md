@@ -300,7 +300,7 @@ branches and targets.
 
 ### Serial after Join A
 
-- [ ] V1e1c.T15: S60 end to end (row 80; D487–D494). Fixture `anyway-unseen` (§G.1, T0b's). New `tests/anyway_de.rs`:
+- [x] V1e1c.T15: S60 end to end (row 80; D487–D494). Fixture `anyway-unseen` (§G.1, T0b's). New `tests/anyway_de.rs`:
   `s60_unseen_include_pinned_at_use_site` (default: no local copy, `api-includes = false`; `unseen-include-match =
   "REG|TAG"`: `image: $REG/app:$TAG@sha256:<d>  # <tag>` at the use site, row `pinned … (resolved anyway:
   unseen-include; $REG, $TAG)`, JSON `resolved_anyway: ["unseen-include"]`; `$REG/tool:$T2` stays `skipped (include
@@ -646,8 +646,8 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 |---|---|---|---|
 | S59 (a), row 79 | `s59a_followed_definition_pinned_at_use_site` (T16) | D's tag dropped (context case `None` again) → row 45b | [ ] |
 | S59 (b) | `guard_s59b_no_request` (T16) | `step4a` after `guard::check` → a registry request | [ ] |
-| S60 main, row 80 | `s60_unseen_include_pinned_at_use_site` (T15) | `check_cases` omits `Outcome::Unseen` → settle's internal row | [ ] |
-| S60 `follow = false`, template | `s60_follow_false`, `s60_template` (T15) | `unseen_only` false for `FollowOff`/`NotFollowed` → not pinned | [ ] |
+| S60 main, row 80 | `s60_unseen_include_pinned_at_use_site` (T15) | `check_cases` omits `Outcome::Unseen` → settle's internal row | [x] |
+| S60 `follow = false`, template | `s60_follow_false`, `s60_template` (T15) | `unseen_only` false for `FollowOff`/`NotFollowed` → not pinned | [x] |
 | S60 script-reader variant | `s60_script_reader_variant` (T19) | `settle` keeps every lent use; `check_cases` → `[Unseen]` alone → pins | [ ] |
 | S60 artifacts variant | `s60_artifacts_variant` (T20) | E pushed before the conflict → the digest variant's row and exit code | [ ] |
 | S60 tail (outline plant 2) | `s60_tail_variant` (T20), `lend_needs_every_name` (T9) | `names` = tail def, or `lend` on any name → pinned | [ ] |
