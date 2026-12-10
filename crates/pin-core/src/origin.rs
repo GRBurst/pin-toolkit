@@ -180,6 +180,16 @@ pub struct Failed {
     pub reason: Skip,
     pub defs: BTreeSet<DefId>,
     pub as_seen: Option<Composed>,
+    /// D486: a composition a policy check refused (computed tail, escapes);
+    /// D438 lends it.
+    pub refused: Option<Composed>,
+}
+
+impl Failed {
+    /// The composition as far as it was seen: `as_seen`, else `refused`.
+    pub fn seen(&self) -> Option<&Composed> {
+        self.as_seen.as_ref().or(self.refused.as_ref())
+    }
 }
 
 /// How a use is written (V §5.5, VD33).
@@ -830,6 +840,22 @@ mod tests {
         assert_eq!(composed(vec![var(1, vec![lit("")])]).class(), None);
     }
 
+    /// D486: `seen()` prefers `as_seen`, falls back to `refused`.
+    #[test]
+    fn failed_seen_prefers_as_seen() {
+        let (a, b) = (composed(vec![lit("a")]), composed(vec![lit("b")]));
+        let failed = |as_seen: Option<&Composed>, refused: Option<&Composed>| Failed {
+            reason: Skip::new(ReasonClass::Policy, "why"),
+            defs: BTreeSet::new(),
+            as_seen: as_seen.cloned(),
+            refused: refused.cloned(),
+        };
+        assert_eq!(failed(Some(&a), Some(&b)).seen(), Some(&a));
+        assert_eq!(failed(None, Some(&b)).seen(), Some(&b));
+        assert_eq!(failed(Some(&a), None).seen(), Some(&a));
+        assert_eq!(failed(None, None).seen(), None);
+    }
+
     #[test]
     fn project_holds_uses() {
         let at = site(5..12);
@@ -844,6 +870,7 @@ mod tests {
             reason: Skip::new(ReasonClass::Policy, "why"),
             defs: BTreeSet::from([DefId(0)]),
             as_seen: None,
+            refused: None,
         };
         let u = Use {
             kind: "image",
@@ -1279,6 +1306,7 @@ mod tests {
             reason: Skip::new(ReasonClass::Error, "x"),
             defs: BTreeSet::new(),
             as_seen: None,
+            refused: None,
         });
         assert!(!u.own_tail(), "no value");
     }

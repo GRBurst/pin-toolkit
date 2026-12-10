@@ -804,6 +804,7 @@ fn compose_all(ats: &[&Scalar], scope: &Scope, defs: &Defs, env: &Env) -> Result
             reason,
             defs: st.read,
             as_seen: None,
+            refused: None,
         }),
     }
 }
@@ -1033,6 +1034,7 @@ pub(crate) fn finish(
         reason: gate.clone(),
         defs,
         as_seen: None,
+        refused: None,
     })
 }
 
@@ -1079,6 +1081,7 @@ pub(crate) fn tail_check(value: Result<Composed, Failed>, defs: &Defs) -> Result
         reason: Skip::new(ReasonClass::Policy, text),
         defs: c.defs(),
         as_seen: Some(c),
+        refused: None,
     })
 }
 
@@ -1958,6 +1961,7 @@ mod tests {
             reason: Skip::new(ReasonClass::UnknownValue, "undefined"),
             defs: BTreeSet::new(),
             as_seen: None,
+            refused: None,
         };
         let (_, defs) = tail_use("build:\n  image: x\n", false);
         assert_eq!(tail_check(Err(failed.clone()), &defs), Err(failed));
@@ -2313,6 +2317,7 @@ mod tests {
             reason: Skip::new(ReasonClass::UnknownValue, "undefined"),
             defs: BTreeSet::from([a]),
             as_seen: None,
+            refused: None,
         };
         let pipe = Skip::new(ReasonClass::Policy, "pipeline");
         let scope = Skip::new(ReasonClass::UnknownValue, "scope");

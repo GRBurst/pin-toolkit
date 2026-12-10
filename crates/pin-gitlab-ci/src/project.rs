@@ -176,6 +176,7 @@ fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
                 reason,
                 defs,
                 as_seen: None,
+                refused: None,
             };
             let at = &u.at;
             let target = PinTarget::Unsupported {
@@ -325,6 +326,7 @@ fn enforce_claims(
                     reason,
                     defs: BTreeSet::new(),
                     as_seen: None,
+                    refused: None,
                 };
                 p.uses.push(unmodelled_use(file, text, t.clone(), failure));
             }
@@ -366,6 +368,7 @@ fn block_duplicates(
                 reason,
                 defs,
                 as_seen: None,
+                refused: None,
             });
             hit = true;
         }

@@ -871,6 +871,7 @@ mod project_default_tests {
                 reason: Skip::new(ReasonClass::Policy, "why"),
                 defs: BTreeSet::new(),
                 as_seen: None,
+                refused: None,
             }),
             explicit: false,
             target: (),

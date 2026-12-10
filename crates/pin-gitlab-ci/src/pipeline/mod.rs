@@ -549,6 +549,7 @@ pub(crate) fn over() -> Failed {
         reason,
         defs,
         as_seen,
+        refused: None,
     }
 }
 
@@ -566,6 +567,7 @@ fn also_read(
         reason: Skip::new(ReasonClass::Policy, text.clone()),
         defs: c.defs(),
         as_seen: None,
+        refused: None,
     })
 }
 
@@ -743,6 +745,7 @@ fn unread(m: &FileModel, doc: usize) -> Failed {
         reason: Skip::new(ReasonClass::Policy, text),
         defs: BTreeSet::new(),
         as_seen: None,
+        refused: None,
     }
 }
 

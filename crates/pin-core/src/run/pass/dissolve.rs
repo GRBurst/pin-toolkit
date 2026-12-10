@@ -607,6 +607,7 @@ mod tests {
             reason,
             defs,
             as_seen: None,
+            refused: None,
         });
         failed.uses.push(err);
         let mut dissolved = [true];

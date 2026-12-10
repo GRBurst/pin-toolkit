@@ -425,6 +425,7 @@ mod tests {
             reason,
             defs: c.defs(),
             as_seen: Some(c),
+            refused: None,
         });
         let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
         let states = vec![UseState::default()];

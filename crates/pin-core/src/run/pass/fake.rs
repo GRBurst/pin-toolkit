@@ -649,6 +649,7 @@ impl<'f> Model<'f> {
             reason,
             defs: defs.iter().copied().collect(),
             as_seen: None,
+            refused: None,
         };
         self.push_use(kind, at, context, Err(failed))
     }
@@ -711,6 +712,7 @@ pub(crate) fn exceeded(mut p: Project<FakeTarget>, c: Exceeded) -> Project<FakeT
             reason: Skip::new(ReasonClass::UnknownValue, FAKE_OVER),
             defs: Default::default(),
             as_seen: None,
+            refused: None,
         });
     }
     p

@@ -123,7 +123,7 @@ Acceptance:
   changed, so they are BA's output by construction; the registry stub gets no request. Test-only, no red (a capture);
   its plants run at T22 and T31 (E treated as on for every name → red). The commit is `$T0B` (into `$RD/base.md`).
   files: crates/pin-toolkit/tests/anyway_keys_off.rs, crates/pin-toolkit/tests/fixtures/{anyway-unseen,anyway-followed-d,anyway-followed-conflict}/**, crates/pin-toolkit/tests/snapshots/anyway_keys_off__* · verify: `INSTA_UPDATE=no cargo test -p pin-toolkit --test anyway_keys_off` && `git diff --quiet "$BA" -- 'crates/*/src'` && SNAP0 && GOLD1 · check: `grep -q 'fn keys_off_goldens' crates/pin-toolkit/tests/anyway_keys_off.rs` · depends: T0
-- [ ] V1e1c.T1: `Failed.refused` vocabulary (D486; §F.1). `origin.rs` `Failed` (l.179) gains `refused: Option<Composed>`
+- [x] V1e1c.T1: `Failed.refused` vocabulary (D486; §F.1). `origin.rs` `Failed` (l.179) gains `refused: Option<Composed>`
   and `Failed::seen()` (`as_seen` else `refused`); every `Failed {` literal (23 at planning, T0's list: `origin.rs` 3,
   `plugin.rs` 1, `share.rs` 1, `dissolve.rs` 1, `fake.rs` 2, `stale.rs` 1, `vars.rs` 5, `pipeline/mod.rs` 6, `project.rs` 3;
   `gitlab/files_api.rs` l.25 and `run/remote.rs` l.66 are `FileRead::Failed`, another type; plan review L2) gets `refused: None`. No behaviour change. RED (`origin.rs` tests):

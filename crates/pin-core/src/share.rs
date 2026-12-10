@@ -760,6 +760,7 @@ mod tests {
                 ),
                 defs: defs.iter().map(|d| DefId(*d)).collect(),
                 as_seen: None,
+                refused: None,
             };
             self.push(file, line, col, Err(failed))
         }
