@@ -98,7 +98,7 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial; worktree `v1e1c`; target `.target-v1e1c`)
 
-- [ ] V1e1c.T0: Base and inventory. Record BA = `4728b9ed`; GATE and NIX at BA into `$RD/base.md` (counts per test
+- [x] V1e1c.T0: Base and inventory. Record BA = `4728b9ed`; GATE and NIX at BA into `$RD/base.md` (counts per test
   binary; free disk). Run every §A.3 grep and correct §A.2 in place (line numbers at BA), ending §A.2 with a line that
   starts `A.2 verified at BA (<date>)`. Probes (worktree `.tmp/`, release binary, output in `$RD/probes.md`): P1 X1 —
   the planning pre-probe again (§A.2 X1 note: `ref: *v` with `&v` in `variables:`, two entries aliasing one anchor,
@@ -516,6 +516,12 @@ close-out), `<local>` L2.
 - X1 pre-probe (planning, the `mg` debug binary at BA, `.tmp/x1{a,b,c,d}`): `ref: *v` (`&v main` in `variables:`), two
   entries aliasing one anchor, `- *e` twice: `pinned: 0, …, skipped: 0` — no row at all; `ref: main` gets its row.
   Cause: `entry_uses` takes only `$`-bearing entries and `discover` takes scalars only.
+
+A.2 corrections (T0, line numbers at BA): `merge.rs` `external` l.216 (not 205); `run/pass.rs` `over` l.266, `scan` l.680; `yaml.rs`
+`MAX_PATH_BYTES` l.37 (`RETRY_BUDGET` l.1024 as written); `follow_api.rs` `CORPORA` l.92 and `row45b_…` l.1203; `Failed {` literals are 20
+(not 23, base.md); `ProjectEnv {` without `..`: only `project_env.rs` l.31 (`remote.rs`/`follow.rs` use `..`); X1 pre-probe: (a) alone gives
+no row, (b)(c)(e) already have a row at the anchor (probes.md P1).
+A.2 verified at BA (2026-12-10); inventory in `$RD/base.md`, probes P1–P7 in `$RD/probes.md`.
 
 **A.3 Greps T0 runs** (from the worktree root):
 - `grep -rn 'Failed {' crates/ | grep -v 'FileRead::Failed\|^.*://'` (23 `origin::Failed` literals at planning;
