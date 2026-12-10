@@ -412,7 +412,7 @@ Each lane owns one new test file and its fixtures (prefix = lane file stem).
   exception). Planted: `check_cases` adds `Outcome::Unseen` to groups without a definition (D492 reverted) → second
   run's rows red.
   files: crates/pin-toolkit/tests/anyway_e.rs · verify: `cargo test -p pin-toolkit --test anyway_e` && OPT0 · check: `grep -q 'fn e_rerun_maintains_pin' crates/pin-toolkit/tests/anyway_e.rs` · depends: T20
-- [ ] V1e1c.T22: E is opt-in and bounded (VD66; §G.2 S5, S7). `e_off_changes_nothing` (plan review M1, split):
+- [x] V1e1c.T22: E is opt-in and bounded (VD66; §G.2 S5, S7). `e_off_changes_nothing` (plan review M1, split):
   (i) ∀ corpus in `variables_anyway.rs` `CORPORA` (no unread include), `ANYWAY_ALL` vs `ANYWAY_ALL` + E for `.*`:
   identical rows, JSON and files; (ii) the S60 fixture with `unseen-include-match = "TAG"` only: `lit` (`$REG/lit:1.0`,
   reads `REG` only) keeps its VD5 row, nothing written, no registry request. With every key off GOLD2 (T0b) is the

@@ -4,9 +4,10 @@
 
 mod support;
 
-use support::{Run, StubOpts, assert_no_marker, digest_of, run_stub_with};
+use support::{
+    ANYWAY_ALL, Run, StubOpts, assert_no_marker, ceiling, digest_of, run_pass_repo, run_stub_with,
+};
 
-const H: &str = "registry.example.com/teama-docker-dev-local";
 const UNSEEN_GLOBAL: &str = include_str!("fixtures/anyway-unseen/global-config.toml");
 static NONE: [support::Served; 0] = [];
 
@@ -280,4 +281,367 @@ async fn e_rerun_maintains_pin() {
         "{out}"
     );
     assert!(app.contains(&format!("$REG/app:$TAG@{d_1}")), "{out}");
+}
+
+// ---- T22 corpora (copied from variables_anyway.rs: CORPORA and their Corpus)
+
+/// A §G.1 corpus: its files (`{H}` stands for [`H`]) and the paths the run
+/// names after `gitlab-ci` (empty: the whole repository).
+struct Corpus {
+    name: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    paths: &'static [&'static str],
+}
+
+const CI: &str = ".gitlab-ci.yml";
+/// `{H}` in a corpus stands for this repository path.
+const H: &str = "registry.example.com/teama-docker-dev-local";
+
+/// S55: one variable, two artifacts on one flow line (case A).
+const S55: Corpus = Corpus {
+    name: "s55",
+    files: &[(
+        CI,
+        "variables:\n  SVC_VERSION: \"2.4.1\"\njob:\n  services: [{H}/api:$SVC_VERSION, {H}/worker:$SVC_VERSION]\n",
+    )],
+    paths: &[],
+};
+/// S55 as a block sequence: one comment per line.
+const S55_BLOCK: Corpus = Corpus {
+    name: "s55_block",
+    files: &[(
+        CI,
+        "variables:\n  SVC_VERSION: \"2.4.1\"\njob:\n  services:\n    - {H}/api:$SVC_VERSION\n    - {H}/worker:$SVC_VERSION\n",
+    )],
+    paths: &[],
+};
+/// S55 with two variables of different tags on one flow line.
+const S55_AB: Corpus = Corpus {
+    name: "s55_ab",
+    files: &[(
+        CI,
+        "variables:\n  A: \"2.4.1\"\n  B: \"2.5.0\"\njob:\n  services: [{H}/api:$A, {H}/worker:$B]\n",
+    )],
+    paths: &[],
+};
+/// S56 (S5's shape): the image and a script push read `APP_VERSION` (case B).
+const S56: Corpus = Corpus {
+    name: "s56",
+    files: &[(
+        CI,
+        "variables:\n  APP_VERSION: \"1.2.0\"\na:\n  image: {H}/app:$APP_VERSION\n  script:\n    - docker push {H}/app:$APP_VERSION-$CI_COMMIT_TAG\n",
+    )],
+    paths: &[],
+};
+/// S18: `PUSH_ARGS` reads `$TAG` and a script reads `PUSH_ARGS`.
+const S18: Corpus = Corpus {
+    name: "s18",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.2.0\"\n  PUSH_ARGS: \"--destination {H}/app:$TAG\"\na:\n  image: {H}/app:$TAG\n  script:\n    - kaniko $PUSH_ARGS\n",
+    )],
+    paths: &[],
+};
+/// S19: `TC_IMAGE` reads `$TAG` and nothing reads `TC_IMAGE`.
+const S19: Corpus = Corpus {
+    name: "s19",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.2.0\"\n  TC_IMAGE: \"{H}/app:$TAG\"\na:\n  image: {H}/app:$TAG\n",
+    )],
+    paths: &[],
+};
+/// S20: a sibling use that cannot be resolved (`$CI_COMMIT_TAG`).
+const S20: Corpus = Corpus {
+    name: "s20",
+    files: &[(
+        CI,
+        "variables:\n  V: \"1.2.0\"\na:\n  image: {H}/app:$V-$CI_COMMIT_TAG\nb:\n  image: {H}/app:$V\n",
+    )],
+    paths: &[],
+};
+/// S35: `TAG` read by an image and by a service switched off by a rule.
+const S35: Corpus = Corpus {
+    name: "s35",
+    files: &[
+        (
+            CI,
+            "variables:\n  TAG: \"1.2.0\"\na:\n  image: {H}/app:$TAG\n  services:\n    - {H}/app:$TAG\n",
+        ),
+        (
+            ".pin-toolkit.toml",
+            "version = 1\n[[pin.rules]]\nwhat = \"gitlab-ci:service\"\nstyle = \"off\"\n",
+        ),
+    ],
+    paths: &[],
+};
+/// S57 (S37): `APP_VERSION` forwarded to the downstream project `teama/b`.
+const S57: Corpus = Corpus {
+    name: "s57",
+    files: &[(
+        CI,
+        "variables:\n  APP_VERSION: \"1.2.0\"\na:\n  image: {H}/app:$APP_VERSION\ndeploy:\n  trigger:\n    project: teama/b\n",
+    )],
+    paths: &[],
+};
+/// S38: S57 with a downstream branch that cannot be read.
+const S38: Corpus = Corpus {
+    name: "s38",
+    files: &[(
+        CI,
+        "variables:\n  APP_VERSION: \"1.2.0\"\na:\n  image: {H}/app:$APP_VERSION\ndeploy:\n  trigger:\n    project: teama/b\n    branch: feature\n",
+    )],
+    paths: &[],
+};
+/// S58 (S12): `TAG` is defined in a file outside the run (case C).
+const S58: Corpus = Corpus {
+    name: "s58",
+    files: &[
+        (
+            CI,
+            "include:\n  - local: vars.yml\napp:\n  image: {H}/app:$TAG\n",
+        ),
+        ("vars.yml", "variables:\n  TAG: \"1.2.0\"\n"),
+    ],
+    paths: &[CI],
+};
+/// S25: two artifacts and a definition outside the run (cases A and C).
+const S25: Corpus = Corpus {
+    name: "s25",
+    files: &[
+        (
+            CI,
+            "include:\n  - local: vars.yml\napp:\n  image: {H}/app:$TAG\nworker:\n  image: {H}/worker:$TAG\n",
+        ),
+        ("vars.yml", "variables:\n  TAG: \"1.2.0\"\n"),
+    ],
+    paths: &[CI],
+};
+/// S61 (a): a template use, jobs that set `TAG` differently (rule 4).
+const S61A: Corpus = Corpus {
+    name: "s61a",
+    files: &[(
+        CI,
+        ".tpl:\n  image: {H}/app:$TAG-alpine\na:\n  extends: .tpl\n  variables:\n    TAG: \"1.0\"\nb:\n  extends: .tpl\n  variables:\n    TAG: \"2.0\"\n",
+    )],
+    paths: &[],
+};
+/// S61 (b): `TAG` frozen by a conditional include (row 42).
+const S61B: Corpus = Corpus {
+    name: "s61b",
+    files: &[
+        (
+            CI,
+            "include:\n  - base.yml\n  - local: over.yml\n    rules:\n      - if: $X\njob:\n  image: {H}/app:$TAG\n",
+        ),
+        ("base.yml", "variables:\n  TAG: \"1.0\"\n"),
+        ("over.yml", "variables:\n  TAG: \"2.0\"\n"),
+    ],
+    paths: &[],
+};
+/// S61 (c) (S44's run file): the only use is in a project include that is
+/// not read.
+const S61C: Corpus = Corpus {
+    name: "s61c",
+    files: &[(
+        CI,
+        "variables:\n  GO_IMAGE: registry.example.com/teamc-docker-virtual/golang:1.26\ninclude:\n  - project: teama/ci-templates\n    file: go.yml\n",
+    )],
+    paths: &[],
+};
+/// S61 (d): the definition already holds a digest; a script reads it.
+const S61D: Corpus = Corpus {
+    name: "s61d",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.2.0@sha256:1111111111111111111111111111111111111111111111111111111111111111\"\na:\n  image: {H}/app:$TAG\n  script:\n    - echo $TAG\n",
+    )],
+    paths: &[],
+};
+/// S61 (e): a template extended by two jobs, one `TAG`, a script reader.
+const S61E: Corpus = Corpus {
+    name: "s61e",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.0\"\n.base:\n  image: {H}/app:$TAG\na:\n  extends: .base\n  script:\n    - echo $TAG\nb:\n  extends: .base\n",
+    )],
+    paths: &[],
+};
+/// S61 (f): S61 (e) with job `b` overriding `TAG`.
+const S61F: Corpus = Corpus {
+    name: "s61f",
+    files: &[(
+        CI,
+        "variables:\n  TAG: \"1.0\"\n.base:\n  image: {H}/app:$TAG\na:\n  extends: .base\n  script:\n    - echo $TAG\nb:\n  extends: .base\n  variables:\n    TAG: \"2.0\"\n",
+    )],
+    paths: &[],
+};
+/// The §G.3 lane control: `CTL_TAG` read by two artifacts (case A).
+const CTL: Corpus = Corpus {
+    name: "ctl",
+    files: &[(
+        CI,
+        "variables:\n  CTL_TAG: \"1.0\"\nctl-a:\n  image: reg.example.com/ctl-a:$CTL_TAG\nctl-b:\n  image: reg.example.com/ctl-b:$CTL_TAG\n",
+    )],
+    paths: &[],
+};
+
+/// Every §G.1 corpus with a keys-off golden. Not S62's later-run input (it
+/// changes by design, the opt-in exception), not S66 (T33's fixture) and
+/// not S61F_BOTH (one test's variant of S61F).
+const CORPORA: [Corpus; 19] = [
+    S55, S55_BLOCK, S55_AB, S56, S18, S19, S20, S35, S57, S38, S58, S25, S61A, S61B, S61C, S61D,
+    S61E, S61F, CTL,
+];
+
+/// The E key for every name, as a config line.
+const E_LINE: &str = "unseen-include-match = \".*\"\n";
+
+/// The modes every corpus runs in (as `variables_anyway.rs`).
+const MODES: [(&str, &[&str]); 2] = [("default", &[]), ("no_variables", &["--no-variables"])];
+
+/// `corpus`'s files with `{H}` expanded.
+fn files_of(corpus: &Corpus) -> Vec<(&'static str, String)> {
+    (corpus.files.iter())
+        .map(|(rel, text)| (*rel, text.replace("{H}", H)))
+        .collect()
+}
+
+/// `corpus` run (`gitlab-ci`, `extra`) with `table` appended to its
+/// repository config: the exit code, stdout, stderr and every own file after
+/// the run, as one text (the `redacted` scratch roots).
+fn corpus_text(corpus: &Corpus, table: &str, extra: &[&str]) -> String {
+    let mut files = files_of(corpus);
+    match files
+        .iter_mut()
+        .find(|(rel, _)| *rel == ".pin-toolkit.toml")
+    {
+        Some((_, text)) => text.push_str(table),
+        None => files.push((".pin-toolkit.toml", format!("version = 1\n{table}"))),
+    }
+    let before: Vec<(&str, &str)> = files.iter().map(|(r, t)| (*r, t.as_str())).collect();
+    let args: Vec<&str> = std::iter::once("gitlab-ci")
+        .chain(corpus.paths.iter().copied())
+        .chain(extra.iter().copied())
+        .collect();
+    let (out, after) = run_pass_repo(&before, &args);
+    let mut text = format!(
+        "exit {}\n--- stdout\n{}--- stderr\n{}",
+        out.code, out.stdout, out.stderr
+    );
+    for (rel, now) in &after {
+        if before.iter().any(|(b, _)| b == rel) {
+            text.push_str(&format!("=== {rel}\n{now}"));
+        }
+    }
+    redacted(&text)
+}
+
+/// The scratch roots of [`corpus_text`] as `<root>`.
+fn redacted(text: &str) -> String {
+    let at = regex::escape(&ceiling().to_string_lossy());
+    let root = regex::Regex::new(&format!(r"{at}/pass-\d+-\d+")).unwrap();
+    root.replace_all(text, "<root>").into_owned()
+}
+
+/// The `--json` variant of an extra argument list.
+fn with_json<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    extra.iter().copied().chain(["--json"]).collect()
+}
+
+/// (i) (V1e1c.T22, plan review M1): on every §G.1 corpus (none has an unread
+/// include) `unseen-include-match = ".*"` changes nothing: the same exit,
+/// stdout, stderr, JSON and files as the same run without it, in both modes.
+#[test]
+fn e_off_changes_nothing() {
+    let on = format!("{ANYWAY_ALL}{E_LINE}");
+    for corpus in &CORPORA {
+        for (mode, extra) in MODES {
+            for extra in [extra.to_vec(), with_json(extra)] {
+                let off = corpus_text(corpus, ANYWAY_ALL, &extra);
+                // The `.pin-toolkit.toml` echo differs by the E line alone.
+                let lent = corpus_text(corpus, &on, &extra).replace(E_LINE, "");
+                assert_eq!(lent, off, "{} {mode} {extra:?}", corpus.name);
+            }
+        }
+    }
+}
+
+/// (ii) E names `TAG` only: the S60 fixture's `lit` (`$REG/lit:1.0`, reads
+/// `REG` alone) and `app` (reads `REG` too) keep their VD5 rows; nothing is
+/// written and no registry request is made.
+#[tokio::test]
+async fn e_off_tag_only_keeps_vd5() {
+    let repo = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"TAG\"\n";
+    let run = run_with("e-tag-only", UNSEEN_CI, repo, &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let vd5 = "include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false)";
+    let rows = [
+        format!(
+            ".gitlab-ci.yml:9  gitlab-ci:image  skipped ({vd5})  $REG/app:$TAG -> -  # $REG/app:$TAG"
+        ),
+        format!(
+            ".gitlab-ci.yml:11  gitlab-ci:image  skipped ({vd5})  $REG/tool:$T2 -> -  # $REG/tool:$T2"
+        ),
+        format!(
+            ".gitlab-ci.yml:13  gitlab-ci:image  skipped ({vd5})  $REG/lit:1.0 -> -  # $REG/lit:1.0"
+        ),
+    ];
+    assert_eq!(
+        rows_of(out),
+        rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], UNSEEN_CI, "nothing written");
+    assert!(
+        run.requests.iter().all(|r| !r.contains(" /h/")),
+        "{:?}",
+        run.requests
+    );
+}
+
+/// S7 (VD66; §G.2): a run file whose `V16` doubles 16 times (2^16 leaves,
+/// shared definitions), 100 globals read by 40 jobs of 20 script lines (the
+/// `occdense` load), an unread include and E on for every name. The model
+/// exceeds `limits.project-units` (its minimum, 100000): the image's row is
+/// the exceeded reason, nothing is lent, pinned or looked up.
+#[tokio::test]
+async fn e_alias_bomb_bounded() {
+    let mut ci = String::from(
+        "include:\n  - project: teama/ci-lib\n    file: lib.yml\nvariables:\n  V0: x\n",
+    );
+    for i in 1..=16usize {
+        ci.push_str(&format!("  V{i}: \"$V{p}$V{p}\"\n", p = i - 1));
+    }
+    for k in 0..100 {
+        ci.push_str(&format!("  W{k}: v\n"));
+    }
+    let reads: String = (0..100).map(|k| format!("$W{k} ")).collect();
+    for j in 0..40 {
+        ci.push_str(&format!("job{j}:\n  script:\n"));
+        for _ in 0..20 {
+            ci.push_str(&format!("    - \"{reads}\"\n"));
+        }
+    }
+    ci.push_str("job:\n  image: $V16/app:1.0\n");
+    let repo = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \".*\"\n";
+    let run = run_with("e-bomb", &ci, repo, &["--project-units", "100000"]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let exceeded = "skipped (the project model exceeds its limit (raise limits.project-units))  $V16/app:1.0 -> -";
+    let rows = rows_of(out);
+    assert!(rows.iter().any(|r| r.contains(exceeded)), "{out}");
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.contains("pinned") || r.contains("resolved anyway")),
+        "{out}"
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], ci, "nothing written");
+    assert!(
+        run.requests.iter().all(|r| !r.contains(" /h/")),
+        "{:?}",
+        run.requests
+    );
 }
