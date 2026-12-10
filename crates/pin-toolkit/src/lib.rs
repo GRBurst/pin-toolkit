@@ -273,7 +273,7 @@ async fn run_mode(
     // Normalised like `Input.project`: a cwd spelled with `..` cannot split
     // the start project (review L13).
     let root = walk::normalize(
-        &walk::git_root_below(&p.cwd, ceiling, |x| x.exists()).unwrap_or_else(|| p.cwd.clone()),
+        &walk::git_root_below(&p.cwd, ceiling, config::git_entry).unwrap_or_else(|| p.cwd.clone()),
     );
     if let Mode::Config { .. } | Mode::Plugins = mode {
         return config_mode(p, cli, mode, &root, (out, diag, end), debug);

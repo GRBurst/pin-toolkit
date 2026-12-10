@@ -14,9 +14,10 @@ use pin_core::report::ErrorEntry;
 use crate::config::Fatal;
 use crate::ignore_files::{GlobalExcludes, IgnoreOpts, IgnoreSet};
 
-/// The first ancestor of `cwd` (incl.) that contains a `.git` entry.
+/// The first ancestor of `cwd` (incl.) that contains a `.git` entry
+/// ([`crate::config::git_entry`]).
 pub fn git_root(cwd: &Path) -> Option<PathBuf> {
-    git_root_below(cwd, None, |p| p.exists())
+    git_root_below(cwd, None, crate::config::git_entry)
 }
 
 /// The innermost of `dir` and its ancestors holding a `.git` entry (any
@@ -258,7 +259,7 @@ pub fn inputs_in(
     ceiling: Option<&Path>,
 ) -> Inputs {
     inputs_with(cwd, root, paths, opts, move |g| {
-        below(ceiling, g) && g.exists()
+        below(ceiling, g) && crate::config::git_entry(g)
     })
 }
 

@@ -1710,6 +1710,43 @@ async fn gate_loose_subfolder_boundaries() {
     not_gated(&r, "repository below").await;
 }
 
+/// The `-v` D233 notes of `stderr` (`project {display}: group …; repo …`).
+fn project_notes(stderr: &str) -> Vec<String> {
+    (stderr.lines())
+        .filter(|l| l.contains(": group ") && l.contains("; repo "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// T35b (D604): one `.git` predicate. A dangling `.git` symlink is a
+/// `.git` entry for the walk, the owner check and the group chain alike,
+/// exactly like a `.git` folder or file: the project is the folder holding
+/// it, from below it (`x/mid/sub`) and from above it (`x`).
+#[cfg(unix)]
+#[tokio::test]
+async fn dangling_git_link_is_a_repository() {
+    let (_dir, home) = home_tree("dangling-git");
+    let (x, _) = loose_tree(&home, DENY, LOOSE_X);
+    write(&x, "mid/sub/.gitlab-ci.yml", IMAGE);
+    let (deep, mid) = (x.join("mid/sub"), x.join("mid"));
+    let notes = async |cwd: &Path| {
+        let (out, _) = run_home(cwd, &["-v", "--check"], &home).await;
+        assert!(out.code <= 1, "{}", out.stderr);
+        (project_notes(&out.stderr), out.stderr)
+    };
+    std::os::unix::fs::symlink("nonexistent", mid.join(".git")).unwrap();
+    let (link_deep, err) = notes(&deep).await;
+    let want = "pin-toolkit: note: project ..: group ../../.pin-toolkit.toml; repo none";
+    assert_eq!(link_deep, [want], "{err}");
+    let (link_x, _) = notes(&x).await;
+    std::fs::remove_file(mid.join(".git")).unwrap();
+    std::fs::create_dir(mid.join(".git")).unwrap();
+    assert_eq!(notes(&deep).await.0, link_deep, "as a .git folder");
+    let (dir_x, err) = notes(&x).await;
+    assert_eq!(link_x, dir_x, "from x, as a .git folder");
+    assert!(dir_x.iter().any(|n| n.contains("project mid: ")), "{err}");
+}
+
 /// H1 (D601; P §9.10 Prompt, Write): under `ask-once` the loose project
 /// run from `x/sub` is asked about `x/.pin-toolkit.toml` as
 /// `(root, no origin)`, and `a` writes the state-file entry keyed like a

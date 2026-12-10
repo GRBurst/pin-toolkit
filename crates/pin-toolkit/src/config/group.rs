@@ -212,10 +212,10 @@ fn canonical_prefix(path: &Path) -> Option<PathBuf> {
 }
 
 /// The real filesystem, entries not followed (`symlink_metadata`): a
-/// `.git` file (a submodule, a worktree) is a `.git` entry, a symlinked
-/// group file is found and then refused by the owner check (D542). An
-/// entry that cannot be looked up counts as there (fails closed: a `.git`
-/// ends the chain, a file goes to the opener, D540).
+/// `.git` entry is [`super::git_entry`]'s, as for the walk (T35b, D604), a
+/// symlinked group file is found and then refused by the owner check
+/// (D542). An entry that cannot be looked up counts as there (a file goes
+/// to the opener, D540).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FsProbe;
 
@@ -228,7 +228,7 @@ impl FsProbe {
 
 impl Probe for FsProbe {
     fn git(&self, dir: &Path) -> bool {
-        Self::has(dir, ".git")
+        super::git_entry(&dir.join(".git"))
     }
 
     fn file(&self, dir: &Path) -> bool {
@@ -619,15 +619,32 @@ mod tests {
     }
 
     /// [`FsProbe`]: a `.git` file (a submodule, a worktree) counts as a
-    /// `.git` entry; a symlinked group file, dangling or not, is reported
+    /// `.git` entry, and so does a dangling `.git` symlink, as for the walk
+    /// (T35b, D604); a symlinked group file, dangling or not, is reported
     /// (and then refused by the owner check, D542).
     #[cfg(unix)]
     #[test]
     fn fs_probe_sees_git_files() {
         let dir = scratch("group-probe");
-        for d in ["sub", "repo/.git", "plain", "linked", "dangling", "regular"] {
+        for d in [
+            "sub",
+            "repo/.git",
+            "plain",
+            "linked",
+            "dangling",
+            "regular",
+            "gone",
+        ] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        std::os::unix::fs::symlink("missing", dir.join("gone/.git")).unwrap();
+        assert!(FsProbe.git(&dir.join("gone")), "a dangling .git link");
+        let gone = crate::walk::git_root(&dir.join("gone"));
+        assert_eq!(
+            gone.as_deref(),
+            Some(dir.join("gone").as_path()),
+            "the walk agrees"
+        );
         std::fs::write(dir.join("sub/.git"), "gitdir: ../repo/.git\n").unwrap();
         std::fs::write(dir.join("regular").join(FILE), "version = 1\n").unwrap();
         std::os::unix::fs::symlink(

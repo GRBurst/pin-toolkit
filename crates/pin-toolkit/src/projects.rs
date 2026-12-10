@@ -524,7 +524,7 @@ mod tests {
     fn run(g: &Path, cwd: &Path, argv: &[&str]) -> (Vec<Input>, Vec<Project>) {
         let (p, cli) = process_in(cwd, argv);
         let run = load_run(&p, &cli).unwrap();
-        let below = walk::git_root_below(cwd, Some(g), |x| x.exists());
+        let below = walk::git_root_below(cwd, Some(g), crate::config::git_entry);
         let root = walk::normalize(&below.unwrap_or_else(|| cwd.to_path_buf()));
         let start = Project::new(&p, root.clone(), load_project(&p, &run, &root, &cli));
         let found = walk::inputs_in(cwd, &root, cli.paths(), WalkOpts::default(), Some(g));
