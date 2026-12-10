@@ -195,3 +195,89 @@ async fn s60_tail_variant() {
     );
     assert_eq!(run.files[".gitlab-ci.yml"], ci, "nothing written");
 }
+
+/// S60's fixture behind `files`, E on for `REG|TAG` (the S60 repo config).
+const UNSEEN_CI: &str = include_str!("fixtures/anyway-unseen/.gitlab-ci.yml");
+const E_REPO: &str = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"REG|TAG\"\n";
+
+/// S62's shape for case E (V rev. 7 R6-2, H1, L1): a pinned use-site literal
+/// is maintained by later runs. Run 2 on the pinned file writes nothing and
+/// reports `ok` with the suffix; `TAG` moved to 1.1 makes `--check` exit 1,
+/// and a run re-pins the digest and the comment (no moved-tag reason); with E
+/// off again the VD5 row shows, no request is made and the digest stays.
+#[tokio::test]
+async fn e_rerun_maintains_pin() {
+    let r1 = run_with("e-rerun-1", UNSEEN_CI, E_REPO, &[]).await;
+    assert_eq!(r1.out.code, 0, "{}", r1.out.stdout);
+    let pinned = r1.files[".gitlab-ci.yml"].clone();
+    let (d_a, d_l) = (
+        digest_of(&format!("{H}/app:1.0")),
+        digest_of(&format!("{H}/lit:1.0")),
+    );
+    let rerun = format!(
+        "ok  $REG/app:$TAG@{d_a} -> -  # {H}/app:1.0@{d_a}  (resolved anyway: unseen-include; $REG, $TAG)"
+    );
+    let r2 = run_with("e-rerun-2", &pinned, E_REPO, &[]).await;
+    let out = &r2.out.stdout;
+    assert_eq!(r2.out.code, 0, "{out}{}", r2.out.stderr);
+    let rows = [
+        format!(".gitlab-ci.yml:9  gitlab-ci:image  {rerun}"),
+        ".gitlab-ci.yml:11  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/tool:$T2 -> -  # $REG/tool:$T2".to_string(),
+        format!(".gitlab-ci.yml:13  gitlab-ci:image  ok  $REG/lit:1.0@{d_l} -> -  # {H}/lit:1.0@{d_l}  (resolved anyway: unseen-include; $REG)"),
+    ];
+    assert_eq!(
+        rows_of(out),
+        rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert!(
+        out.contains("pinned: 0, ok: 2, updated: 0, skipped: 1, unresolved: 0"),
+        "{out}"
+    );
+    assert_eq!(
+        r2.files[".gitlab-ci.yml"], pinned,
+        "a second run writes nothing"
+    );
+
+    let bumped = pinned.replace("TAG: \"1.0\"", "TAG: \"1.1\"");
+    let r3 = run_with("e-rerun-3", &bumped, E_REPO, &["--check"]).await;
+    assert_eq!(r3.out.code, 1, "{}", r3.out.stdout);
+    let r4 = run_with("e-rerun-4", &bumped, E_REPO, &[]).await;
+    let out = &r4.out.stdout;
+    assert_eq!(r4.out.code, 0, "{out}{}", r4.out.stderr);
+    let d_1 = digest_of(&format!("{H}/app:1.1"));
+    let row = format!(
+        ".gitlab-ci.yml:9  gitlab-ci:image  pinned  $REG/app:$TAG@{d_a} -> $REG/app:$TAG@{d_1}  # "
+    );
+    let first = rows_of(out)[0];
+    assert!(first.starts_with(&row), "{out}");
+    assert!(
+        first.ends_with("  (resolved anyway: unseen-include; $REG, $TAG)"),
+        "{out}"
+    );
+    assert!(!out.contains("moved"), "{out}");
+    let want = bumped.replace(
+        &format!("app:$TAG@{d_a}  # 1.0"),
+        &format!("app:$TAG@{d_1}  # 1.1"),
+    );
+    assert_eq!(r4.files[".gitlab-ci.yml"], want, "{out}");
+
+    let after = r4.files[".gitlab-ci.yml"].clone();
+    let r5 = run_with("e-rerun-5", &after, "version = 1\n", &[]).await;
+    let out = &r5.out.stdout;
+    assert_eq!(r5.out.code, 0, "{out}{}", r5.out.stderr);
+    assert!(
+        r5.requests.iter().all(|r| !r.contains(" /h/")),
+        "{:?}",
+        r5.requests
+    );
+    assert_eq!(r5.files[".gitlab-ci.yml"], after, "the digest stays");
+    let app = rows_of(out)[0];
+    assert!(
+        app.starts_with(
+            ".gitlab-ci.yml:9  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read"
+        ),
+        "{out}"
+    );
+    assert!(app.contains(&format!("$REG/app:$TAG@{d_1}")), "{out}");
+}

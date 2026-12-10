@@ -406,7 +406,7 @@ Each lane owns one new test file and its fixtures (prefix = lane file stem).
   pushed before the conflict → the digest variant red (E's skip or no row, exit 0; plan review M1: `first_not_enabled`
   hides E's position whenever an outcome is not enabled).
   files: crates/pin-toolkit/tests/anyway_e.rs, crates/pin-toolkit/tests/fixtures/anyway_e-*/** · verify: `cargo test -p pin-toolkit --test anyway_e` && OPT0 · check: `grep -q 'fn s60_tail_variant' crates/pin-toolkit/tests/anyway_e.rs` · depends: T19
-- [ ] V1e1c.T21: E rerun (S62's shape for E; R6-2, rev. 7 H1, L1). On T15's output: a second run writes nothing,
+- [x] V1e1c.T21: E rerun (S62's shape for E; R6-2, rev. 7 H1, L1). On T15's output: a second run writes nothing,
   rows `ok (resolved anyway: unseen-include; $REG, $TAG)`, exit 0; `TAG` bumped → `--check` exits 1, a run re-pins
   digest and comment, no moved-tag reason; E off again → VD5 row, no registry request, the digest stays (rev. 7 L1
   exception). Planted: `check_cases` adds `Outcome::Unseen` to groups without a definition (D492 reverted) → second
