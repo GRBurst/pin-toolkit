@@ -1469,8 +1469,13 @@ defaults < global < group files (outermost first) < repository < env < CLI
   with `group-config-in-ci = true` in that file, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`
   or `--group-config-in-ci`. Without a named file the run notes that group
   configs need one. A loose project's own `.pin-toolkit.toml` is read in CI
-  as its repository file when the group rules do not apply (no named global
-  file, or no opt-in): the ordinary repository rules hold for it.
+  as its repository file when no global file is named, or when the named one
+  does not trust its folder (`trusted-groups` lists neither it nor a folder
+  above it): the ordinary repository rules hold for it. When the named global
+  file trusts its folder and the run does not opt in, the file is ignored,
+  with the note `group config ignored in CI (it needs group-config-in-ci and
+  a global config named with --global-config whose trusted-groups lists its
+  folder)`; with the opt-in it is read as outside CI.
 
 > **Warning:** enable `group-config-in-ci` only on runners whose folders above
 > the checkout you control. Anyone who can write a `.pin-toolkit.toml` there
