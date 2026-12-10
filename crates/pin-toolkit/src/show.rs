@@ -736,7 +736,9 @@ mod tests {
             global_file: global.map(String::from),
             repo_file: repo.map(String::from),
             repo_named: false,
-            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo)).filter(|_| repo.is_some()),
+            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo))
+                .filter(|_| repo.is_some())
+                .map_or(0..0, |i| i..i + 1),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,

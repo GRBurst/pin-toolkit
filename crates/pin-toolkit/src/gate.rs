@@ -201,11 +201,11 @@ fn origin_host(o: &Remote) -> Option<String> {
     }
 }
 
-/// The fold of `l`'s layers without the gated one (the repository's
-/// file or a trusted loose root's own file, D523): v₋.
+/// The fold of `l`'s layers without the gated ones (the repository's
+/// file, or a loose project's own files, D523, D601): v₋.
 pub fn v_minus(l: &Loaded) -> Effective {
     let below: Vec<Layer> = (l.layers.iter().enumerate())
-        .filter(|(i, _)| Some(*i) != l.gated)
+        .filter(|(i, _)| !l.gated.contains(i))
         .map(|(_, (_, layer))| layer.clone())
         .collect();
     Effective::fold(&below)
@@ -213,15 +213,18 @@ pub fn v_minus(l: &Loaded) -> Effective {
 
 /// The project's request (W, H) and W's table rows, or `None` when
 /// nothing is gated: no layer is (a named file, no repository file; a
-/// group layer never is, D523), it widens nothing, or no widened read
-/// would contact a host (P §9.10 What is gated, Request; D244, D247,
-/// D248).
+/// trusted group layer never is, D523, D601), it widens nothing, or no
+/// widened read would contact a host (P §9.10 What is gated, Request;
+/// D244, D247, D248). Every gated layer is gated together: one request
+/// per project (D602).
 pub fn request(
     l: &Loaded,
     ctx: &HostCtx,
     fields: &[SwitchField],
 ) -> Option<(Vec<&'static RemoteRead>, Request)> {
-    l.gated?;
+    if l.gated.is_empty() {
+        return None;
+    }
     let row = |n: &str| fields.iter().find(|f| f.name == n);
     let minus = v_minus(l);
     let w = widened(
@@ -434,7 +437,7 @@ pub fn apply(
             id: id.as_ref(),
             head: head(pr, l, &w, &req),
             display: &pr.display,
-            file: l.gated_file().unwrap_or_default(),
+            file: gated_names(l),
             root: root.display().to_string(),
             origin,
             w: &w,
@@ -523,15 +526,22 @@ fn why_path(g: &RunGate, why: &Why) -> String {
     }
 }
 
-/// `project {display}: {file} turns on {W} for {H}`: `{W}` in table order,
-/// `{H}` sorted, each comma-separated. Raw: the renderers escape (D273).
+/// The gated files as the line and the prompt name them (D602): names
+/// only, outermost first, comma-separated.
+fn gated_names(l: &Loaded) -> String {
+    l.gated_files().join(", ")
+}
+
+/// `project {display}: {file} turns on {W} for {H}`: `{file}` the gated
+/// files ([`gated_names`]), `{W}` in table order, `{H}` sorted, each
+/// comma-separated. Raw: the renderers escape (D273).
 fn head(pr: &Project, l: &Loaded, w: &[&RemoteRead], req: &Request) -> String {
     let names: Vec<&str> = w.iter().map(|r| r.name).collect();
     let hosts: Vec<&str> = req.hosts.iter().map(String::as_str).collect();
     format!(
         "project {}: {} turns on {} for {}",
         pr.display,
-        l.gated_file().unwrap_or_default(),
+        gated_names(l),
         names.join(", "),
         hosts.join(", "),
     )
@@ -544,7 +554,7 @@ struct Shown<'p> {
     /// The line's start ([`head`]).
     head: String,
     display: &'p str,
-    file: &'p str,
+    file: String,
     /// The identity's root and origin (unchecked without one, D274).
     root: String,
     origin: String,
@@ -562,7 +572,7 @@ fn prompt(g: &RunGate, s: &Shown, once: bool) -> Reply {
         display: s.display,
         origin: &s.origin,
         root: &s.root,
-        file: s.file,
+        file: &s.file,
         reads: s.w,
         hosts: &hosts,
     };
@@ -948,7 +958,7 @@ mod tests {
             global_file: None,
             repo_file: Some(".pin-toolkit.toml".into()),
             repo_named: false,
-            gated: layers.iter().position(|(o, _)| *o == Origin::Repo),
+            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo)).map_or(0..0, |i| i..i + 1),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,
@@ -1367,7 +1377,7 @@ mod tests {
             id: Some(&id),
             head: String::new(),
             display: ".",
-            file: ".pin-toolkit.toml",
+            file: ".pin-toolkit.toml".into(),
             root: id.root.display().to_string(),
             origin: String::new(),
             w: &w,
@@ -1457,7 +1467,7 @@ mod tests {
         let mut l = loaded(vec![layer(Origin::Repo, Some(true))]);
         assert!(request(&l, &ctx, FIXED).is_some());
         // `load_project` gates no named file and no absent one.
-        l.gated = None;
+        l.gated = 0..0;
         assert_eq!(request(&l, &ctx, FIXED), None);
     }
 
@@ -1482,6 +1492,43 @@ mod tests {
         assert_eq!(own_path_hosts(&not_allowed), hosts(&[]));
         let other = ctx("", "https://other.example/g/p.git", PRIMARY);
         assert_eq!(own_path_hosts(&other), hosts(&[]));
+    }
+
+    /// H1 (D601, D602): a loose project's own files are gated together:
+    /// v₋ drops every layer in `gated`, so a `true` in any of them widens;
+    /// a trusted group layer outside `gated` stays in v₋. The gated files
+    /// are named outermost first, each its own group file.
+    #[test]
+    fn gated_group_layers() {
+        let ctx = ctx("", ORIGIN, PRIMARY);
+        let mut l = loaded(vec![
+            layer(Origin::Global, None),
+            layer(Origin::Group, Some(false)),
+            layer(Origin::Group, Some(true)),
+            layer(Origin::Group, None),
+            layer(Origin::Env, None),
+        ]);
+        l.repo_file = None;
+        l.group_files = [
+            "../../.pin-toolkit.toml",
+            "../.pin-toolkit.toml",
+            ".pin-toolkit.toml",
+        ]
+        .map(String::from)
+        .to_vec();
+        l.gated = 2..4;
+        assert!(!v_minus(&l).own_path_api);
+        assert!(request(&l, &ctx, FIXED).is_some());
+        assert_eq!(
+            l.gated_files(),
+            ["../.pin-toolkit.toml", ".pin-toolkit.toml"]
+        );
+        assert_eq!(l.file_of(1), Some("../../.pin-toolkit.toml"));
+        // Only the root file gated (the bug): the inner `true` is in v₋.
+        l.gated = 3..4;
+        assert!(v_minus(&l).own_path_api);
+        assert_eq!(request(&l, &ctx, FIXED), None);
+        assert_eq!(l.gated_files(), [".pin-toolkit.toml"]);
     }
 
     /// P §9.10 What is gated: a `true` the global file already gives is

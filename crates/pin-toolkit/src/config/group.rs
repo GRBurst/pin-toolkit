@@ -42,8 +42,13 @@ pub struct Chain {
     /// The folders meeting conditions 1–4 and 6, outermost first, with or
     /// without a file.
     pub dirs: Vec<PathBuf>,
-    /// `dir/FILE` of the `dirs` with a file, outermost first.
+    /// `dir/FILE` of the `dirs` with a file, outermost first: trusted
+    /// group layers.
     pub files: Vec<PathBuf>,
+    /// H1 (D601): of a loose root, the files of `dirs` strictly below the
+    /// innermost `trusted-groups` entry, outermost first (taken from
+    /// `files`): the loose project's own files, like `loose`.
+    pub inner: Vec<PathBuf>,
     /// PD46: `root/FILE` as the innermost group layer of a loose root.
     pub loose: Option<PathBuf>,
     /// The files not applied, for the run's messages.
@@ -92,6 +97,17 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     // the root's repository layer, as without groups.
     let root = input.root;
     let loose = !inside && root != home && root.starts_with(home) && !probe.git(root);
+    // H1 (D601): in a loose tree the files strictly below the innermost
+    // trusted folder are the project's own, wherever the run starts.
+    let innermost = (input.trusted.iter())
+        .filter(|t| root.starts_with(t))
+        .max_by_key(|t| t.components().count());
+    if let Some(t) = innermost.filter(|_| loose) {
+        let below = |f: &PathBuf| f.parent().is_some_and(|d| d != t && d.starts_with(t));
+        if let Some(at) = chain.files.iter().position(below) {
+            chain.inner = chain.files.split_off(at);
+        }
+    }
     if loose && probe.file(root) {
         match reason(input, root) {
             None => chain.loose = Some(root.join(FILE)),
@@ -296,11 +312,12 @@ mod tests {
             want,
             "an entry trusts its subtree"
         );
-        // A trusted folder without a file is a group folder too.
+        // A trusted folder without a file is a group folder too. The root
+        // `a` is loose, so G's file below the trusted H is `inner` (D601).
         let bare = fake(&[], &["/h/H/G"]);
         let want = Chain {
             dirs: paths(&["/h/H", "/h/H/G"]),
-            files: files(&["/h/H/G"]),
+            inner: files(&["/h/H/G"]),
             ..Chain::default()
         };
         assert_eq!(run(&bare, "/h/H/G/a", &["/h/H"], LOCAL), want);
@@ -384,6 +401,8 @@ mod tests {
     ) -> Chain {
         let (ci, named, opt_in) = f;
         let mut want = Chain::default();
+        // H1 (D601): no `.git` on the levels below `$HOME`: a loose root.
+        let loose = !(home + 1..5).any(|j| git[j]);
         for k in home + 1..5 {
             // 1: a proper ancestor of the root (the root: PD46's loose
             // file); 2: strictly below `$HOME`.
@@ -418,8 +437,12 @@ mod tests {
             }
             match reason {
                 None => {
-                    if file[k] {
-                        want.files.push(dir.join(FILE));
+                    // Strictly below the (one) trusted level: the loose
+                    // project's own file (D601).
+                    match (file[k], loose && k > trusted) {
+                        (true, true) => want.inner.push(dir.join(FILE)),
+                        (true, false) => want.files.push(dir.join(FILE)),
+                        (false, _) => {}
                     }
                     want.dirs.push(dir);
                 }
@@ -542,6 +565,47 @@ mod tests {
                 "{dir}"
             );
         }
+    }
+
+    /// H1 (D601): of a loose root, the applied files strictly below the
+    /// innermost trusted folder are `inner` (outermost first); files at
+    /// that folder or above stay `files`; a repository root, a root inside
+    /// a repository or an untrusted chain has none.
+    #[test]
+    fn inner_files_of_loose_root() {
+        let all = ["/h/G", "/h/G/x", "/h/G/x/s", "/h/G/x/s/r"];
+        let fs = fake(&[], &all);
+        let root = "/h/G/x/s/r";
+        let want = |outer: &[&str], inner: &[&str]| Chain {
+            dirs: paths(&all[..3]),
+            files: files(outer),
+            inner: files(inner),
+            loose: Some(Path::new(root).join(FILE)),
+            ..Chain::default()
+        };
+        let got = run(&fs, root, &["/h/G"], LOCAL);
+        assert_eq!(got, want(&["/h/G"], &["/h/G/x", "/h/G/x/s"]));
+        let got = run(&fs, root, &["/h/G", "/h/G/x"], LOCAL);
+        assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "innermost");
+        let got = run(&fs, root, &["/h/G/x", "/h/G"], LOCAL);
+        assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "any order");
+        let got = run(&fs, root, &["/h/G", "/h/G/x/s/r"], LOCAL);
+        assert_eq!(got, want(&all[..3], &[]), "the root itself listed");
+        let ci = run(&fs, root, &["/h/G"], (true, true, true));
+        assert_eq!(ci, want(&["/h/G"], &["/h/G/x", "/h/G/x/s"]), "CI opt-in");
+        // A repository root, or a root inside one: no inner file.
+        let repo = fake(&[root], &all);
+        assert_eq!(
+            run(&repo, root, &["/h/G"], LOCAL).inner,
+            Vec::<PathBuf>::new()
+        );
+        let inside = fake(&["/h/G/x/s"], &all);
+        let got = run(&inside, root, &["/h/G"], LOCAL);
+        assert_eq!(got.files, files(&["/h/G", "/h/G/x"]));
+        assert!(got.inner.is_empty() && got.loose.is_none(), "{got:?}");
+        // Untrusted: skipped, none inner.
+        let got = run(&fs, root, &[], LOCAL);
+        assert!(got.inner.is_empty() && got.files.is_empty(), "{got:?}");
     }
 
     /// A fresh `$CARGO_MANIFEST_DIR/.tmp/<name>-<pid>/`, canonical (R7).

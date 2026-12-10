@@ -1516,6 +1516,240 @@ async fn gate_loose_trusted_group() {
     assert_eq!(fakes.hits().await, 0, "{}", out.stderr);
 }
 
+/// The H1 probe's `x/.pin-toolkit.toml` (M-G checkpoint H1): two remote
+/// switches, a trust key and a `sources` URL entry.
+const LOOSE_X: &str = "version = 1\ntrusted-registries = [\"evil.example/x\"]\n\
+                       [plugins.gitlab-ci]\napi-includes = true\napi-sources = true\n\
+                       [plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/x/y\"\n";
+
+/// H1's loose tree: `G` = `~/projects` trusted (global [`GLOBAL`],
+/// `trusted-groups`, `extra`), `G/x` without `.git` holding `x_file` and
+/// a CI file, `G/x/sub` with a CI file of its own. Returns `x` and the
+/// global file.
+fn loose_tree(home: &Path, extra: &str, x_file: &str) -> (PathBuf, PathBuf) {
+    let trusted = "trusted-groups = [\"~/projects\"]\n";
+    let global = global_toml(home, &format!("{GLOBAL}{trusted}{extra}"));
+    let x = home.join("projects/x");
+    write(&x, ".pin-toolkit.toml", x_file);
+    write(&x, ".gitlab-ci.yml", IMAGE);
+    write(&x, "sub/.gitlab-ci.yml", IMAGE);
+    (x, global)
+}
+
+/// `pin-toolkit argv` in `cwd` with `home`'s env (not CI), the fakes'
+/// GitLab request count.
+async fn run_home(cwd: &Path, argv: &[&str], home: &Path) -> (Output, usize) {
+    let vars = home_env(home, "");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut args = vec!["pin-toolkit"];
+    args.extend_from_slice(argv);
+    let fakes = Fakes::start().await;
+    let out = run_group(cwd, &args, &vars, fakes.tune()).await;
+    let hits = fakes.hits().await;
+    (out, hits)
+}
+
+/// The `config show --origin` lines of the H1 probe file's keys.
+fn probe_keys(stdout: &str) -> Vec<String> {
+    let keys = [
+        "trusted-registries",
+        "api-includes",
+        "api-sources",
+        "sources.",
+    ];
+    (stdout.lines())
+        .filter(|l| keys.iter().any(|k| l.contains(k)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// H1 (M-G checkpoint; D601, P §6.1 and §9.10 changed 2026-12-09): run
+/// from the subfolder `x/sub` of a loose tree below the trusted `G`,
+/// `x/.pin-toolkit.toml` lies strictly below the innermost trusted folder
+/// and is treated exactly like the loose root's own file (PD46, D523):
+/// gated (one `deny` line naming it, no read), its `sources` entry in the
+/// repository slot (`# repo`), its trust key applied as from `x`. Its
+/// `config show` lines equal those of the run from `x`; an explicit path
+/// from a sibling folder gates it too.
+#[tokio::test]
+async fn gate_loose_subfolder() {
+    let (_dir, home) = home_tree("gate-loose-sub");
+    let (x, global) = loose_tree(&home, DENY, LOOSE_X);
+    let sub = x.join("sub");
+    let rest = deny_rest(&global.display().to_string());
+    let (out, hits) = run_home(&sub, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: project .: ../.pin-toolkit.toml turns on api-includes, \
+         api-sources for gitlab.example.com; {rest}"
+    );
+    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+
+    // `pin-toolkit ../x/sub` from a sibling: the walked folder is the root.
+    let y = home.join("projects/y");
+    std::fs::create_dir_all(&y).unwrap();
+    let (out, hits) = run_home(&y, &["--check", "../x/sub"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    let on = "../x/.pin-toolkit.toml turns on api-includes, api-sources for gitlab.example.com";
+    assert!(lines[0].contains(on), "{}", lines[0]);
+    assert!(lines[0].ends_with(&rest), "{}", lines[0]);
+    assert_eq!(hits, 0, "{}", out.stderr);
+
+    // One file, one behaviour, whichever folder the run starts in.
+    let show = ["config", "show", "--origin"];
+    let (from_x, _) = run_home(&x, &show, &home).await;
+    let (from_sub, _) = run_home(&sub, &show, &home).await;
+    assert_eq!(from_sub.code, 0, "{}", from_sub.stderr);
+    let keys = probe_keys(&from_sub.stdout);
+    assert_eq!(keys, probe_keys(&from_x.stdout), "{}", from_sub.stdout);
+    let repo = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # repo"#;
+    let trust = r#"trusted-registries = ["evil.example/x"]  # group"#;
+    for line in [repo, trust] {
+        assert!(
+            keys.iter().any(|k| k == line),
+            "{line}: {}",
+            from_sub.stdout
+        );
+    }
+}
+
+/// H1 (D601, D593): a local `sources` path in `x/.pin-toolkit.toml` is
+/// S27's config error for the loose project run from `x/sub`, as from `x`.
+#[tokio::test]
+async fn gate_loose_subfolder_s27() {
+    let (_dir, home) = home_tree("gate-loose-sub-s27");
+    let local = "version = 1\n[plugins.gitlab-ci.sources]\n\"x/y\" = \"../../.config/glab-cli\"\n";
+    let (x, _) = loose_tree(&home, DENY, local);
+    for (cwd, file) in [
+        (x.join("sub"), "../.pin-toolkit.toml"),
+        (x, ".pin-toolkit.toml"),
+    ] {
+        let (out, hits) = run_home(&cwd, &["--check"], &home).await;
+        assert_eq!(out.code, 2, "{file}: {}", out.stderr);
+        let s27 = format!(
+            "{file}: plugins.gitlab-ci.sources.\"x/y\": local paths in \
+             [plugins.gitlab-ci.sources] are allowed only"
+        );
+        assert!(out.stderr.contains(&s27), "{file}: {}", out.stderr);
+        assert_eq!(hits, 0, "{file}: {}", out.stderr);
+    }
+}
+
+/// H1 (D601, D602): `x/sub`'s own file and `x/.pin-toolkit.toml` are both
+/// the loose project's own files: one gate line names both (names only),
+/// v₋ drops both, and in the repository slot the nearer entry wins.
+#[tokio::test]
+async fn gate_loose_subfolder_two_files() {
+    let (_dir, home) = home_tree("gate-loose-sub-two");
+    let outer = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n\
+                 [plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/outer/y\"\n";
+    let (x, global) = loose_tree(&home, DENY, outer);
+    let sub = x.join("sub");
+    let inner = "version = 1\n[plugins.gitlab-ci]\napi-sources = true\n\
+                 [plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/inner/y\"\n";
+    write(&sub, ".pin-toolkit.toml", inner);
+    let (out, hits) = run_home(&sub, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: project .: ../.pin-toolkit.toml, .pin-toolkit.toml turns on \
+         api-includes, api-sources for gitlab.example.com; {}",
+        deny_rest(&global.display().to_string())
+    );
+    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+    let (out, _) = run_home(&sub, &["config", "show", "--origin"], &home).await;
+    let want = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/inner/y"  # repo"#;
+    let sources: Vec<&str> = (out.stdout.lines())
+        .filter(|l| l.contains("sources."))
+        .collect();
+    assert_eq!(sources, [want], "{}", out.stdout);
+}
+
+/// H1 boundaries (D601): a file at the innermost trusted folder or above
+/// it stays a trusted group layer (not gated, `sources` in the trusted
+/// slot), and so does every group file of a repository below `G`.
+#[tokio::test]
+async fn gate_loose_subfolder_boundaries() {
+    let (_dir, home) = home_tree("gate-loose-sub-bounds");
+    let show = ["config", "show", "--origin"];
+    let group = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # group"#;
+    let not_gated = async |cwd: &Path, what: &str| {
+        let (out, _) = run_home(cwd, &["--check"], &home).await;
+        assert!(out.code <= 1, "{what}: {}", out.stderr);
+        assert_eq!(
+            gate_lines(&out.stderr),
+            Vec::<String>::new(),
+            "{what}: {}",
+            out.stderr
+        );
+        let (out, _) = run_home(cwd, &show, &home).await;
+        assert!(
+            out.stdout.lines().any(|l| l == group),
+            "{what}: {}",
+            out.stdout
+        );
+    };
+    // The file at `G` itself, run from `x/sub` (x has none).
+    let (x, _) = loose_tree(&home, DENY, "version = 1\n");
+    write(&home.join("projects"), ".pin-toolkit.toml", LOOSE_X);
+    not_gated(&x.join("sub"), "file at G").await;
+    // `x` listed itself: its file is at the innermost trusted folder.
+    write(&home.join("projects"), ".pin-toolkit.toml", "version = 1\n");
+    write(&x, ".pin-toolkit.toml", LOOSE_X);
+    let both = "trusted-groups = [\"~/projects\", \"~/projects/x\"]\n";
+    global_toml(&home, &format!("{GLOBAL}{both}{DENY}"));
+    not_gated(&x.join("sub"), "x listed").await;
+    // A repository below the loose tree: unchanged.
+    loose_tree(&home, DENY, LOOSE_X);
+    let r = x.join("r");
+    std::fs::create_dir_all(r.join(".git")).unwrap();
+    write(&r, ".gitlab-ci.yml", IMAGE);
+    not_gated(&r, "repository below").await;
+}
+
+/// H1 (D601; P §9.10 Prompt, Write): under `ask-once` the loose project
+/// run from `x/sub` is asked about `x/.pin-toolkit.toml` as
+/// `(root, no origin)`, and `a` writes the state-file entry keyed like a
+/// loose root: the canonical `x/sub` with `origin = ""`. The global file
+/// is unchanged.
+#[tokio::test]
+async fn gate_loose_subfolder_prompt() {
+    let (_dir, home) = home_tree("gate-loose-sub-prompt");
+    let on = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n";
+    let (x, global) = loose_tree(&home, &mode("ask-once"), on);
+    let sub = x.join("sub");
+    let before = snapshot(&global);
+    let vars = home_env(&home, "");
+    let term = ScriptedTerminal::tty(&["a"]);
+    let fakes = Fakes::start().await;
+    let p = pin_toolkit::Process {
+        args: ["pin-toolkit", "-v", "--check"].map(Into::into).to_vec(),
+        env: vars.into_iter().collect(),
+        cwd: sub.clone(),
+        git_ceiling: Some(support::ceiling()),
+        owner_check: None,
+        terminal: Some(term.clone()),
+        store_dir: None,
+    };
+    let out = pin_toolkit::execute(p, fakes.tune()).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let root = std::fs::canonicalize(&sub).unwrap();
+    let asked = format!(
+        "repository . ({}, no origin) turns on remote reads in ../.pin-toolkit.toml:",
+        root.display()
+    );
+    assert!(term.transcript().contains(&asked), "{}", term.transcript());
+    let state = home.join(".local/state/pin-toolkit/remote-reads.toml");
+    let text = std::fs::read_to_string(&state).unwrap_or_default();
+    assert!(text.contains(&root.display().to_string()), "{text}");
+    assert!(text.contains("origin = \"\""), "{text}");
+    assert!(text.contains("api-includes"), "{text}");
+    assert_eq!(snapshot(&global), before);
+}
+
 /// A trusted group `~/projects` (global config: [`GLOBAL`], `trusted-groups`,
 /// `extra`) holding `group_file`, and the repository `app` below it with
 /// origin [`ORIGIN`], a CI file and `repo_file` (M-G).
