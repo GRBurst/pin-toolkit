@@ -12,7 +12,7 @@ use super::GroupPlan;
 use super::steps;
 use crate::origin::{Composed, Failed, Part, Project};
 use crate::policy::anyway::AnywayCase;
-use crate::report::Skip;
+use crate::report::{ReasonClass, Skip};
 use crate::run::Ctx;
 
 /// The uses lent their `as_seen` composition, by use index, with the
@@ -53,9 +53,55 @@ pub(super) fn lend<T>(ctx: &Ctx, project: &mut Project<T>) -> Lent {
     lent
 }
 
+/// Row of a definition group that holds a lent use but still has a
+/// representative: case E's outcome always makes a row, so it cannot occur.
+const NO_GROUP: &str = "internal: case E use without its group";
+
 /// Gives every lent use that no pin holds its failure back (D492–D494).
-/// Stub: nothing.
-pub(super) fn settle<T>(_project: &mut Project<T>, _groups: &mut [GroupPlan], _lent: Lent) {}
+/// A lent use stays `Ok` iff a site group holds it (dissolved, pinned at
+/// its site; the guard has run) or its group has no definition and a
+/// representative (an ordinary use-site group, D492: the held pin is
+/// maintained as a use-site literal). A site group's `names` gain the
+/// names its lent uses read; so does an ordinary group's, which has no
+/// `anyway` (it is routed as an ordinary group, not as a site group).
+pub(super) fn settle<T>(project: &mut Project<T>, groups: &mut [GroupPlan], lent: Lent) {
+    let mut keep = BTreeSet::new();
+    for g in groups.iter_mut() {
+        let mine: Vec<usize> = (g.group.uses.iter().copied())
+            .filter(|u| lent.uses.contains_key(u))
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let holds = match (!g.anyway.is_empty(), g.group.def.is_some()) {
+            (true, _) => true,
+            (false, true) => {
+                // S2: only a site group looks a definition's lent use up.
+                if g.rep.is_some() && !g.dissolved {
+                    (g.rep, g.row) = (None, Some(Skip::new(ReasonClass::Error, NO_GROUP)));
+                }
+                false
+            }
+            (false, false) => g.rep.is_some(),
+        };
+        if !holds {
+            continue;
+        }
+        for &u in &mine {
+            let read = project.uses[u].value.as_ref().ok();
+            g.names
+                .extend(read.map(|c| names(project, c)).into_iter().flatten());
+        }
+        g.names.sort();
+        g.names.dedup();
+        keep.extend(mine);
+    }
+    for (u, failed) in lent.uses {
+        if !keep.contains(&u) {
+            project.uses[u].value = Err(failed);
+        }
+    }
+}
 
 /// The names of every variable `c` reads, at any depth (D489): each
 /// `Var` definition and each `Computed` name but the join's `@`. A
@@ -95,11 +141,13 @@ mod tests {
     use super::super::fake::{FakeTarget, Model, computed, var};
     use super::*;
     use crate::files::MemFiles;
+    use crate::origin::Class;
     use crate::origin::{Exceeded, Part};
     use crate::policy::anyway::{AnywayCase, AnywaySettings};
     use crate::policy::{BaseSettings, Policy, Style, Trust};
     use crate::report::ReasonClass;
     use crate::run::{ResolverEnv, UpdatePolicy};
+    use crate::share::Group;
 
     const CI: &str = "variables:\n  REG: registry.example.com/x\n  TAG: \"1.0\"\n  T2: \"2.0\"\n\
                       app:\n  image: $REG/app:$TAG\ntool:\n  image: $REG/tool:$T2\n\
@@ -260,5 +308,133 @@ mod tests {
         steps::budget(usize::MAX);
         assert_eq!(found.len(), 17);
         assert!(found.contains("D0") && found.contains("D16"));
+    }
+
+    fn group_of(
+        p: &Project<FakeTarget>,
+        def: Option<usize>,
+        uses: &[usize],
+        rep: Option<usize>,
+        anyway: &[AnywayCase],
+    ) -> GroupPlan {
+        let site = p.uses[uses[0]].at.clone();
+        let def = def.map(|d| p.defs[d].id);
+        let group = Group {
+            site,
+            def,
+            class: Class::Literal,
+            uses: uses.to_vec(),
+            mark: None,
+        };
+        GroupPlan {
+            rep,
+            anyway: anyway.to_vec(),
+            ..GroupPlan::new(group)
+        }
+    }
+
+    const E: AnywayCase = AnywayCase::UnseenInclude;
+
+    /// Every use lent, plus the failures they had.
+    fn lent_all(files: &MemFiles) -> (Project<FakeTarget>, Lent, Vec<Failed>) {
+        let mut p = model(files);
+        let before = p
+            .uses
+            .iter()
+            .map(|u| u.value.clone().unwrap_err())
+            .collect();
+        let lent = lend(&ctx(true, ""), &mut p);
+        assert!(p.uses.iter().all(|u| u.value.is_ok()));
+        (p, lent, before)
+    }
+
+    /// D488: a lent use no group holds gets its failure back: an
+    /// undissolved definition group (its E outcome made it a row), or no
+    /// group at all.
+    #[test]
+    fn settle_restores_undissolved() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let (mut p, lent, before) = lent_all(&files);
+        let mut g = vec![group_of(&p, Some(1), &[0], None, &[])];
+        g[0].row = Some(why());
+        settle(&mut p, &mut g, lent);
+        for (u, f) in before.iter().enumerate() {
+            assert_eq!(p.uses[u].value.as_ref().unwrap_err(), f, "use {u}");
+        }
+    }
+
+    /// D492: a site group holds the lent uses at its site; its dissolved
+    /// definition group does not.
+    #[test]
+    fn settle_keeps_site_group_uses() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let (mut p, lent, before) = lent_all(&files);
+        let mut dissolved = group_of(&p, Some(1), &[0], None, &[]);
+        dissolved.dissolved = true;
+        let mut g = vec![dissolved, group_of(&p, None, &[0], Some(0), &[E])];
+        settle(&mut p, &mut g, lent);
+        assert!(p.uses[0].value.is_ok());
+        assert_eq!(p.uses[1].value.as_ref().unwrap_err(), &before[1]);
+        assert_eq!(p.uses[2].value.as_ref().unwrap_err(), &before[2]);
+    }
+
+    /// D492 (R6-2): a group without a definition and with a representative
+    /// (an ordinary use-site group) keeps its lent use and notes the names
+    /// the use read, not as a site group (no `anyway`); without a
+    /// representative (the guard refused it) the use is restored (S12).
+    #[test]
+    fn settle_keeps_use_site_group() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let (mut p, lent, before) = lent_all(&files);
+        let mut g = vec![
+            group_of(&p, None, &[1], Some(1), &[]),
+            group_of(&p, None, &[2], None, &[]),
+        ];
+        settle(&mut p, &mut g, lent);
+        assert!(p.uses[1].value.is_ok());
+        assert_eq!(g[0].names, ["REG", "T2"]);
+        assert!(g[0].anyway.is_empty());
+        assert_eq!(p.uses[2].value.as_ref().unwrap_err(), &before[2]);
+        assert!(g[1].names.is_empty());
+    }
+
+    /// D493: a site group's names gain the names its lent uses read.
+    #[test]
+    fn site_group_names_include_e_names() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let (mut p, lent, _) = lent_all(&files);
+        let mut site = group_of(&p, None, &[0], Some(0), &[AnywayCase::OtherReaders, E]);
+        site.names = vec!["TAG".to_string(), "ZED".to_string()];
+        let mut g = vec![site];
+        settle(&mut p, &mut g, lent);
+        assert_eq!(g[0].names, ["REG", "TAG", "ZED"]);
+    }
+
+    /// S2: a definition group that holds a lent use and still has a
+    /// representative cannot occur (E's outcome makes a row); if it does
+    /// it is unresolved with an internal row, never looked up, and the use
+    /// is restored.
+    #[test]
+    fn guard_settle_no_rep_for_case_e_definition_group() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let (mut p, lent, before) = lent_all(&files);
+        let mut g = vec![group_of(&p, Some(1), &[0], Some(0), &[])];
+        settle(&mut p, &mut g, lent);
+        assert_eq!(g[0].rep, None);
+        let row = g[0].row.as_ref().expect("a row");
+        assert_eq!(row.class, ReasonClass::Error);
+        assert_eq!(row.text, "internal: case E use without its group");
+        assert_eq!(p.uses[0].value.as_ref().unwrap_err(), &before[0]);
+    }
+
+    /// F.3: with nothing lent, settle changes nothing.
+    #[test]
+    fn settle_without_lent_is_identity() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let mut p = model(&files);
+        let (uses, groups) = (p.uses.clone(), vec![group_of(&p, None, &[0], Some(0), &[])]);
+        let mut g = groups.clone();
+        settle(&mut p, &mut g, Lent::default());
+        assert_eq!((p.uses, g), (uses, groups));
     }
 }

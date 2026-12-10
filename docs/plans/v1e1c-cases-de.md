@@ -252,7 +252,7 @@ Acceptance:
   T0's D503 test (its expectation `None` → `Some(D)`). Planted: E pushed first → `case_e_is_last_outcome` red.
   Size ≈ 25.
   files: crates/pin-core/src/{share.rs,run/pass/decide.rs,run/pass/dissolve.rs} · verify: TC case_ && TC share && OPT0 · check: `grep -q 'fn case_e_is_last_outcome' crates/pin-core/src/share.rs` · depends: T9
-- [ ] V1e1c.T11: `unseen::settle` (D488, D492, D493; §F.3). After `guard::check`: a lent use stays `Ok` iff a site
+- [x] V1e1c.T11: `unseen::settle` (D488, D492, D493; §F.3). After `guard::check`: a lent use stays `Ok` iff a site
   group holds it (dissolved, pinned at its site, guard passed or row 61) or its group has no definition and a `rep`
   (an ordinary use-site group, R6-2: the held pin is maintained as a use-site literal); every other lent use gets its
   `Failed` back. A group with a definition, a lent use and a `rep` that is not dissolved cannot occur (E's outcome
