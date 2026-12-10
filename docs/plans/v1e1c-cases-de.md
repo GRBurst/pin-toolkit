@@ -377,6 +377,11 @@ branches and targets.
   JSON never carried it (locked by `report_json_ignores_var_notes_and_names`).
   RED: `e_row_names_are_clipped` (74 chars, want 65), `suffix_resolved_anyway_caps_names` (`$D, $E` listed).
   files: crates/pin-core/src/{run/pass/rows.rs,report.rs} · verify: TC rows && TC report && OPT0 · check: `grep -q 'fn suffix_resolved_anyway_caps_names' crates/pin-core/src/report.rs` · depends: T18b
+- [x] V1e1c.T18f: Fix — `unseen::lend` moves `as_seen` into the lent `Ok` instead of cloning it; `settle` moves it
+  back into the failure it restores (security review N: no second copy while `Lent` lives). The `ignore` pattern that
+  hides a lent use's VD5 row stays (D618, the user's choice). RED: `lend_gives_the_composition_and_keeps_the_failure`
+  (the kept failure still had `as_seen`); `settle_restores_undissolved` locks the round trip.
+  files: crates/pin-core/src/run/pass/unseen.rs, docs/plans/v1e1c-cases-de.md · verify: TC unseen && OPT0 · check: `grep -q '| D618 |' docs/plans/v1e1c-cases-de.md` · depends: T18e
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).
@@ -658,6 +663,7 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | D613 | No group row when every member is a restored lent use and the row is the group's `Outcome::Unseen` skip | with E off no such group forms (VD5 uses are `Err`), so only the uses' VD5 rows show; no second VD5 text at the definition (plan review L4) | the row at the definition (duplicate, misleading) |
 | D614 | Step 7 (`post::check`) compares a use that `settle` keeps lent (`unseen::settle` returns them; `Reads.lent`) by the second model's `as_seen` composition (`post.rs` `seen`) | the second model is the plugin's: the include is still unread, so it fails the use again (VD5) and every case E pin was blocked `internal: edit changes another reference` (S60 red, T15a) | lend the second model (`unseen::lend` needs `ctx`, and lending a use `settle` gave its failure back would fail it the other way); compare only failures (would accept a pin whose composition changed) |
 | D615 | `unseen::lend` lends a use that reads no name (a literal-only composition) only when E's key is `true` (`Policy::anyway_all`); a regex key never lends it | D489 says "every name … enabled": for an empty name set that is vacuous, and no name of the use was matched (checkpoint M2) | lend it under any E setting (`all` over no names; the row would say `resolved anyway: unseen-include` with no name matched) |
+| D618 | An `ignore` pattern that matches a lent use's `as_seen` composition drops the use (`decide::dropped` reads the lent `Ok`), so its VD5 `include … is not read` row is not shown (security review T18f) | the user's choice: an ignore states the user's intent for that image, and the composition E shows is the one the plugin saw; nothing is pinned or looked up for it | match only `ignore_key` for lent uses, or keep the VD5 row for an ignored lent use (as D611 does for `with_target`) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1c)")
 

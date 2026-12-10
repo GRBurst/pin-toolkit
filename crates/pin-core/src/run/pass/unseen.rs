@@ -15,7 +15,8 @@ use crate::report::{ReasonClass, Skip};
 use crate::run::Ctx;
 
 /// The uses lent their `as_seen` composition, by use index, with the
-/// failure they had (D488).
+/// failure they had (D488); its `as_seen` lives in the lent `Ok` until
+/// `settle` moves it back (T18f).
 #[derive(Debug, Default)]
 pub(super) struct Lent {
     uses: BTreeMap<usize, Failed>,
@@ -47,8 +48,12 @@ pub(super) fn lend<T>(ctx: &Ctx, project: &mut Project<T>) -> Lent {
         if !read.iter().all(enabled) || (read.is_empty() && !ctx.policy().anyway_all(case)) {
             continue;
         }
-        let lend = Ok(c.clone());
-        if let Err(failed) = std::mem::replace(&mut project.uses[u].value, lend) {
+        // T18f: the composition moves into `Ok`; `settle` moves it back.
+        let value = &mut project.uses[u].value;
+        if let Err(f) = value
+            && let Some(c) = f.as_seen.take()
+            && let Err(failed) = std::mem::replace(value, Ok(c))
+        {
             lent.uses.insert(u, failed);
         }
     }
@@ -105,8 +110,11 @@ pub(super) fn settle<T>(
         g.names.dedup();
         keep.extend(mine);
     }
-    for (u, failed) in lent.uses {
+    for (u, mut failed) in lent.uses {
         if !keep.contains(&u) {
+            if let Ok(c) = &mut project.uses[u].value {
+                failed.as_seen = Some(std::mem::take(c));
+            }
             project.uses[u].value = Err(failed);
         }
     }
@@ -258,7 +266,9 @@ mod tests {
     }
 
     /// D488: a lent use is `Ok` with its `as_seen` composition, and the
-    /// lent map keeps its failure for `settle`.
+    /// lent map keeps its failure for `settle`. T18f: the composition is
+    /// moved, not copied: the kept failure has no `as_seen` until `settle`
+    /// gives it back (`settle_restores_undissolved`).
     #[test]
     fn lend_gives_the_composition_and_keeps_the_failure() {
         let files = MemFiles::new().run("ci.yml", CI);
@@ -267,7 +277,11 @@ mod tests {
         let lent = lend(&ctx(true, ""), &mut p);
         assert_eq!(lent_uses(&lent), [0, 1, 2]);
         assert_eq!(p.uses[0].value.as_ref().ok(), before.as_seen.as_ref());
-        assert_eq!(lent.uses[&0], before);
+        let moved = Failed {
+            as_seen: None,
+            ..before
+        };
+        assert_eq!(lent.uses[&0], moved);
     }
 
     /// Opt-in: every key off lends nothing.
