@@ -1107,7 +1107,7 @@ control them arrive in this version. What a run prints changes:
 
 **Behaviour changes (V1e-1c).** Resolve anyway cases D and E are live.
 With every `[pin.resolve-anyway]` key off, a run changes in two ways only:
-the rows of the first item below, and the tab-retry charge of the last item.
+the rows of *Aliases at include entries* and the tab-retry charge of *Tab retries*.
 What else a run prints changes:
 
 - **Case D (a definition in a followed file).** With `followed-definition`

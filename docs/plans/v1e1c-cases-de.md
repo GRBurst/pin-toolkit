@@ -520,6 +520,8 @@ open A3.
   `tab_retries_share_the_path_budget` (two followed files fit, the third is `TooLarge`); e2e `tab_retries_share_the_budget`
   marked `#[ignore = "release"]` (precedent `budget_memory.rs`).
   files: crates/pin-gitlab-ci/src/pipeline/load.rs, crates/pin-toolkit/tests/anyway_residuals.rs, docs/plans/v1e1c-cases-de.md · verify: TG tab_retries_share && TT anyway_residuals && OPT0 · check: `grep -q 'fn tab_retries_share_the_path_budget' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T34
+- [x] V1e1c.T34b: README keys-off sentence names the right items (README.md:1110; final review #1).
+  files: README.md, docs/plans/v1e1c-cases-de.md · verify: TT readme_keys && bash scripts/check-readme-anchors.sh · check: `grep -q 'rows of \*Aliases at include entries\* and the tab-retry' README.md` · depends: T34
 
 ## Design notes (not router tasks; read first)
 
