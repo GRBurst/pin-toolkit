@@ -330,6 +330,42 @@ mod tests {
         assert_eq!(l.paths, 0);
     }
 
+    /// T34e (D498; S9): a followed file whose walk retries past a tab
+    /// charges the bytes it parsed to the shared path budget, so the files
+    /// past the budget are `TooLarge`. The ms-level twin of the e2e
+    /// `tab_retries_share_the_budget` (release-only: it parses 256 MiB).
+    #[test]
+    fn tab_retries_share_the_path_budget() {
+        let max = pin_core::yaml::MAX_PATH_BYTES;
+        let mut text = format!("v: \"{}\"\n", "a".repeat(64 << 10));
+        for k in 1..=20 {
+            text.push_str(&format!("k{k}:\tx\n"));
+        }
+        let mut one = max;
+        pin_core::yaml::tree_within(&text, &mut one).unwrap();
+        let one = max - one;
+        let base = MemFiles::new().run("a.yml", "job: {}\n");
+        let e = |file: &str| External::Project {
+            host: "h".into(),
+            project: "g/p".into(),
+            git_ref: None,
+            file: file.into(),
+        };
+        let mut files = Followed::new(&base);
+        for n in 0..3 {
+            let rel = format!("g/p:f{n}.yml");
+            files.insert(e(&format!("f{n}.yml")), false, &rel, Ok(text.clone().into()));
+        }
+        let mut l = Loader::new(&files);
+        l.paths = 2 * one + 1;
+        for n in 0..2 {
+            let alt = [e(&format!("f{n}.yml"))];
+            assert!(matches!(l.load_followed(&alt, false), Some(Ok(_))), "f{n}");
+        }
+        let third = l.load_followed(&[e("f2.yml")], false);
+        assert_eq!(third.unwrap().unwrap_err(), LoadError::TooLarge);
+    }
+
     #[test]
     fn load_errors() {
         let files = MemFiles::new()

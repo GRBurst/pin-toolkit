@@ -516,6 +516,10 @@ open A3.
   `x1_alias_does_not_clear_shared_line` (both shapes keep `shared_line == false`). `discover.rs` collects the alias rows
   in `alias_rows`, runs the count, then extends and sorts.
   files: crates/pin-gitlab-ci/src/discover.rs, docs/plans/v1e1c-cases-de.md · verify: TG x1_alias && OPT0 · check: `grep -q 'alias_rows' crates/pin-gitlab-ci/src/discover.rs` · depends: T34
+- [x] V1e1c.T34e: tab retries share the path budget, ms-level (D498; final review #1). `pipeline/load.rs`
+  `tab_retries_share_the_path_budget` (two followed files fit, the third is `TooLarge`); e2e `tab_retries_share_the_budget`
+  marked `#[ignore = "release"]` (precedent `budget_memory.rs`).
+  files: crates/pin-gitlab-ci/src/pipeline/load.rs, crates/pin-toolkit/tests/anyway_residuals.rs, docs/plans/v1e1c-cases-de.md · verify: TG tab_retries_share && TT anyway_residuals && OPT0 · check: `grep -q 'fn tab_retries_share_the_path_budget' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T34
 
 ## Design notes (not router tasks; read first)
 

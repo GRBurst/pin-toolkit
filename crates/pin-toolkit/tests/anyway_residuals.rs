@@ -226,6 +226,7 @@ fn served_files(body: String) -> &'static [Served] {
 /// one such file measured with `yaml::tree_within`, not a literal. Each
 /// file is read once (one Files API request); the wall time is §J's.
 #[tokio::test]
+#[ignore = "release"]
 async fn tab_retries_share_the_budget() {
     use pin_core::yaml::{MAX_PATH_BYTES, tree_within};
     let body = tabbed_body();
