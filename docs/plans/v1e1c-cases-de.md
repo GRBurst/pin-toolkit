@@ -372,6 +372,11 @@ branches and targets.
   `$T`, untrusted host): green on the unfixed code because `recorded_tag` drops it; with the plant `recorded_tag` reads
   `f.seen()` for `Err` it is red (`(0, 1)`: one `resolve_use`), and the filter turns it green with the plant in place.
   files: crates/pin-core/src/run/pass/{stale.rs,guard.rs} · verify: TC stale && TC guard && OPT0 · check: `grep -q 'fn may_look_up_failed_followed_text_refused' crates/pin-core/src/run/pass/stale.rs` · depends: T17d
+- [x] V1e1c.T18e: Fix — E's name list is bounded (security review N). `rows::site_keys` clips each name to `NAME_MAX`;
+  `report::suffix` caps the list like `uses` (three, then `… +{n} more`). `VarKeys.names` is `#[serde(skip)]`, so the
+  JSON never carried it (locked by `report_json_ignores_var_notes_and_names`).
+  RED: `e_row_names_are_clipped` (74 chars, want 65), `suffix_resolved_anyway_caps_names` (`$D, $E` listed).
+  files: crates/pin-core/src/{run/pass/rows.rs,report.rs} · verify: TC rows && TC report && OPT0 · check: `grep -q 'fn suffix_resolved_anyway_caps_names' crates/pin-core/src/report.rs` · depends: T18b
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).

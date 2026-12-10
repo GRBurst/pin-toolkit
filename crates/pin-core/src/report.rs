@@ -411,10 +411,16 @@ impl Report {
 /// The human suffix of a variable group's row (V §8, VD30; D402):
 /// `  ($NAME used at {file}:{line}[, …])`, at most three sites, then
 /// `, … +{n} more`. `None` without a variable or without use sites. The
-/// name and the files are repository text: [`escape`]d.
+/// name and the files are repository text: [`escape`]d. A resolve-anyway
+/// row lists the names it read, capped the same way (T18e).
 fn suffix(v: &VarKeys) -> Option<String> {
+    const SHOWN: usize = 3;
     if !v.resolved_anyway.is_empty() {
-        let names: Vec<String> = v.names.iter().map(|n| format!("${}", escape(n))).collect();
+        let name = |n: &String| format!("${}", escape(n));
+        let mut names: Vec<String> = v.names.iter().take(SHOWN).map(name).collect();
+        if v.names.len() > SHOWN {
+            names.push(format!("… +{} more", v.names.len() - SHOWN)); // T18e
+        }
         let names = if names.is_empty() {
             String::new()
         } else {
@@ -423,7 +429,6 @@ fn suffix(v: &VarKeys) -> Option<String> {
         let keys = v.resolved_anyway.join(", ");
         return Some(format!("  (resolved anyway: {keys}{names})"));
     }
-    const SHOWN: usize = 3;
     let name = v.variable.as_deref().filter(|_| !v.uses.is_empty())?;
     let site = |u: &UseAt| format!("{}:{}", escape(&u.file), u.line);
     let mut sites: Vec<String> = v.uses.iter().take(SHOWN).map(site).collect();
@@ -1584,6 +1589,20 @@ mod tests {
         };
         let want =
             "  (resolved anyway: different-artifacts, other-readers; $SVC_VERSION, $A\\u{1b}B)";
+        assert_eq!(suffix(&v).as_deref(), Some(want));
+    }
+
+    /// T18e (security N): the names list is capped like `uses`: three,
+    /// then `… +{n} more`.
+    #[test]
+    fn suffix_resolved_anyway_caps_names() {
+        let v = VarKeys {
+            variable: None,
+            uses: Vec::new(),
+            resolved_anyway: vec!["unseen-include"],
+            names: ["A", "B", "C", "D", "E"].map(String::from).to_vec(),
+        };
+        let want = "  (resolved anyway: unseen-include; $A, $B, $C, … +2 more)";
         assert_eq!(suffix(&v).as_deref(), Some(want));
     }
 }

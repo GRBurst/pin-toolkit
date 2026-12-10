@@ -246,7 +246,8 @@ fn site_keys(gp: &GroupPlan, status: Status) -> Option<VarKeys> {
     }
     cases.sort();
     cases.dedup();
-    let mut names = gp.names.clone();
+    // T18e: names are repository text, cut like a variable name.
+    let mut names: Vec<String> = gp.names.iter().map(|n| clip(n, NAME_MAX)).collect();
     names.sort();
     names.dedup();
     Some(VarKeys {
@@ -1319,6 +1320,28 @@ mod tests {
         let keys = row.var.expect("keys");
         assert_eq!(keys.resolved_anyway, vec!["unseen-include"]);
         assert!(keys.names.is_empty());
+    }
+
+    /// T18e (security N): a name read under case E is repository text: it
+    /// is cut at `NAME_MAX` chars like a variable name.
+    #[test]
+    fn e_row_names_are_clipped() {
+        let text = "a:\n  image: reg/lit:1.0\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "reg/lit:1.0");
+        m.use_ok("image", at.clone(), "a", vec![m.lit(&at)]);
+        let p = m.build();
+        let end = text.find("reg/lit:1.0").unwrap() + "reg/lit:1.0".len();
+        let mut gp = plans(&p);
+        gp[0].names = vec!["N".repeat(NAME_MAX + 10)];
+        gp[0].unseen = true;
+        let routed = pinned(0, FileId(0), end);
+        let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
+        let names = row.var.expect("keys").names;
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].chars().count(), NAME_MAX + 1);
+        assert!(names[0].ends_with('…'));
     }
 
     /// V1d3.T18: a dissolved group has no row of its own; its uses belong
