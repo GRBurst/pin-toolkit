@@ -263,7 +263,7 @@ Acceptance:
   `site_group_names_include_e_names`, `guard_settle_no_rep_for_case_e_definition_group`. Stub: T3's. Planted: settle
   restores nothing → `settle_restores_undissolved` red. Size ≈ 45.
   files: crates/pin-core/src/run/pass/unseen.rs · verify: TC settle_ && TC guard_settle && OPT0 · check: `grep -q 'fn settle_restores_undissolved' crates/pin-core/src/run/pass/unseen.rs` · depends: T10
-- [ ] V1e1c.T12: Rows and notes of a restored use (D494; V §5.4 step 4a "its E-use keeps VD5's skip row at the use
+- [x] V1e1c.T12: Rows and notes of a restored use (D494; V §5.4 step 4a "its E-use keeps VD5's skip row at the use
   site and the group's row is that of its first outcome that is not enabled"). `rows.rs` `group` (l.138–216): members
   whose value is `Err` (only restored lent uses can be) are skipped for `first` and the run-file site; when every member
   is `Err`, `first` falls back to the first member and the reference to the token written at the group's site (plan

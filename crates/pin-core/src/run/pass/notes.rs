@@ -133,7 +133,8 @@ pub(crate) fn notes<P: Plugin>(
     for g in groups {
         for &u in &g.group.uses {
             looked[u] |= g.rep.is_some();
-            if !g.dissolved && row[u].is_none() {
+            // D494: a restored lent use (`Err`) keeps its own VD5 reason.
+            if !g.dissolved && row[u].is_none() && project.uses[u].value.is_ok() {
                 row[u] = g.row.as_ref();
             }
         }
@@ -418,6 +419,36 @@ mod tests {
         let gs = groups_of(&p, &states);
         let want = vec![note(2, "APP", "no pin")];
         assert_eq!(run_notes(&files, &p, &states, &gs), want);
+    }
+
+    /// D494: a lent use restored to its VD5 failure is noted with that
+    /// reason, not with the row of the group that held it.
+    #[test]
+    fn notes_keep_vd5_for_restored() {
+        let files = MemFiles::new().run("ci.yml", APP_DEF);
+        let mut m = Model::over(&files);
+        let app_at = m.site("ci.yml", "\"1.0\"");
+        let lit = m.lit(&app_at);
+        let app = m.def("APP", app_at.clone(), "global");
+        let at = m.site("ci.yml", "$APP");
+        let vd5 = Skip::new(ReasonClass::Follow, "include x is not read");
+        let u = m.use_unseen("image", at, "a", vd5, vec![var(app, vec![lit])]);
+        let p = m.build();
+        let states = states_of(1);
+        let group = crate::share::Group {
+            site: app_at,
+            def: Some(app),
+            class: crate::origin::Class::Variable,
+            uses: vec![u],
+            mark: None,
+        };
+        let mut gp = GroupPlan::new(group);
+        gp.row = Some(Skip::new(
+            ReasonClass::Shared,
+            "$APP is also used elsewhere",
+        ));
+        let want = vec![note(2, "APP", "include x is not read")];
+        assert_eq!(run_notes(&files, &p, &states, &[gp]), want);
     }
 
     /// VD68: an undefined name is noted once, at the first use (project

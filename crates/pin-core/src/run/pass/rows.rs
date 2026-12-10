@@ -9,6 +9,7 @@ use crate::edit::{self, Splice};
 use crate::files::ProjectFile;
 use crate::origin::{DefId, FileId, Project, Site};
 use crate::plugin::{Finding, ProjectFiles};
+use crate::policy::anyway::AnywayCase;
 use crate::report::{Notice, ReasonClass, Skip, Status, UseAt, VarKeys};
 use crate::share::{NAME_MAX, Outcome, TEXT_MAX, clip};
 use crate::text::LineIndex;
@@ -146,17 +147,30 @@ fn group<T>(
     }
     let fate = fate(gp, routed)?;
     let g = &gp.group;
-    let first = &project.uses[*g.uses.first()?];
+    // D494: a restored lent use (`Err`) keeps its VD5 row at its own site;
+    // the group's row sits at a member that was not restored.
+    let live = |&&i: &&usize| project.uses[i].value.is_ok();
+    let all_restored = !g.uses.iter().any(|&i| project.uses[i].value.is_ok());
+    let unseen = |o: &Outcome| matches!(o, Outcome::Unseen(s) if Some(s) == gp.row.as_ref());
+    if all_restored && (g.def.is_none() || gp.outcomes.iter().any(unseen)) {
+        return None; // D613: the uses' own rows stand
+    }
+    let first = &project.uses[*g.uses.iter().find(live).or(g.uses.first())?];
     let at_site = table.in_run(g.site.file);
     let site = if at_site {
         &g.site
     } else {
         let run = |&&i: &&usize| table.in_run(project.uses[i].at.file);
-        &project.uses[*g.uses.iter().find(run)?].at
+        let members = g.uses.iter().filter(live);
+        let found = members.clone().find(run);
+        &project.uses[*found.or_else(|| g.uses.iter().find(run))?].at
     };
     // D502: a group not looked up shows followed text as written.
     let looked_up = matches!(fate, Fate::Routed(_));
-    let composed = || first.value.as_ref().map(|c| c.text()).unwrap_or_default();
+    let composed = || match all_restored {
+        true => table.token(site).to_string(),
+        false => first.value.as_ref().map(|c| c.text()).unwrap_or_default(),
+    };
     let reference = guard::shown(first, table.files, looked_up).or_text(composed);
     let old = table.token(site);
     let mut f = base(first.kind, site.line, &reference, old);
@@ -196,7 +210,7 @@ fn group<T>(
             }
         }
     }
-    let var = if gp.anyway.is_empty() {
+    let var = if gp.anyway.is_empty() && gp.names.is_empty() {
         var_keys(project, gp, site, table)
     } else {
         site_keys(gp, f.status)
@@ -221,7 +235,12 @@ fn site_keys(gp: &GroupPlan, status: Status) -> Option<VarKeys> {
     if !matches!(status, Status::Pinned | Status::Ok) {
         return None;
     }
+    // D492: an ordinary use-site group maintained under case E has names
+    // and no `anyway` (settle); it is routed as an ordinary group.
     let mut cases = gp.anyway.clone();
+    if cases.is_empty() {
+        cases.push(AnywayCase::UnseenInclude);
+    }
     cases.sort();
     cases.dedup();
     let mut names = gp.names.clone();
@@ -1122,6 +1141,173 @@ mod tests {
         let skipped = group(&p, &gp[0], None, &mut Table::new(&files)).unwrap().1;
         assert_eq!(skipped.finding.status, Status::Skipped);
         assert_eq!(skipped.var, None);
+    }
+
+    const E_CI: &str =
+        "variables:\n  TAG: \"1.0\"\na:\n  image: reg/app:$TAG\nb:\n  image: reg/api:$TAG\n";
+    const E_USES: &str = "a:\n  image: reg/app:$TAG\nb:\n  image: reg/api:$TAG\n";
+
+    fn e_why() -> Skip {
+        Skip::new(ReasonClass::Follow, "include x is not read")
+    }
+
+    /// Case E (D494): `TAG` defined in `def_file`, read by a restored lent
+    /// use (index 0, `Err`: its VD5 failure) and an ordinary one (1), or
+    /// by the restored one alone. The group of the definition holds both.
+    fn e_model(
+        files: &MemFiles,
+        def_file: &str,
+        ordinary: bool,
+    ) -> (Project<FakeTarget>, GroupPlan) {
+        let mut m = Model::over(files);
+        let def_at = m.site(def_file, "\"1.0\"");
+        let lit = m.lit(&def_at);
+        let d = m.def("TAG", def_at.clone(), "global");
+        let parts = vec![var(d, vec![lit.clone()])];
+        let a = m.site("ci.yml", "reg/app:$TAG");
+        let mut uses = vec![m.use_unseen("image", a, "a", e_why(), parts.clone())];
+        if ordinary {
+            let b = m.site("ci.yml", "reg/api:$TAG");
+            uses.push(m.use_ok("image", b, "b", parts));
+        }
+        let group = crate::share::Group {
+            site: def_at,
+            def: Some(DefId(0)),
+            class: Class::Variable,
+            uses,
+            mark: None,
+        };
+        (m.build(), GroupPlan::new(group))
+    }
+
+    fn also_used() -> Skip {
+        Skip::new(
+            ReasonClass::Shared,
+            "$TAG is also used at ci.yml:9 (pushed by script:)",
+        )
+    }
+
+    /// D494: a group with a restored (`Err`) member and an ordinary one
+    /// shows the ordinary member's reference at its definition, and the
+    /// restored use keeps its own VD5 row at its use site.
+    #[test]
+    fn restored_e_use_keeps_vd5_row() {
+        let files = MemFiles::new().run("ci.yml", E_CI);
+        let (p, mut gp) = e_model(&files, "ci.yml", true);
+        gp.outcomes = vec![Outcome::AlsoUsed(also_used())];
+        gp.row = Some(also_used());
+        let mut t = Table::new(&files);
+        let (file, row) = group(&p, &gp, None, &mut t).expect("a row");
+        assert_eq!(
+            (file, row.finding.line, row.finding.status),
+            (FileId(0), 1, Status::Skipped)
+        );
+        assert_eq!(
+            row.finding.reference, "1.0",
+            "the ordinary member's, not the restored use's"
+        );
+        let out = assemble(
+            &p,
+            &[],
+            &[gp],
+            Merged {
+                routed: Vec::new(),
+                per_file: BTreeMap::new(),
+            },
+            &files,
+            &BTreeMap::new(),
+        );
+        let rows = out.files[&FileId(0)].as_ref().unwrap();
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.finding.line,
+                    r.finding.reason.as_deref().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            texts.contains(&(3, "include x is not read".to_string())),
+            "{texts:?}"
+        );
+        assert_eq!(
+            rows.len(),
+            2,
+            "the group row and the restored use's: {texts:?}"
+        );
+    }
+
+    /// D494: a definition outside the run files puts the group's row at its
+    /// first use in a run file that is not restored.
+    #[test]
+    fn group_row_at_definition_not_at_restored_use() {
+        let files = MemFiles::new()
+            .run("ci.yml", E_USES)
+            .repo("ctx.yml", "variables:\n  TAG: \"1.0\"\n");
+        let (p, mut gp) = e_model(&files, "ctx.yml", true);
+        gp.row = Some(also_used());
+        let mut t = Table::new(&files);
+        let (file, row) = group(&p, &gp, None, &mut t).expect("a row");
+        assert_eq!(file, FileId(0));
+        assert_eq!(
+            row.finding.line, 3,
+            "use b (line 4), not the restored use a (line 2)"
+        );
+    }
+
+    /// L4: every member restored and a definition: the group keeps its row
+    /// at the definition (S60's script-reader variant), reference = the
+    /// token written there.
+    #[test]
+    fn all_restored_definition_group_keeps_row() {
+        let files = MemFiles::new().run("ci.yml", E_CI);
+        let (p, mut gp) = e_model(&files, "ci.yml", false);
+        gp.outcomes = vec![Outcome::AlsoUsed(also_used())];
+        gp.row = Some(also_used());
+        let (file, row) = group(&p, &gp, None, &mut Table::new(&files)).expect("a row");
+        assert_eq!(
+            (file, row.finding.line, row.finding.status),
+            (FileId(0), 1, Status::Skipped)
+        );
+        assert_eq!(row.finding.reference, "1.0");
+        assert_eq!(row.var.and_then(|v| v.variable).as_deref(), Some("TAG"));
+    }
+
+    /// D613: no group row when every member is restored and the row is the
+    /// group's own E skip; none for a group with no definition either (its
+    /// uses' rows stand).
+    #[test]
+    fn unseen_only_row_not_repeated_at_definition() {
+        let files = MemFiles::new().run("ci.yml", E_CI);
+        let (p, mut gp) = e_model(&files, "ci.yml", false);
+        gp.outcomes = vec![Outcome::Unseen(e_why())];
+        gp.row = Some(e_why());
+        assert!(group(&p, &gp, None, &mut Table::new(&files)).is_none());
+        let (p, mut gp) = e_model(&files, "ci.yml", false);
+        (gp.group.def, gp.group.site) = (None, p.uses[0].at.clone());
+        gp.row = Some(also_used());
+        assert!(group(&p, &gp, None, &mut Table::new(&files)).is_none());
+    }
+
+    /// D492: an ordinary use-site group maintained under case E (names, no
+    /// `anyway`) says `unseen-include` and the names its use read.
+    #[test]
+    fn ordinary_e_group_row_has_unseen_suffix() {
+        let text = "a:\n  image: reg/lit:1.0\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let mut m = Model::over(&files);
+        let at = m.site("ci.yml", "reg/lit:1.0");
+        m.use_ok("image", at.clone(), "a", vec![m.lit(&at)]);
+        let p = m.build();
+        let end = text.find("reg/lit:1.0").unwrap() + "reg/lit:1.0".len();
+        let mut gp = plans(&p);
+        gp[0].names = vec!["REG".to_string()];
+        let routed = pinned(0, FileId(0), end);
+        let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
+        let keys = row.var.expect("keys");
+        assert_eq!(keys.resolved_anyway, vec!["unseen-include"]);
+        assert_eq!(keys.names, vec!["REG".to_string()]);
     }
 
     /// V1d3.T18: a dissolved group has no row of its own; its uses belong
