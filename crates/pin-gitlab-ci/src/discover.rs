@@ -361,7 +361,9 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         );
     }
     // D497 (X1): an alias at an include entry or at a component path has no
-    // editable position of its own: a row per alias, never expanded.
+    // editable position of its own: a row per alias, never expanded. The rows
+    // join `out` after the `shared_line` count (D619): they are not siblings.
+    let mut alias_rows = Vec::new();
     for node in &nodes {
         let Node::Alias { path, span, .. } = node else {
             continue;
@@ -376,7 +378,7 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             },
             _ => continue,
         };
-        out.push(PinTarget::Unsupported {
+        alias_rows.push(PinTarget::Unsupported {
             kind,
             line: lines.line_of(span.start),
             start: span.start,
@@ -385,7 +387,6 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             reason: crate::project::NO_TARGET,
         });
     }
-    out.sort_by_key(|t| (t.line(), t.start()));
     // D97: a chart directly under a literal `helm push` destination of the
     // same file is built by this pipeline: never pinned.
     for t in &mut out {
@@ -416,6 +417,8 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             *shared_line = per_line[line] > 1;
         }
     }
+    out.extend(alias_rows);
+    out.sort_by_key(|t| (t.line(), t.start()));
     Ok(out)
 }
 
@@ -2134,6 +2137,29 @@ mod tests {
         ];
         for text in texts {
             assert_eq!(alias_targets(text), [], "{text}");
+        }
+    }
+
+    /// T34a: an X1 alias row on a line does not count as a sibling target,
+    /// so a pinned include ref keeps its trailing version comment (D619).
+    #[test]
+    fn x1_alias_does_not_clear_shared_line() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let texts = [
+            format!(".d: &d {{file: /x.yml}}\ninclude:\n  - {{project: g/p, ref: {sha}, <<: *d}}  # v1.2.3\n"),
+            format!(".e: &e {{project: g/p, ref: {sha}, file: /x.yml}}\ninclude: [{{project: g/p, ref: {sha}, file: /x.yml}}, *e]  # v1.2.3\n"),
+        ];
+        for text in texts {
+            let refs: Vec<bool> = discover(&text)
+                .unwrap()
+                .iter()
+                .filter_map(|t| match t {
+                    PinTarget::IncludeRef { shared_line, .. } => Some(*shared_line),
+                    _ => None,
+                })
+                .collect();
+            assert!(!refs.is_empty(), "no IncludeRef in {text}");
+            assert_eq!(refs, vec![false; refs.len()], "{text}");
         }
     }
 

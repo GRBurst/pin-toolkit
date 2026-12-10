@@ -382,6 +382,7 @@ branches and targets.
   hides a lent use's VD5 row stays (D618, the user's choice). RED: `lend_gives_the_composition_and_keeps_the_failure`
   (the kept failure still had `as_seen`); `settle_restores_undissolved` locks the round trip.
   files: crates/pin-core/src/run/pass/unseen.rs, docs/plans/v1e1c-cases-de.md · verify: TC unseen && OPT0 · check: `grep -q '| D618 |' docs/plans/v1e1c-cases-de.md` · depends: T18e
+| D619 | X1 alias rows (D497) join `discover`'s targets after the `shared_line` count, so an alias on a pinned include or component line is not a sibling target: its version comment stays checked and bumped (T34a) | an alias row has no position to pin, so it must not switch off the M4b-2 comment rule of its line; keys off, BA's rule holds (final review, T34a) | count the alias rows too (the default run then skips the comment checks of such lines) or filter them by `NO_TARGET` (`project.rs` uses it too) |
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).
@@ -511,6 +512,10 @@ open A3.
   against this plan, the spec rows of §E and main's brief. Output `$RD/final-review-1.md`; fixes `T34a…` (RED first,
   spot check each).
   files: — · verify: verdict approve · check: — · depends: T33
+- [x] V1e1c.T34a: X1 alias rows after the `shared_line` count (D619; final review #1). RED: `discover` test
+  `x1_alias_does_not_clear_shared_line` (both shapes keep `shared_line == false`). `discover.rs` collects the alias rows
+  in `alias_rows`, runs the count, then extends and sorts.
+  files: crates/pin-gitlab-ci/src/discover.rs, docs/plans/v1e1c-cases-de.md · verify: TG x1_alias && OPT0 · check: `grep -q 'alias_rows' crates/pin-gitlab-ci/src/discover.rs` · depends: T34
 
 ## Design notes (not router tasks; read first)
 
