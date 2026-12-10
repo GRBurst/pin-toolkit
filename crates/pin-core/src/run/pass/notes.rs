@@ -134,7 +134,7 @@ pub(crate) fn notes<P: Plugin>(
         for &u in &g.group.uses {
             looked[u] |= g.rep.is_some();
             // D494: a restored lent use (`Err`) keeps its own VD5 reason.
-            if !g.dissolved && row[u].is_none() && project.uses[u].value.is_ok() {
+            if !g.dissolved && row[u].is_none() {
                 row[u] = g.row.as_ref();
             }
         }
