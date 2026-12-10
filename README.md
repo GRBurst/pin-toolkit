@@ -1152,8 +1152,8 @@ What else a run prints changes:
   editable position: the value comes from an anchor or !reference)`, also in
   a default run. Before, it had no row.
 - **Tab retries.** A failed YAML walk charges the bytes it parsed to the
-  pass's shared tab-retry budget (64 MiB). A run changes only at that budget's
-  edge: a pipeline of many slow-to-parse followed files ends sooner, with
+  project's shared key-path budget (256 MiB); the tab-retry budget stays 64
+  MiB per file. A run changes only at that budget's edge: a pipeline of many slow-to-parse followed files ends sooner, with
   `could not be read (…)` rows.
 
 **CI variables are resolved.** A reference held by a CI variable
@@ -2742,8 +2742,8 @@ Some bounds are not settings, on purpose:
   URL is refused (a hostile server cannot loop or downgrade);
 - helper output: a credential helper's stdout is capped at 64 KiB and a
   server name at 1 KiB (untrusted text is parsed; a credential is under 1 KiB);
-- YAML: the tab-retry budget is 64 MiB per pass, shared by its files (a CPU
-  and memory guard against hostile input);
+- YAML: the tab-retry budget is 64 MiB per file (a CPU and memory guard
+  against hostile input);
 - the maxima `limits.tag-list-pages` 100000, `limits.tag-list-mib` and
   `limits.response-mib` 4096, `limits.project-units` 100000000, and
   `concurrency` 256 (the bounds of the
