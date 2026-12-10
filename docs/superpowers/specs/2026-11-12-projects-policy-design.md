@@ -686,8 +686,10 @@ its folder)``.
 
 `trusted-groups` (global config only, §11.6): a list of absolute paths or `~/…` paths, each
 strictly below `$HOME` after canonicalisation; otherwise the global config is invalid (fatal):
-``{global path}: trusted-groups entry `{e}` must be a folder below $HOME``. An entry trusts
-the folder and its subtree. Default: empty (no group layer until the user opts in).
+``{global path}: trusted-groups[{i}] must be a folder below $HOME`` (`{i}` the entry's index,
+never its value; changed 2026-12-09, D599). An entry admits
+the folder and its subtree (condition 4); only a file in a listed folder itself is a trusted
+group layer (D609, below). Default: empty (no group layer until the user opts in).
 
 **Group folders** (`ProjectEnv.group_dirs`, §9.2) are the chain's directories meeting 1–4 and
 6 that `trusted-groups` lists, with or without a config file (changed 2026-12-09, T35d, and
@@ -746,7 +748,9 @@ A config file that does not sit at a git root (group files, and a loose project'
 you or root (Unix: `uid()` is the effective user's or 0; D182, D520), and its directory is compared on its
 canonical path for the `$HOME` and `trusted-groups` tests (rev. 3, review L7). Otherwise it is
 a config error of every project that would load it (§5.8):
-`pin-toolkit: {path}: not owned by you or root (a config file outside a git repository must be; a group config file: fix its owner or remove the folder from trusted-groups, D596)`
+`pin-toolkit: {path}: not owned by you or root (a group config file must be; fix its owner or remove the folder from trusted-groups)`
+for a group file (D596); a loose project's own root file keeps
+`… not owned by you or root (a config file outside a git repository must be; use --config to read it anyway)`;
 or `… is a symbolic link (a config file outside a git repository must not be)` (PD11). On
 non-Unix targets the owner part is skipped.
 

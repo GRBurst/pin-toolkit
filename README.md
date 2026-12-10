@@ -1447,9 +1447,9 @@ defaults < global < group files (outermost first) < repository < env < CLI
   [Who may configure a project](#projects)). A file that fails is a config
   error of every project that would load it (exit `2` for those projects;
   the others run).
-- **Trusted folders trust their files.** A trusted folder trusts every
-  non-repository `.pin-toolkit.toml` below it, unpacked archives included,
-  and their trust keys apply: a file in an archive can add
+- **Trusted folders trust their files.** Every non-repository
+  `.pin-toolkit.toml` below a trusted folder is read, unpacked archives
+  included, and its trust keys apply: a file in an archive can add
   `trusted-registries`. Trust only folders whose contents you trust.
 - **Files below a listed folder.** Only files in folders you list in
   `trusted-groups` are trusted group files; every other `.pin-toolkit.toml`
