@@ -39,8 +39,10 @@ pub trait Probe {
 /// A project's group folders and files (D518).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Chain {
-    /// The folders meeting conditions 1–4 and 6, outermost first, with or
-    /// without a file.
+    /// The folders meeting conditions 1–4 and 6 at or above the innermost
+    /// `trusted-groups` entry, outermost first, with or without a file:
+    /// the trusted group folders (T35d, D606). A folder strictly below
+    /// that entry is never one, whatever its file's role.
     pub dirs: Vec<PathBuf>,
     /// `dir/FILE` of the `dirs` with a file, outermost first: trusted
     /// group layers.
@@ -73,7 +75,12 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     let Some(home) = input.home else {
         return chain;
     };
-    let mut below: Vec<&Path> = (input.root.ancestors().skip(1))
+    let root = input.root;
+    // The innermost trusted folder: the longest entry the root lies in.
+    let innermost = (input.trusted.iter())
+        .filter(|t| root.starts_with(t))
+        .max_by_key(|t| t.components().count());
+    let mut below: Vec<&Path> = (root.ancestors().skip(1))
         .take_while(|d| *d != home && d.starts_with(home))
         .collect();
     below.reverse();
@@ -88,7 +95,11 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
                 if probe.file(dir) {
                     chain.files.push(dir.join(FILE));
                 }
-                chain.dirs.push(dir.to_path_buf());
+                // T35d (D606): a group folder is a trusted one, at or
+                // above the innermost entry.
+                if innermost.is_some_and(|t| t.starts_with(dir)) {
+                    chain.dirs.push(dir.to_path_buf());
+                }
             }
             Some(why) if probe.file(dir) => chain.skipped.push((dir.join(FILE), why)),
             Some(_) => {}
@@ -97,13 +108,9 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     // PD46, D523: a loose root meeting 2–3 with a file. Untrusted, or in
     // CI without a named global (that could have trusted it), the file is
     // the root's repository layer, as without groups.
-    let root = input.root;
     let loose = !inside && root != home && root.starts_with(home) && !probe.git(root);
     // H1 (D601): in a loose tree the files strictly below the innermost
     // trusted folder are the project's own, wherever the run starts.
-    let innermost = (input.trusted.iter())
-        .filter(|t| root.starts_with(t))
-        .max_by_key(|t| t.components().count());
     if let Some(t) = innermost.filter(|_| loose) {
         let below = |f: &PathBuf| f.parent().is_some_and(|d| d != t && d.starts_with(t));
         if let Some(at) = chain.files.iter().position(below) {
@@ -312,16 +319,18 @@ mod tests {
             ..Chain::default()
         };
         assert_eq!(run(&fs, "/h/H/G/a", &["/h/H", "/h/H/G"], LOCAL), want);
-        assert_eq!(
-            run(&fs, "/h/H/G/a", &["/h/H"], LOCAL),
-            want,
-            "an entry trusts its subtree"
-        );
+        // An entry trusts its subtree; its group folders are the trusted
+        // ones at or above the innermost entry (T35d, D606).
+        let want = Chain {
+            dirs: paths(&["/h/H"]),
+            ..want
+        };
+        assert_eq!(run(&fs, "/h/H/G/a", &["/h/H"], LOCAL), want);
         // A trusted folder without a file is a group folder too. The root
         // `a` is loose, so G's file below the trusted H is `inner` (D601).
         let bare = fake(&[], &["/h/H/G"]);
         let want = Chain {
-            dirs: paths(&["/h/H", "/h/H/G"]),
+            dirs: paths(&["/h/H"]),
             inner: files(&["/h/H/G"]),
             ..Chain::default()
         };
@@ -451,7 +460,11 @@ mod tests {
                         (true, false) => want.files.push(dir.join(FILE)),
                         (false, _) => {}
                     }
-                    want.dirs.push(dir);
+                    // T35d (D606): only the trusted level is a group
+                    // folder (no level strictly below it).
+                    if k == trusted {
+                        want.dirs.push(dir);
+                    }
                 }
                 Some(r) if file[k] => want.skipped.push((dir.join(FILE), r)),
                 Some(_) => {}
@@ -587,8 +600,9 @@ mod tests {
         let all = ["/h/G", "/h/G/x", "/h/G/x/s", "/h/G/x/s/r"];
         let fs = fake(&[], &all);
         let root = "/h/G/x/s/r";
+        // The group folders: those of the trusted files (T35d, D606).
         let want = |outer: &[&str], inner: &[&str]| Chain {
-            dirs: paths(&all[..3]),
+            dirs: paths(outer),
             files: files(outer),
             inner: files(inner),
             loose: Some(Path::new(root).join(FILE)),

@@ -1083,9 +1083,11 @@ pub struct Loaded {
     pub ci: bool,
     /// Where the global config came from (D522).
     pub global: GlobalSource,
-    /// The group files applied, as shown, outermost first (D529).
+    /// The group files applied, as shown, outermost first (D529): every
+    /// `Origin::Group` layer's file, the gated ones included (D601, D606).
     pub group_files: Vec<String>,
-    /// The project's group folders, innermost first (D529, D537).
+    /// The project's trusted group folders, at or above the innermost
+    /// `trusted-groups` entry, innermost first (D529, D537, T35d D606).
     pub group_dirs: Vec<PathBuf>,
     /// The group files not applied (D528).
     pub group_skips: Vec<GroupSkip>,
@@ -5103,6 +5105,37 @@ mod tests {
             !reads.allows("gitlab.example.com", &path("other/x")),
             "entry narrows the primary"
         );
+    }
+
+    /// T35d (D606): `group_dirs` holds only the trusted group folders, at
+    /// or above the innermost `trusted-groups` entry, innermost first; a
+    /// folder strictly below it (D601's own files, an archive's folders)
+    /// is never there, for a loose root and for a repository alike.
+    #[test]
+    fn group_dirs_trusted_only() {
+        let s = scratch("group-dirs-trusted");
+        let home = s.join("home");
+        std::fs::create_dir_all(home.join("G/x/s/r")).unwrap();
+        std::fs::create_dir_all(home.join("G/x/q/.git")).unwrap();
+        let (home, xdg) = (home.canonicalize().unwrap(), s.join("xdg"));
+        let dirs = |trusted: &str, root: &str| {
+            let groups = format!("version = 1\ntrusted-groups = [{trusted}]\n");
+            write(&xdg, "pin-toolkit/config.toml", &groups);
+            let vars = [
+                ("HOME", home.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+            ];
+            let (mut p, cli) = process_in(&home, &[], &[]);
+            p.env = env_of(&vars);
+            let run = load_run(&p, &cli).unwrap();
+            let loaded = load_project(&p, &run, &home.join(root), &cli).unwrap();
+            loaded.group_dirs
+        };
+        let (g, x) = (home.join("G"), home.join("G/x"));
+        assert_eq!(dirs(r#""~/G""#, "G/x/s/r"), vec![g.clone()], "loose");
+        assert_eq!(dirs(r#""~/G", "~/G/x""#, "G/x/s/r"), vec![x, g.clone()]);
+        assert_eq!(dirs(r#""~/G""#, "G/x/q"), [g], "a repository");
+        let _ = std::fs::remove_dir_all(&s);
     }
 }
 

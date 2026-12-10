@@ -677,7 +677,9 @@ strictly below `$HOME` after canonicalisation; otherwise the global config is in
 the folder and its subtree. Default: empty (no group layer until the user opts in).
 
 **Group folders** (`ProjectEnv.group_dirs`, §9.2) are the chain's directories meeting 1–4 and
-6, with or without a config file. They are where V looks for sibling checkouts (V §6.1), so
+6 at or above the innermost `trusted-groups` entry, with or without a config file (changed
+2026-12-09, T35d: a folder strictly below that entry is never one, whatever its file's
+role). They are where V looks for sibling checkouts (V §6.1), so
 following reads no checkout outside a trusted folder and none in CI by default.
 
 The walk start plays no role: running in `G`, `G/a` or `G/a/sub` gives `a` the same chain (PG1).
