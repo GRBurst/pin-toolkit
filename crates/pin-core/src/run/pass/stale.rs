@@ -167,7 +167,7 @@ pub(super) struct FailedStale {
 }
 
 /// D438 (spot check 3 L-pre): a use whose value the model refused for a
-/// policy reason (an escaped edit site, D331) but composed (`as_seen`)
+/// policy reason (an escaped edit site, D331) but composed (`refused`, D486)
 /// is checked as [`context_rows`] checks a context pin, on the value as
 /// seen: when it consumes its record and records a tag other than its
 /// composed one (no request), it is decided and resolved through
@@ -177,7 +177,7 @@ pub(super) struct FailedStale {
 /// plan gives its own row (D440). Dropped uses
 /// and an exceeded model are left alone; the lookup obeys the leak guard
 /// as in [`context_rows`] (D501). Each candidate's value is lent
-/// its `as_seen` for the check and restored before returning.
+/// its `refused` for the check and restored before returning.
 pub(super) async fn failed<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -194,7 +194,7 @@ pub(super) async fn failed<P: Plugin>(
     for (i, u) in project.uses.iter_mut().enumerate() {
         let kept = states.get(i).is_some_and(|s| s.seen.dropped.is_none());
         let seen = match &u.value {
-            Err(f) if kept && f.reason.class == ReasonClass::Policy => f.as_seen.clone(),
+            Err(f) if kept && f.reason.class == ReasonClass::Policy => f.refused.clone(),
             _ => None,
         };
         if let Some(c) = seen
@@ -318,7 +318,7 @@ mod tests {
     fn repin(project: &Project<FakeTarget>) -> Plan {
         let c = match &project.uses[0].value {
             Ok(c) => c.clone(),
-            Err(f) => f.as_seen.clone().expect("a value as seen"),
+            Err(f) => f.refused.clone().expect("a refused value"),
         };
         let at = c.text().find("sha256:").expect("a held digest");
         let edit = TextEdit {
@@ -424,8 +424,8 @@ mod tests {
         project.uses[0].value = Err(Failed {
             reason,
             defs: c.defs(),
-            as_seen: Some(c),
-            refused: None,
+            as_seen: None,
+            refused: Some(c),
         });
         let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
         let states = vec![UseState::default()];

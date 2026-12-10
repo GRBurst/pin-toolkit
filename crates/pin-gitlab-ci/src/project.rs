@@ -168,7 +168,7 @@ fn with_target(u: Use<Target>, found: Option<PinTarget>) -> Use<PinTarget> {
         None => {
             let value = match &u.value {
                 Ok(c) => c.text(),
-                Err(f) => f.as_seen.as_ref().map_or_else(String::new, Composed::text),
+                Err(f) => f.refused.as_ref().map_or_else(String::new, Composed::text),
             };
             let defs = defs_of(&u.value);
             let reason = Skip::new(ReasonClass::Policy, NO_TARGET);

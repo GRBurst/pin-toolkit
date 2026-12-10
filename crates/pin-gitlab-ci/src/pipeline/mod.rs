@@ -525,7 +525,7 @@ fn spend_last(project: &Project<Target>) {
         Ok(c) => (0, &c.parts[..]),
         Err(f) => (
             f.reason.text.len(),
-            f.as_seen.as_ref().map_or(&[][..], |c| &c.parts[..]),
+            f.seen().map_or(&[][..], |c| &c.parts[..]),
         ),
     };
     budget::spend(budget::copy_units(u.context.len() + text) + part_units(parts));
@@ -1295,7 +1295,7 @@ mod tests {
             f.reason.text,
             "the reference ends in $CI_REGISTRY_IMAGE (computed; nothing to edit)"
         );
-        assert!(f.as_seen.is_some());
+        assert!(f.refused.is_some() && f.as_seen.is_none());
         let ok = uses("job:\n  image: $CI_REGISTRY_IMAGE/app:1.2\n  script: [x]\n");
         assert!(ok[0].value.is_ok(), "{:?}", ok[0].value);
         // the frozen exemption sees the real defs: a block scalar and a

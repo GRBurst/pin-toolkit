@@ -85,7 +85,7 @@ pub(crate) fn read<P: Plugin>(
         Ok(c) => &c.parts,
         Err(f) => {
             reads.extend(f.defs.iter().copied());
-            f.as_seen.as_ref().map_or(&[], |c| &c.parts)
+            f.seen().map_or(&[], |c| &c.parts)
         }
     };
     for part in parts {

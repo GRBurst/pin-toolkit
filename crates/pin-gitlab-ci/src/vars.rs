@@ -1080,8 +1080,8 @@ pub(crate) fn tail_check(value: Result<Composed, Failed>, defs: &Defs) -> Result
     Err(Failed {
         reason: Skip::new(ReasonClass::Policy, text),
         defs: c.defs(),
-        as_seen: Some(c),
-        refused: None,
+        as_seen: None,
+        refused: Some(c),
     })
 }
 

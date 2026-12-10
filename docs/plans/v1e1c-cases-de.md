@@ -129,7 +129,7 @@ Acceptance:
   `gitlab/files_api.rs` l.25 and `run/remote.rs` l.66 are `FileRead::Failed`, another type; plan review L2) gets `refused: None`. No behaviour change. RED (`origin.rs` tests):
   `failed_seen_prefers_as_seen` against a stub `seen()` returning `None`. Size ≈ 35 (literal lines mechanical).
   files: crates/pin-core/src/{origin.rs,plugin.rs,share.rs,run/pass/stale.rs,run/pass/dissolve.rs,run/pass/fake.rs}, crates/pin-gitlab-ci/src/{vars.rs,pipeline/mod.rs,project.rs} · verify: TC failed_ && TG '' && OPT0 · check: `grep -q 'pub refused: Option<Composed>' crates/pin-core/src/origin.rs` · depends: T0
-- [ ] V1e1c.T2: `tail_check` sets `refused` (D486; V §5.2; outline l.92). `vars.rs` `tail_check` (l.1065–1083):
+- [x] V1e1c.T2: `tail_check` sets `refused` (D486; V §5.2; outline l.92). `vars.rs` `tail_check` (l.1065–1083):
   `as_seen: None, refused: Some(c)`. Readers move: `stale.rs` `failed` (l.181–205, D438) lends `f.refused`;
   `project.rs` `with_target` (l.171) reads `f.refused` (D611, plan review M2 b: a use with no target is never case E, and
   its `Unsupported.value` — its `ignore_key`, `lib.rs` l.100–107 — stays BA's); `notes.rs` `read` (l.76–90) and
