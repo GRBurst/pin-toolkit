@@ -25,13 +25,15 @@ Branch and review status:
 - Branch `v1e2a`, worktree `/home/pallon/projects/pin-ci-images/.worktrees/v1e2a`, from `main` after V1e-1c's merge.
   **BA = that merge commit, named at T0** (never `merge-base`, D343). Planned against `4728b9ed`; T0 corrects §A.2.
 - Review dir `$RD = /home/pallon/projects/pin-ci-images/.superpowers/sdd/<T0 date>-v1e2a/` (not committed).
-- Plan review: pending (§P).
+- Plan review: done (`review-v1e2a-plan`, `.superpowers/sdd/2026-12-10-v1e2/plan-review.md`, approve-with-fixes);
+  every finding applied in rev. 2 (§P, D660–D666).
 
 Invariants (as V1e-1c §Invariants, with these values):
 - GATE: `cd <wt> && export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/home/pallon/projects/pin-ci-images/.worktrees/.target-<name> CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && bash scripts/gate.sh`,
   `<name>` = `v1e2a` (serial) or `v1e2a-<lane>`. NIX: `XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh --fallback`
   (includes the `deny` flake check, `nix/checks.nix:394`). STATIC: `XDG_CACHE_HOME=… nix build .#pin-toolkit-static --no-link`
-  (`flake.nix:22`). DENY: `nix develop -c cargo deny check` (devShell has `cargo-deny`, `flake.nix:42`).
+  (`flake.nix:22`). DENY: `nix develop -c cargo deny check bans licenses sources` (devShell has `cargo-deny`,
+  `flake.nix:42`; offline: `advisories` needs the network and is left to CI, review L6).
 - **Disk** (81 GB free at planning; a target is 20–40 GB): at most **two** targets at once. The serial target is deleted
   before each Fork and rebuilt after the Join; before a Fork `df --output=avail -BG /home/pallon/projects/pin-ci-images | tail -1`
   must show ≥ 45 GB per lane opened. STATIC uses `/nix/store` only (no target).
@@ -45,7 +47,7 @@ Invariants (as V1e-1c §Invariants, with these values):
   changes them; before T3 against BA). SPEC0 `git diff --quiet "$BA" -- docs/superpowers` until T39. OPT0 = SNAP0 &&
   GOLD0 && DRIFT1 && CARGO0.
 - RED first against a typed wrong stub (no `todo!`); existing tests are preserved — the only permitted changes are named
-  in the task that makes them (T17, T21). Build-up allowance as D337: `// build-up: V1e2a.Tn`; T37 checks none is left.
+  in the task that makes them (T17 only, D661). Build-up allowance as D337: `// build-up: V1e2a.Tn`; T37 checks none is left.
 - Tests write only under `$CARGO_MANIFEST_DIR/.tmp/`; git repositories for tests are built in process with the fixture
   builder (T4, `gix`, no `git` binary); never `/tmp`. Network: wiremock only.
 - Layering: pin-core stays generic (`follow.rs` vocabulary only: "local copy", "checkout"); `gix` only in
@@ -54,15 +56,16 @@ Invariants (as V1e-1c §Invariants, with these values):
   `debug_assert` (D506). Every review-fix task gets a spot check by a fresh read-only subagent.
 - Lanes ≤ 6 tasks; each lane owns its files (§B.3) and ends with TC ''/TT '' for its crates.
 
-## V1e-2a: local sources, offline (≈ 900 production lines, ≈ 2 600 test lines; 42 tasks, 21 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
+## V1e-2a: local sources, offline (≈ 1 000 production lines, ≈ 2 900 test lines; 46 tasks, 23 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
 
 Acceptance:
 - S21, S31, S32, S33, S41, S42 (with its default variant, D511), S43 (local-copy variant), S53 (default and
-  `--api-includes`), S64, row 74; V §10 properties (bytes unchanged incl. working tree, VD43 order, P5); every §E and
-  §G.2 plant seen red.
+  `--api-includes`), S64, row 74; V §10 properties (bytes unchanged incl. working tree, VD43 order, P5); a component
+  include tries every template path locally before the API (D660); every §E and §G.2 plant seen red.
 - A default run makes no network request (S63 holds over every new fixture); local reads need no switch (VD66: they are
   not remote reads).
-- DENY and STATIC green at T3 and T37; release binary size delta recorded (R13: ≈ +860 KB expected).
+- DENY and STATIC green at T3 and T37; release binary size delta recorded at T37 only (R13: ≈ +860 KB expected; at
+  T3 nothing calls `gix`, so LTO strips it and the delta means nothing, review L6).
 - OPT0 at every commit; GATE, NIX, DRIFT green at the joins and T37; no build-up marker left.
 
 ### Lane 0 — base and scaffold (serial; worktree `v1e2a`; target `.target-v1e2a`)
@@ -71,9 +74,11 @@ Acceptance:
   §A.3 grep and correct §A.2 in place, ending with a line starting `A.2 verified at BA (`; list every existing test or
   fixture where a run repository or a child of a listed group folder has an origin some include of the run names
   (`support::origin(` calls, group fixtures): expected none; each found one joins SNAP0's list with its expected change;
-  count `EffSources {` and `ProjectEnv {` literals without `..` (each joins T1/T2's `files:`); record the current `gix`
-  release, its MSRV (≤ 1.95), free disk, and the release binary size (`cargo build --release -p pin-toolkit`, stripped).
-  No production code.
+  count `EffSources {` and `ProjectEnv {` literals without `..` (each joins T1/T2's `files:`); run
+  `grep -rn 'LOCAL_LATER\|not read in this version' crates` and confirm its hits are exactly T17's permitted changes
+  (D661; another hit joins T17's list before T17 starts); record the current `gix` release, its MSRV (≤ 1.95), whether
+  it has the config keys `core.useReplaceRefs` and `gitoxide.objects.allocLimit` (D664), free disk, and the release
+  binary size at BA (`cargo build --release -p pin-toolkit`, stripped; T37's baseline). No production code.
   files: docs/plans/v1e2a-local-sources.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e2a-local-sources.md` · depends: —
 - [ ] V1e2a.T1: pin-core vocabulary and stubs (D640, D641, D651; §F.1, §F.2). `git.rs`: `mod read_at;` with the
   backend-neutral types `Located`, `GitReadError`, `Miss`, `Unusable` and the caps (always compiled, no `gix`);
@@ -91,23 +96,48 @@ Acceptance:
   (∀ shuffled pushes within a kind: candidates = the kind-stable sort). Stub: T1's. Planted: `candidates` ignores the
   host → `local_candidates_host_must_match` red. Size ≈ 30.
   files: crates/pin-core/src/follow.rs · verify: TC local_ && OPT0 · check: `grep -q 'fn local_candidates_run_before_group' crates/pin-core/src/follow.rs` · depends: T1
+- [ ] V1e2a.T1c: One git-dir resolver and the git-file guard (D665, D663; review L4, M3; §F.1b). `git.rs`:
+  `GitDirs { git_dir, common }`, `NoGitDirs { Missing, Refused(Refused), CommonDirInGitDir }` (a new type: `Refused`
+  l.85 is matched exhaustively at `pin-toolkit/src/ignore_files.rs:290` and `policy/own_path.rs:378`, so it gains no
+  variant), `pub fn git_dirs(root, trusted) -> Result<GitDirs, NoGitDirs>`: a `.git` directory → `git_dir = root/.git`
+  (accepted by `trusted`; a `commondir` entry inside it → `CommonDirInGitDir`, git follows it, we refuse); a `.git` file
+  → `linked_git_dirs` (l.168, unchanged); none → `Missing`. `pub(crate) fn git_file_ok(path) -> Result<(), Refused>`:
+  `symlink_metadata` absent → `Ok`; a regular file ≤ `GIT_FILE_CAP` → `Ok`; a FIFO, device, symlink or larger file →
+  `Err`. `owned` (T11), `read_at::open` (T3) and `extensions` (T7) all take their git dirs from `git_dirs`. RED (`git.rs`
+  tests, scratch folders as l.291 ff.): `git_dirs_dot_git_dir`, `git_dirs_worktree_file`, `git_dirs_missing`,
+  `git_dirs_untrusted`, `hostile_commondir_in_git_dir`, `git_file_ok_forms` (absent, regular, oversize, symlink, FIFO via
+  `mkfifo` as l.605). Stub: `Err(Missing)`. Planted: ignore `commondir` in a `.git` directory →
+  `hostile_commondir_in_git_dir` red. Size ≈ 35.
+  files: crates/pin-core/src/git.rs · verify: TC git_dirs && TC git_file_ok && TC hostile_commondir && OPT0 · check: `grep -q 'fn hostile_commondir_in_git_dir' crates/pin-core/src/git.rs` · depends: T1b
 - [ ] V1e2a.T2: Toolkit scaffold (D647, D649; §F.5, §F.7). `config/mod.rs`: `Layer.dir: Option<PathBuf>` (the
-  canonical folder of the file a global or group layer came from), `EffSources.bases: BTreeMap<String, PathBuf>`
+  folder of the file a global or group layer came from, as opened: its lexical parent, **not** canonicalised, D649
+  rev. 2), `EffSources.bases: BTreeMap<String, PathBuf>`
   (folded key → folder of the file whose trusted entry won; filled by the fold); `config/value.rs`: `pub fn
   local_dir(written, base, home) -> PathBuf` typed wrong stub (returns `base`); new `src/local.rs` with `RunCandidates`,
   `GroupScan`, `copies(..) -> LocalCopies` stubs (empty); `project_env::build` takes `local: LocalCopies` (lib.rs:504
   passes `LocalCopies::default()`). Size ≈ 45.
-  files: crates/pin-toolkit/src/{config/mod.rs,config/value.rs,local.rs,lib.rs,project_env.rs} · verify: TT config && TT project_env && OPT0 · check: `grep -q 'pub fn local_dir' crates/pin-toolkit/src/config/value.rs` · depends: T1b
+  files: crates/pin-toolkit/src/{config/mod.rs,config/value.rs,local.rs,lib.rs,project_env.rs} · verify: TT config && TT project_env && OPT0 · check: `grep -q 'pub fn local_dir' crates/pin-toolkit/src/config/value.rs` · depends: T1c
 - [ ] V1e2a.T3: The `gix` dependency and its acceptance (D642, D657; R13; §L L1). Workspace `gix = { version = "<T0's>",
   default-features = false, features = ["sha1"] }`; pin-core `gix = { workspace = true, optional = true }`, feature
   `local = ["dep:gix"]`, enabled by pin-toolkit's normal and dev dependency; `deny.toml` `allow` gains `"Zlib"`
-  (l.12). `git/read_at.rs`: `open` for real behind `#[cfg(feature = "local")]` — exactly `dir` (`open_path_as_is`),
-  isolated (no env, no system/global config, includes off), `git_dir` and `promisor` recorded. RED: `open_exact_dir_only`
-  (a subfolder of a checkout → `NotFound(NoCheckout)`), `open_no_git_entry`, `open_isolated_ignores_global_config`
-  (a `$HOME/.gitconfig` canary under `.tmp` named through the builder's env map, never the process env). Fails fast:
-  DENY and STATIC run here; if STATIC fails, stop and report (§L L1). The only task that changes Cargo files; the commit
-  body records crates added, the stripped size delta and the `gix` version. Size ≈ 45.
-  files: Cargo.toml, Cargo.lock, crates/pin-core/Cargo.toml, crates/pin-toolkit/Cargo.toml, deny.toml, crates/pin-core/src/git/read_at.rs · verify: TC open_ && DENY && NIX && STATIC · check: `grep -q '"Zlib"' deny.toml` · depends: T1b
+  (l.12). `git/read_at.rs`: `open` for real behind `#[cfg(feature = "local")]`: `git::git_dirs(dir, |_| true)` (T1c;
+  ownership is the toolkit's, D648): `Missing` → `NotFound(NoCheckout)`, `Refused(_)` | `CommonDirInGitDir` →
+  `Unusable(Open)`; `gix` opens exactly `git_dir` (never the worktree as a git dir, review L4; `open_path_as_is(true)`,
+  no upward search) with `Options::isolated()` and `config_overrides(["core.useReplaceRefs=false",
+  "gitoxide.objects.allocLimit=<TREE_CAP>"])` (D664; each only if T0 found the key, else recorded in §K); `git_dir`
+  and `promisor` recorded; test-only `Repo::config_files() -> Vec<PathBuf>` (`#[cfg(any(test, feature =
+  "test-support"))]`, the paths of `config_snapshot()`'s section metadata). RED (repositories made with `gix::init`
+  inside the test; T4's builder comes later): `open_exact_dir_only` (a subfolder of a checkout →
+  `NotFound(NoCheckout)`), `open_no_git_entry`, `open_isolated_config_files_only` (the repository's `config` has
+  `include.path` and `includeIf "gitdir:…".path` naming files under `.tmp`: `config_files()` = `[<git_dir>/config]`, the
+  API overrides having no path;
+  replaces rev. 1's `$HOME` canary, which cannot reach `gix`: no env-map API, and the process env is off limits,
+  review M4), `open_permissions_isolated` (the opened repository's permissions equal `Options::isolated()`'s; field
+  by field if `Permissions` has no `PartialEq`). Planted: `Options::default()` → both red. Fails fast: DENY and STATIC
+  run here (STATIC proves the musl build of every `gix` crate compiles, not that it runs: §J, T37); if STATIC fails,
+  stop and report (§L L1). The only task that changes Cargo files; the commit body records the crates added and the
+  `gix` version (no size delta: nothing calls `gix` before T16, review L6). Size ≈ 50.
+  files: Cargo.toml, Cargo.lock, crates/pin-core/Cargo.toml, crates/pin-toolkit/Cargo.toml, deny.toml, crates/pin-core/src/git/read_at.rs · verify: TC open_ && DENY && NIX && STATIC · check: `grep -q 'fn open_isolated_config_files_only' crates/pin-core/src/git/read_at.rs` · depends: T1c, T2
 
 **Fork A** (orchestrator; disk rule): delete the serial target; open lanes G and O from the T3 commit.
 
@@ -116,7 +146,8 @@ Acceptance:
 - [ ] V1e2a.T4: Fixture builder (D659; §G.1). `pin_core::test_support::repo` (feature `test-support` + `local`):
   `Repo::init(dir)`, `blob`, `tree`, `commit`, `tag` (lightweight, annotated, tag-of-tag), `branch`, `remote_ref`,
   `origin_head(symref)`, `pack_refs`, `config(section.key, value)`, `remove_object`, `worktree(dir)` (a `.git` file with
-  `gitdir:` and `commondir`), `origin(url)`, `working_file` (an uncommitted file). Test-only code; its own tests
+  `gitdir:` and `commondir`), `origin(url)`, `working_file` (an uncommitted file), `replace(from, to)`
+  (a `refs/replace/<from>` ref, D664), `raw_object(kind, bytes)` (an object of any size, for header caps). Test-only code; its own tests
   `builder_round_trip` (a built commit's tree is read back with `gix`). No production code.
   files: crates/pin-core/src/test_support.rs, crates/pin-core/src/test_support/repo.rs · verify: TC builder_ && OPT0 · check: `grep -q 'fn builder_round_trip' crates/pin-core/src/test_support/repo.rs` · depends: T3
 - [ ] V1e2a.T5: `locate` ref order and ref names (D644; VD50). `refs/tags/R` → `refs/remotes/origin/R` → `refs/heads/R`
@@ -124,24 +155,35 @@ Acceptance:
   `NotFound(NoRef)`); no revspecs. RED (`read_at.rs` tests): `locate_tag_before_branch`, `locate_remote_before_head`,
   `locate_sha_last`, `locate_revspec_refused` (`main~1`, `HEAD`, short SHA), `locate_ref_traversal_refused`
   (`../../config`, `-x`, `a\nb`), property `locate_ref_order` (∀ subsets of {tag, remote, head, sha} present: the first
-  in VD50's order wins; `Located.refname` names it). Stub: `NotFound(NoRef)`. Planted: heads before remotes →
-  `locate_ref_order` red. Size ≈ 45.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && OPT0 · check: `grep -q 'fn locate_ref_order' crates/pin-core/src/git/read_at.rs` · depends: T4
+  in VD50's order wins; `Located.refname` names it), `hostile_fifo_ref_no_hang` (`refs/tags/v1` a FIFO, `mkfifo` as
+  `git.rs:605`: `locate` returns `Unusable(Open)`; run on a thread, red after 10 s). Each candidate loose ref under the
+  git dir and the common dir passes `git::git_file_ok` before `gix` reads it (D663; else `Unusable(Open)`). Stub:
+  `NotFound(NoRef)`. Planted: heads before remotes → `locate_ref_order` red; drop the loose-ref guard →
+  `hostile_fifo_ref_no_hang` red (hang). Size ≈ 50.
+  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC hostile_fifo_ref && OPT0 · check: `grep -q 'fn locate_ref_order' crates/pin-core/src/git/read_at.rs` · depends: T4
 - [ ] V1e2a.T6: Default ref, peeling, layouts (D644). No ref → `refs/remotes/origin/HEAD` (symbolic, followed ≤
   `SYMREF_DEPTH` = 5, else `NotFound(NoRef)`); annotated tags and tag-of-tag peeled to a commit (a tag of a tree or
-  blob → `NotFound(NoRef)`); packed refs; a worktree `.git` file (its `commondir`). RED: `locate_origin_head`,
-  `locate_symref_loop_no_ref`, `locate_annotated_tag_peeled`, `locate_tag_of_blob_no_ref`, `locate_packed_refs`,
-  `locate_worktree_commondir`. Size ≈ 35.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && OPT0 · check: `grep -q 'fn locate_symref_loop_no_ref' crates/pin-core/src/git/read_at.rs` · depends: T5
-- [ ] V1e2a.T7: Unusable repositories (D643; VD50, S42). Before `gix` opens anything, the git dir's `config` (for a
-  worktree the common dir's) is read capped (`read_capped`, `git.rs:208`) and parsed by `extensions(text)` (pure):
+  blob → `NotFound(NoRef)`); peeling ≤ `PEEL_DEPTH` = 5 tag objects (deeper → `NotFound(NoRef)`); each tag and commit
+  object's header size ≤ `HEADER_CAP` (1 MiB) before it is decoded, else `Unusable(Open)` (D663; review M3); packed
+  refs; a worktree `.git` file (its `commondir`). RED: `locate_origin_head`, `locate_symref_loop_no_ref`,
+  `locate_annotated_tag_peeled`, `locate_tag_of_blob_no_ref`, `locate_tag_chain_depth`, `locate_packed_refs`,
+  `locate_worktree_commondir`, `hostile_huge_commit_header` (a 2 MiB commit object via `raw_object` →
+  `Unusable(Open)`, nothing decoded). Planted: no header cap → `hostile_huge_commit_header` red. Size ≈ 47.
+  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC hostile_huge_commit && OPT0 · check: `grep -q 'fn locate_symref_loop_no_ref' crates/pin-core/src/git/read_at.rs` · depends: T5
+- [ ] V1e2a.T7: Unusable repositories (D643, D663; VD50, S42). Before `gix` opens anything: the fixed git files of
+  `git_dirs`' git dir and common dir (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`) pass
+  `git::git_file_ok` (else `Unusable(Open)`; the `.git` file and `commondir` are read capped by `git_dirs` already);
+  then the `config` (for a worktree the common dir's) is read capped (`read_capped`, `git.rs:208`) and parsed by
+  `extensions(text)` (pure):
   `extensions.refStorage` other than `files` → `Reftable`; `extensions.objectFormat = sha256` → `Sha256`; a missing
   object (commit, tree or blob header) → `LacksObject { promisor }` (`promisor`: `extensions.partialClone` or any
   `remote.*.promisor = true`); any other open error → `Unusable(Open)`. RED: `extensions_detected` (table: key case,
   quotes, sections, comments), `unusable_reftable`, `unusable_sha256`, `unusable_missing_blob_partial`,
-  `unusable_missing_commit_not_partial`, `unusable_worktree_common_config`. Planted: skip the `refStorage` check →
-  `unusable_reftable` red (`gix` reports `NotFound`, the silent miss of the evaluation). Size ≈ 45.
-  files: crates/pin-core/src/git/read_at.rs, crates/pin-core/src/git.rs (`read_capped` → `pub(crate)`) · verify: TC unusable_ && TC extensions_ && OPT0 · check: `grep -q 'fn unusable_reftable' crates/pin-core/src/git/read_at.rs` · depends: T6
+  `unusable_missing_commit_not_partial`, `unusable_worktree_common_config`, `hostile_dev_zero_packed_refs`
+  (`packed-refs` a symlink to `/dev/zero` → `Unusable(Open)`, no read), `hostile_fifo_head`. Planted: skip the
+  `refStorage` check → `unusable_reftable` red (`gix` reports `NotFound`, the silent miss of the evaluation); drop the
+  fixed-file guard → `hostile_dev_zero_packed_refs` red (memory or hang; run on a thread, red after 10 s). Size ≈ 50.
+  files: crates/pin-core/src/git/read_at.rs, crates/pin-core/src/git.rs (`read_capped` → `pub(crate)`) · verify: TC unusable_ && TC extensions_ && TC hostile_ && OPT0 · check: `grep -q 'fn unusable_reftable' crates/pin-core/src/git/read_at.rs` · depends: T6
 - [ ] V1e2a.T8: Tree walk, entries, caps, blob (D645; VD57). `locate` walks the path itself: one leading `/` dropped,
   components non-empty, not `.` or `..`, ≤ `MAX_COMPONENTS` = 64; each tree's header size ≤ `TREE_CAP` (8 MiB) before it
   is decoded; the last entry must be a regular blob (`Blob`, `BlobExecutable`): a link, a submodule or a tree →
@@ -155,36 +197,50 @@ Acceptance:
 - [ ] V1e2a.T9: Hostile repositories (D642, D653; §G.2 S8). RED: `hostile_config_runs_nothing` (`core.fsmonitor`,
   `core.hooksPath` + hooks, `filter.*.process`, `diff.*.textconv`, `core.sshCommand`, `uploadpack.packObjectsHook`
   each pointing at a script that writes a canary under `.tmp`: no canary after `read_at`), `hostile_include_not_followed`
-  (`include.path` to a file that sets `extensions.refStorage = reftable`: still usable), `hostile_alternates_bounded`
+  (`include.path` to a file that sets `extensions.refStorage = reftable`: still usable, and `config_files()` holds only
+  `<git_dir>/config`), `replace_refs_ignored` (D664: `replace(c1, c2)`, c2's tree differs: `locate` at `v1` → c1 names
+  c1 and its blob is c1's), `hostile_alternates_bounded`
   (an `objects/info/alternates` loop and an entry outside the repository: `read_at` returns within the test's time bound,
   reads only objects), `hostile_huge_packed_refs` (100 000 refs: `locate` within the bound), `hostile_deep_trees`
   (65 components → `NotFound(NoFile)` before any decode past 64). Test-only unless a red needs a guard (then ≤ 20 lines in
-  `read_at.rs`, named in the commit). Planted: open with `gix::open` defaults (non-isolated) →
-  `hostile_include_not_followed` or `open_isolated_ignores_global_config` red.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC hostile_ && OPT0 · check: `grep -q 'fn hostile_config_runs_nothing' crates/pin-core/src/git/read_at.rs` · depends: T8
+  `read_at.rs`, named in the commit). Planted (rev. 2, review M4: rev. 1's "`gix` defaults →
+  `hostile_include_not_followed`" cannot go red, `gix` ignores `refStorage`): drop `core.useReplaceRefs=false` →
+  `replace_refs_ignored` red; `Options::default()` → `hostile_include_not_followed` red by its `config_files()` clause.
+  files: crates/pin-core/src/git/read_at.rs · verify: TC hostile_ && TC replace_refs && TC open_ && OPT0 · check: `grep -q 'fn replace_refs_ignored' crates/pin-core/src/git/read_at.rs` · depends: T8
 
 Lane G ends with TC ''.
 
 ### Lane O — discovery and ownership in the toolkit (`.worktrees/v1e2a-o`; ∥ G; T10–T15; legs O1 T10–T12, O2 T13–T15)
 
-- [ ] V1e2a.T10: `sources` local path base (D649; V §9 l.2116). `local_dir`: absolute as written; `~/…` against the
-  canonical `$HOME` (`group::canonical_home`, as `trusted-groups`); else joined to `base` lexically (no I/O). The global
-  and group loaders set `Layer.dir`; the fold fills `EffSources.bases` from the layer whose trusted entry wins. RED:
-  `local_dir_forms` (`/srv/x`, `~/x`, `../x`, `x/./y`), `sources_base_global_file_dir`, `sources_base_nearest_group_wins`.
-  Stub: T2's. Size ≈ 35.
+- [ ] V1e2a.T10: `sources` local path base (D649 rev. 2; V §9 l.2116; review M5). `local_dir`: absolute as written;
+  `~/…` against the canonical `$HOME` (`group::canonical_home`, as `trusted-groups`); else joined to `base` and
+  normalised lexically (`.` dropped, `..` pops one component, as `cd -L`; no I/O). `base` = the lexical parent of the
+  path the loader opened (the global file: `config::global_path` l.896, `--global-config`, `PIN_TOOLKIT_GLOBAL_CONFIG`,
+  made absolute against the cwd, `~` expanded; a group file: its folder, group files are never links, D542), **never
+  canonicalised**: a Home-Manager-linked `config.toml` (D255) canonicalises into `/nix/store`, where `../ci-lib` is no
+  checkout. Only T14 canonicalises the joined result. The global and group loaders set `Layer.dir`; the fold fills
+  `EffSources.bases` from the layer whose trusted entry wins. RED: `local_dir_forms` (`/srv/x`, `~/x`, `../x`, `x/./y`,
+  `a/../../x`), `sources_base_global_file_dir`, `sources_base_nearest_group_wins`, `sources_base_symlinked_global_file`
+  (the global `config.toml` a symlink into a `store/` folder under `.tmp`, and a variant whose config folder is the
+  link: `"../ci-lib"` resolves beside the link, never under `store/`). Stub: T2's. Planted: canonicalise `base` →
+  `sources_base_symlinked_global_file` red. Size ≈ 40.
   files: crates/pin-toolkit/src/config/{value.rs,mod.rs,global.rs,group.rs} · verify: TT local_dir && TT sources_base && OPT0 · check: `grep -q 'fn sources_base_nearest_group_wins' crates/pin-toolkit/src/config/mod.rs` · depends: T2
 - [ ] V1e2a.T11: Ownership (D648; VD49, D182). `local::owned(p, dir)`: the directory entry, its `.git` entry and, behind
-  a `.git` file, the gitdir and common dir (`git::linked_git_dirs(dir, |d| config::git_trusted(p, d))`) all pass
-  `config::git_trusted` (current user or root; `symlink_metadata`, links not followed; the `Process::owner_check` seam);
+  a `.git` file, the gitdir and common dir (`git::git_dirs(dir, |d| config::git_trusted(p, d))`, T1c; any `NoGitDirs`
+  but `Missing` → not owned) all pass `config::git_trusted` (current user or root, D182 kept, main 2026-12-10;
+  `symlink_metadata`, links not followed; the `Process::owner_check` seam);
   `local::listed_child(dir, listed)`: `dir`'s parent is one of the run's canonical `trusted-groups` entries
   (`RunConfig.trusted_groups`, `config/mod.rs:1568`). RED (`local.rs` tests, seam): `owned_all_entries`,
   `owned_dir_foreign`, `owned_git_foreign`, `owned_linked_gitdir_foreign`, `owned_symlinked_git_is_link_owner`,
-  `listed_child_direct_only` (a grandchild and a child of an unlisted folder below a listed one: false; D609). Planted:
+  `owned_root_accepted` (the seam returns `Owner::Root`, `config/mod.rs:1676`, for the directory and `.git`: owned;
+  pins D648's deviation from VD49's uid = euid, review M6), `listed_child_direct_only` (a grandchild and a child of an unlisted folder below a listed one: false; D609). Planted:
   check only `.git` → `owned_dir_foreign` red. Size ≈ 40.
   files: crates/pin-toolkit/src/local.rs · verify: TT owned_ && TT listed_child && OPT0 · check: `grep -q 'fn owned_linked_gitdir_foreign' crates/pin-toolkit/src/local.rs` · depends: T2
 - [ ] V1e2a.T12: Run repositories (D647). `run_candidates(p, roots)`: every project root with a `.git` entry
   (`config::git_entry`); origin read for matching only (`git::origin(root, |_| true)`: capped, the trust decision is
-  `owned`, not the read; D648); host `host_key`, path `ProjectPath::parse` (unparseable → no candidate); `shown` =
+  `owned`, not the read; D648; this reverses T38 M2's "read only after the trust check" rule (`config/mod.rs:1785`)
+  for matching only, which S41's warning needs; T39 lists it as a deviation, review L5); host `host_key`, path
+  `ProjectPath::parse` (unparseable → no candidate); `shown` =
   `term::escape(clip(walk::shown(cwd, root), TEXT_MAX))`; `foreign` = `!owned && !listed_child`; sorted by root. RED:
   `run_candidates_by_origin`, `run_candidates_skip_loose_and_unparseable`, `run_candidate_foreign_marked`,
   `run_candidate_shown_escaped` (a root named with ESC and LF), property `run_candidates_order_independent`. Size ≈ 40.
@@ -192,14 +248,15 @@ Lane G ends with TC ''.
 - [ ] V1e2a.T13: Children of listed group folders (D647; D606, D609, D537; S33). `GroupScan::children(p, cwd, folder)`:
   scanned once per run per folder (cache), direct entries only, `symlink_metadata` a directory (a symlink is skipped),
   with a `.git` entry; at most `GROUP_SCAN_MAX` = 2048 entries in name order (more → one `verbose` note naming the folder
-  and the count, the rest ignored); each child as T12 (origin, `shown`, `foreign`; a child of a listed folder is never
+  and the count, the rest ignored; the cap bounds the per-child probes — `.git` lstat, owner, origin read — not the
+  listing: `read_dir` lists every name for the name order, review L7); each child as T12 (origin, `shown`, `foreign`; a child of a listed folder is never
   `foreign`, D648). Only `ProjectEnv.group_dirs` folders are scanned (empty in CI by default, PD33). RED:
   `group_children_direct_only`, `group_children_symlink_skipped`, `group_children_unlisted_folder_never_scanned` (a chain
   folder below a listed one, D609), `group_children_cap_note`, `group_children_scanned_once` (a counter in the cache).
   Planted: follow symlinks (`metadata`) → `group_children_symlink_skipped` red. Size ≈ 45.
   files: crates/pin-toolkit/src/local.rs · verify: TT group_children && OPT0 · check: `grep -q 'fn group_children_unlisted_folder_never_scanned' crates/pin-toolkit/src/local.rs` · depends: T12
 - [ ] V1e2a.T14: Qualification of a `sources` path (D650; VD48, R8.3-1). `entry_verdict(p, key, written, base, listed)`:
-  `local_dir`, `canonicalize` (missing → `NotCheckout`), a `.git` entry, origin path equal to `key` (case-insensitive;
+  `local_dir`, `canonicalize` of its result (the one canonicalisation, D649 rev. 2; missing → `NotCheckout`), a `.git` entry, origin path equal to `key` (case-insensitive;
   host any: it becomes the file host, D652), else `NotCheckout`; `!owned && !listed_child` → `Foreign`; `Ok` carries
   `kind: Sources`, `shown` empty (never printed). RED: `sources_path_checkout_ok`, `sources_path_wrong_origin`,
   `sources_path_no_git`, `sources_path_missing_dir`, `sources_path_foreign`, `sources_path_relative_to_its_file`.
@@ -219,25 +276,52 @@ Lane O ends with TT '' && TC follow.
 **Join A** (orchestrator): merge G, then O into `v1e2a`; GATE, DRIFT, NIX; remove `.worktrees/v1e2a-{g,o}`, their
 branches and targets; rebuild the serial target.
 
-### Serial F — the follow phase reads local copies (worktree `v1e2a`; T16–T21; legs F1 T16–T18, F2 T19–T21)
+### Serial F — the follow phase reads local copies (worktree `v1e2a`; T16–T21; legs F1 T16–T18, F2 T19–T20b, F3 T21)
+
+Serial F has seven tasks: it runs on the base worktree, not as a parallel lane (the ≤ 6 rule is for lanes G, O,
+A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 on the toolkit's tests see the route (D661).
 
 - [ ] V1e2a.T16: `Ctx` reads local copies (D653; VD43). `Ctx` implements `Locate`: one `git::read_at::Repo` per
   canonical directory per run (memo), `locate` memoised by (dir, ref as written, file); `Ctx::local_file(copy, located)`
   memoised by (dir, blob id): `blob`'s text or `NotRead::Unreadable(TOO_LARGE | NOT_UTF8)`. Without feature `local`:
-  `Locate` answers `NotFound(NoCheckout)`. RED (`run/remote.rs` tests): `ctx_repo_opened_once`, `ctx_locate_memo`,
+  `Locate` answers `NotFound(NoCheckout)`. `gix` I/O blocks inside the async phase (current-thread runtime,
+  `pin-toolkit/src/lib.rs:1094`): harmless while `route` and `local_file` run outside any awaited request; revisit in
+  V1e-2b (review N1). RED (`run/remote.rs` tests): `ctx_repo_opened_once`, `ctx_locate_memo`,
   `ctx_local_file_too_large`. Size ≈ 45.
-  files: crates/pin-core/src/run.rs, crates/pin-core/src/run/remote.rs · verify: TC ctx_ && OPT0 · check: `grep -q 'fn ctx_repo_opened_once' crates/pin-core/src/run/remote.rs` · depends: Join A
-- [ ] V1e2a.T17: Route source (1), a `sources` path (D650, D651, D658; S32, S64). `route(env, loc, e, in_followed_file)`
-  (§F.3): a local entry → its verdict: `NotCheckout` → warning `entry_not_checkout` (class `follow`), `Foreign` →
-  `entry_foreign` (class `trust`), then the next source; `Ok(copy)` → `locate` → `Read::Local`; a miss → `<local>` and
-  the next source; `LOCAL_LATER` removed; a URL entry as V1e-1b (used → wins over local copies; passed over → next
-  source). Permitted change (D658): `follow.rs` `route_local_passed_over` (V1e-1b T4) asserts the D650 warning instead of
-  `LOCAL_LATER`. `Routed` gains `warns`, `local`; `route` takes `loc: &dyn Locate` (its caller `routed` passes `ctx`,
-  and emits `warns` through `Ctx::warn_local_once(class, text)`, deduplicated by text). RED: `route_local_entry_read`,
+  files: crates/pin-core/src/run.rs, crates/pin-core/src/run/remote.rs · verify: TC ctx_ && TT '' && OPT0 · check: `grep -q 'fn ctx_repo_opened_once' crates/pin-core/src/run/remote.rs` · depends: Join A
+- [ ] V1e2a.T17: Route source (1), a `sources` path (D650, D651, D658, D661, D666; S32, S64).
+  `route(env, loc, e, in_followed_file, pass)` (§F.3): `Pass::Local` runs (1)–(3) and stops before (4) (`read: None`
+  when no local source served or ended the want); `Pass::Api { local }` runs (4) only. Until T20b the phase calls
+  `Local` then `Api` on the same alternative (rev. 1's behaviour). A local entry → its verdict: `NotCheckout` → warning
+  `entry_not_checkout` (class `follow`; no `<local>`: no copy was tried), `Foreign` → `entry_foreign` (class `trust`)
+  and `first_miss` = `local copy of sources entry <K> (<layer> config) is owned by another user` (D666), then the next
+  source; `Ok(copy)` → `locate` → `Read::Local`; a miss → `<local>` and the next source; `LOCAL_LATER` removed; a URL
+  entry as V1e-1b (used → wins over local copies; passed over → next source). `Routed` gains `warns`, `notes`, `local`,
+  `first_miss`; `route` takes `loc: &dyn Locate` (its caller `routed` passes `ctx`, and emits `warns` through
+  `Ctx::warn_local_once(class, text)`, deduplicated by text). RED: `route_local_entry_read`,
   `route_local_entry_not_checkout_warns`, `route_local_entry_foreign_trust`, `route_local_entry_miss_then_api`,
   `route_url_used_wins_over_copies`, `route_url_off_then_copies`. Planted: skip the verdict (read any `Ok`-less entry)
   → `route_local_entry_not_checkout_warns` red. Size ≈ 50 (split T17b for the `Ctx` plumbing if over).
-  files: crates/pin-core/src/{follow.rs,run.rs,run/pass/follow.rs} · verify: TC route_ && OPT0 · check: `grep -q 'fn route_local_entry_not_checkout_warns' crates/pin-core/src/follow.rs` · depends: T16
+  **Permitted changes (D658, D661; every test that asserts `LOCAL_LATER` changes in this commit, so no commit has a red
+  test; T0's grep confirms the list):**
+  1. pin-core `follow.rs` `route_local_passed_over` (V1e-1b T4, l.830): `r.warns == [(Follow,
+     entry_not_checkout(&local))]` and `r.note == None` instead of `not_used(&local, LOCAL_LATER)` (l.848).
+  2. `tests/sources_config.rs` `vd74_notes_name_entry_only` (l.526), case `"local"` (l.570–575): the line says
+     `sources entry teama/ci-lib (global config): not a checkout of teama/ci-lib`; the leak checks unchanged.
+  3. `tests/sources_config.rs` `global_local_path_noted_not_read` (l.948) → `global_local_path_not_a_checkout`: the
+     canary folder gives the S32 warning, the next source decides (`no local copy; api-includes = false`), the canary
+     in no output, no file under it read but `.git` probes; its doc comment (l.942) follows.
+  4. `tests/group_config.rs` `group_sources_entries` (l.798), local part (l.826–836): the warning `sources entry
+     teama/ci-lib (group config): not a checkout of teama/ci-lib` instead of the note; `canary` in no output
+     (unchanged); its doc comment (l.794, "not read in this version") follows. D593's *read* of a group path is T26b's
+     (review M2).
+  5. `tests/sources_guard.rs` `guard_sources_note_no_followed_spelling` (l.573), case `some/local` (l.596): the one
+     `sources entry` line is the warning `sources entry teamA/lib (global config): not a checkout of teamA/lib` (the
+     key as written, never `TEAMA`); the JSON clause also scans texts with `not a checkout`; `files_api().len() == 2`
+     stays (the nested want falls through to the API).
+  6. V1e-1c `tests/anyway_residuals.rs` `local_reason_is_no_local_copy`: its `LOCAL_LATER` clause **becomes** the D650
+     warning (keeps the coverage, review L8); its `no local copy` clause stays (no copy tried, D654).
+  files: crates/pin-core/src/{follow.rs,run.rs,run/pass/follow.rs}, crates/pin-toolkit/tests/{sources_config.rs,group_config.rs,sources_guard.rs,anyway_residuals.rs} · verify: TC route_ && TT '' && OPT0 · check: `! grep -rq 'LOCAL_LATER\|not read in this version' crates` · depends: T16
 - [ ] V1e2a.T18: Route sources (2) and (3) (D651; VD39, VD49, S41). After source (1), `env.local.candidates(want host,
   want project)`: a `foreign` candidate → one `trust` warning per directory (`foreign_copy(shown)`) and `<local>` if it
   is the first miss; else `locate`: hit → `Read::Local`, miss → `<local>` (first only) and the next candidate; then (4)
@@ -245,16 +329,21 @@ branches and targets; rebuild the serial target.
   `route_listed_child_read`, property `route_local_hit_never_api` (∀ envs with `api_includes` on and a hitting candidate:
   `Via::Local`). Planted: (2) before (1) — a candidate before a used URL entry → `route_url_used_wins_over_copies` red;
   API before candidates → `route_local_hit_never_api` red. Size ≈ 45.
-  files: crates/pin-core/src/follow.rs · verify: TC route_ && OPT0 · check: `grep -q 'fn route_local_hit_never_api' crates/pin-core/src/follow.rs` · depends: T17
+  files: crates/pin-core/src/follow.rs · verify: TC route_ && TT '' && OPT0 · check: `grep -q 'fn route_local_hit_never_api' crates/pin-core/src/follow.rs` · depends: T17
 - [ ] V1e2a.T19: `<local>` in every reason (D654; V §6.1 L2, S42, V1e-1c D500). `admit_with(env, e, local)`; the texts
   `not_read_off`, `invalid_path`, `moved`, `not_allowed`, `not_allowed_for` take `<local>`, and the consts keep their
   `no local copy` values (`NOT_READ_OFF == not_read_off(NO_LOCAL_COPY)`); the phase rewrites a read's
   `no local copy; …` tail with the want's `<local>` (`relocal`, §F.4). RED: `local_reason_first_miss`,
   `local_reason_none_tried_is_no_local_copy`, `local_reason_sources_names_entry` (never the directory, R8.3-1),
   `local_reason_dir_escaped`, property `local_reason_closed_set` (∀ generated miss sequences: `<local>` ∈ §F.6's forms,
-  and `no local copy` iff no candidate was tried), `consts_equal_no_local_copy_forms`. Planted: report the last miss →
-  `local_reason_first_miss` red. Size ≈ 45.
-  files: crates/pin-core/src/follow.rs, crates/pin-core/src/run/pass/follow.rs · verify: TC local_reason && TC consts_ && OPT0 · check: `grep -q 'fn local_reason_closed_set' crates/pin-core/src/follow.rs` · depends: T18
+  and `no local copy` iff no candidate was tried), `consts_equal_no_local_copy_forms`, `local_reason_sources_foreign`
+  (D666: a foreign `sources` checkout gives `local copy of sources entry teama/ci-lib (global config) is owned by
+  another user`, as an automatic one gives `local copy lib is owned by another user`; review L3),
+  `local_unusable_noted` (D662, V §5.3, S42: an `Unusable(*)` miss adds to `Routed.notes` the `verbose` note
+  `<miss>; it is passed over`, e.g. `local copy lib uses reftable; it is passed over`; the phase emits it through
+  `note_follow_text_once`, so once per text whatever later source serves the want; review M1). Planted: report the last
+  miss → `local_reason_first_miss` red; drop the note → `local_unusable_noted` red. Size ≈ 50.
+  files: crates/pin-core/src/follow.rs, crates/pin-core/src/run/pass/follow.rs · verify: TC local_reason && TC local_unusable && TC consts_ && TT '' && OPT0 · check: `grep -q 'fn local_reason_closed_set' crates/pin-core/src/follow.rs` · depends: T18
 - [ ] V1e2a.T20: The phase reads through local copies (D652, D653, D655; VD59 rev. 5, row 74, VD45). A `Read::Local`
   takes a slot of the one slot set (≤ 150 for all routes) by its address's `file_key`; the batch reads it with
   `ctx.local_file`; `insert_as(key, scope, read_as = a.external(), …)` with `a` = the origin address
@@ -266,17 +355,30 @@ branches and targets; rebuild the serial target.
   `phase_local_bytes_unchanged` (the checkout's files, index and refs hash equal before and after). Planted: `read_as` =
   the written key → `phase_local_file_host_is_origin_host` red; a local read without a slot →
   `phase_local_takes_slot` red. Size ≈ 50.
-  files: crates/pin-core/src/run/pass/follow.rs, crates/pin-core/src/follow.rs (`Admitted::local`) · verify: TC phase_local && OPT0 · check: `grep -q 'fn phase_local_file_host_is_origin_host' crates/pin-core/src/run/pass/follow.rs` · depends: T19
+  files: crates/pin-core/src/run/pass/follow.rs, crates/pin-core/src/follow.rs (`Admitted::local`) · verify: TC phase_local && TT '' && OPT0 · check: `grep -q 'fn phase_local_file_host_is_origin_host' crates/pin-core/src/run/pass/follow.rs` · depends: T19
+- [ ] V1e2a.T20b: Component alternatives through local copies (D660; VD39; review H1). Today a component is two
+  alternatives (`pin-gitlab-ci/src/pipeline/include.rs:293-296`: `templates/N.yml`, then `templates/N/template.yml`) and
+  only an `HTTP 404` moves to the next (`run/pass/follow.rs:178-184`); every other `Err` ends the want (`not_read`,
+  l.123, l.199), so a local miss of alternative 0 would end it (default) or spend a slot on a 404 before the local hit
+  (`--api-includes`). The phase's want state gains `pass: Pass` (§F.4): `Local` first, over the alternatives in order;
+  `read: None` on a non-last alternative → the next alternative, still `Local` (no slot, no request); on the last →
+  `stage = 0`, `Pass::Api { local }` with `local` = the want's first miss over all alternatives in (alternative,
+  source) order (= alternative 0's first miss: every alternative has the same host, project and ref), else
+  `no local copy`; the API pass then advances on 404 as today. A used URL entry decides in the `Local` pass as
+  V1e-1b (the 404 rule unchanged). RED (phase tests, builder repos + wiremock): `phase_component_second_template_local`
+  (the copy has only `templates/build/template.yml` at `v1`; default: read from the copy, no request),
+  `phase_component_api_only_after_local_misses` (`--api-includes`, the copy has neither: requests in alternative order,
+  none before both local misses; the copy has the second: no request), `phase_component_local_reason` (default, both
+  miss: `<local>` = `local copy lib has no file templates/build.yml at v1`). Planted: a local miss ends the want (rev.
+  1's phase) → `phase_component_second_template_local` red. Size ≈ 25.
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_component && TT '' && OPT0 · check: `grep -q 'fn phase_component_second_template_local' crates/pin-core/src/run/pass/follow.rs` · depends: T20
 - [ ] V1e2a.T21: Same copy for a nested include (D652; V §6.1 "fetched the same way"). A want of a locally read file
   whose alternative names that file's (host, project, ref) is located in the same copy without a new lookup (`routed`'s
-  `Via::Local` arm); a miss there goes through `route`. Permitted changes (D658): `tests/sources_config.rs`
-  `global_local_path_noted_not_read` (V1e-1b T30) becomes `global_local_path_not_a_checkout` (the canary folder: the S32
-  warning, the next source decides, the canary in no output, no file under it read but `.git` probes), and V1e-1c's
-  `tests/anyway_residuals.rs` `local_reason_is_no_local_copy` drops its `LOCAL_LATER` clause (§N). RED:
-  `phase_nested_local_same_copy`, `phase_nested_project_other_copy_by_origin`. Size ≈ 25.
-  files: crates/pin-core/src/run/pass/follow.rs, crates/pin-toolkit/tests/{sources_config.rs,anyway_residuals.rs} · verify: TC phase_nested && `cargo test -p pin-toolkit --test sources_config` && `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn phase_nested_local_same_copy' crates/pin-core/src/run/pass/follow.rs` · depends: T20
+  `Via::Local` arm); a miss there goes through `route`. (Rev. 1's permitted test changes moved to T17, D661.) RED:
+  `phase_nested_local_same_copy`, `phase_nested_project_other_copy_by_origin`. Size ≈ 20.
+  files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_nested && TT '' && OPT0 · check: `grep -q 'fn phase_nested_local_same_copy' crates/pin-core/src/run/pass/follow.rs` · depends: T20b
 
-GATE, DRIFT, NIX after T21 (the behaviour change lands here).
+GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it, with every changed test, D661).
 
 ### Serial — first end-to-end runs and reviews
 
@@ -296,13 +398,16 @@ GATE, DRIFT, NIX after T21 (the behaviour change lands here).
   followed files marked `in_run` (written) → `local_checkouts_bytes_unchanged` red.
   files: crates/pin-toolkit/tests/local_sources.rs · verify: `cargo test -p pin-toolkit --test local_sources` && OPT0 · check: `grep -q 'fn local_checkouts_bytes_unchanged' crates/pin-toolkit/tests/local_sources.rs` · depends: T22
 - [ ] V1e2a.T24: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): diff `BA..HEAD` against §C–§F, §E. Output
-  `$RD/checkpoint-1.md`; fixes `T24a…` (RED first, spot check each), decisions from D660.
+  `$RD/checkpoint-1.md`; fixes `T24a…` (RED first, spot check each), decisions from D667 (D660–D666 are the plan
+  review's, §P; past D669 main assigns the next block, outline §6).
   files: — · verify: review file exists, verdict line · check: — · depends: T23
 - [ ] V1e2a.T25: SECURITY REVIEW (∥ T24; Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`).
   Scope: §G.2 S1–S14; local file reads (what can be read, by whom, at which ref); symlinks (candidate folders, `.git`
   entries, tree entries, `sources` paths, `trusted-groups` entries); ownership and git dir trust through the D182 seam
   (TOCTOU between `owned` and `open`); `gix` on hostile repositories (config, includes, alternates, refs, packs, sizes);
-  `<dir>` and entry texts in every sink; file host of local reads; the guard over locally read text. Output
+  `<dir>` and entry texts in every sink; file host of local reads; the guard over locally read text; the residuals of
+  D663 (the race after `git_file_ok`, delta bases, `gix`'s missing overall memory limit), replace refs (D664), the
+  `|_| true` origin reads of foreign checkouts (T12, review L5), `commondir` handling (D665). Output
   `$RD/security-review-1.md`; fixes `T25a…` (RED first, spot check each).
   files: — · verify: review file exists, verdict line · check: — · depends: T23
 
@@ -311,24 +416,42 @@ the serial target is deleted first): test-only lanes; each owns one new
 test file; repositories are built at run time (no committed fixture folders); helpers live in the lane's file
 (`tests/support/mod.rs` untouched). Lane control §G.3.
 
-### Lane A1 — refs and unusable copies (`.worktrees/v1e2a-a1`; `tests/local_refs.rs`; T26–T28)
+### Lane A1 — refs, unusable copies, components (`.worktrees/v1e2a-a1`; `tests/local_refs.rs`; T26–T28b, 5 tasks)
 
-- [ ] V1e2a.T26: S31. Trusted group file `"teama/ci-lib" = "../lib"` (D593's group local path); tag `v1` at c1 holds
+- [ ] V1e2a.T26: S31 as V l.454 writes it (review M2: rev. 1 used a group-file entry, whose note names no directory,
+  contradicting S31). `lib` is a child of the listed group folder (origin `teama/ci-lib`); tag `v1` at c1 holds
   `TAG_READER: echo $TAG` in `build.yml`, the working tree and `HEAD` do not; `app` includes `{project: teama/ci-lib,
-  ref: v1, file: build.yml}`: `skipped ($TAG is also used at teama/ci-lib@v1:build.yml:3 (script))`; `-v` note names
-  `sources entry teama/ci-lib (group config)`, `refs/tags/v1` and c1 (no directory, R8.3-1). Planted: read the working
-  tree (or `HEAD`) instead of the ref → `s31_local_at_ref` red (pinned).
+  ref: v1, file: build.yml}`: `skipped ($TAG is also used at teama/ci-lib@v1:build.yml:3 (script))`; `-v` note
+  `include teama/ci-lib@v1:build.yml is read from the local copy lib at refs/tags/v1 (<c1>)` (names `lib`,
+  `refs/tags/v1` and c1). Planted: read the working tree (or `HEAD`) instead of the ref → `s31_local_at_ref` red
+  (pinned).
   files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn s31_local_at_ref' crates/pin-toolkit/tests/local_refs.rs` · depends: Fork B
+- [ ] V1e2a.T26b: D593's group-file local path is read (main spec D593; V1e-1b §J; review M2). Group folder `g/` with
+  the trusted group file `g/.pin-toolkit.toml` `"teama/ci-lib" = "../lib"` (→ `<g>/../lib`, the user's checkout, not a
+  listed folder's child, so no automatic candidate); run inside `g/app`, the same include and tag as T26: the row is
+  skipped as in T26; the `-v` note `… is read from sources entry teama/ci-lib (group config) at refs/tags/v1 (<c1>)`,
+  no directory in any output (R8.3-1); no request. Planted: resolve a group entry against the cwd (`g/app/../lib`,
+  missing) → `d593_group_sources_path_read` red (the S32 warning, not read).
+  files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn d593_group_sources_path_read' crates/pin-toolkit/tests/local_refs.rs` · depends: T26
 - [ ] V1e2a.T27: S42 and its default variant (D511, D643, D654). A sibling with `extensions.refStorage = reftable`, one
   with the blob removed and a promisor remote, one without the ref: with `--api-includes` one Files API request each;
   default: `skipped (include <label> is not read (local copy <dir> uses reftable; api-includes = false))` (resp.
   `lacks an object (partial clone)`, `has no v1`), the same text in the `-v` note and the JSON reason, never
-  `no local copy`. Planted: `<local>` = `no local copy` for an unusable copy → `s42_default_names_copy` red.
-  files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn s42_default_names_copy' crates/pin-toolkit/tests/local_refs.rs` · depends: T26
+  `no local copy`; with `--api-includes` (`s42_api_variant_notes_copy`, D662, review M1) the `-v` note `local copy <dir>
+  uses reftable; it is passed over` (resp. `lacks an object (partial clone)`) once each, before the request. Planted:
+  `<local>` = `no local copy` for an unusable copy → `s42_default_names_copy` red; drop the passed-over note →
+  `s42_api_variant_notes_copy` red.
+  files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn s42_api_variant_notes_copy' crates/pin-toolkit/tests/local_refs.rs` · depends: T26b
 - [ ] V1e2a.T28: S43's local-copy variant (VD54) and caps. A sibling's `build.yml` whose alias expansion exceeds the node
   budget: `could not be read (too large)`, its pipeline's uses skipped; a blob over 1 MiB: the same, no API request
   (`local_blob_over_cap_no_fallback`). Planted: skip `external_ok` for local reads → `s43_local_too_large` red.
   files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn s43_local_too_large' crates/pin-toolkit/tests/local_refs.rs` · depends: T27
+- [ ] V1e2a.T28b: A component through a local copy end to end (D660; review H1). Sibling `lib` (origin
+  `teama/ci-lib`) holds `templates/build/template.yml` (only the second alternative) at tag `v1` with `script: echo
+  $TAG`; `app` includes `component: gitlab.example.com/teama/ci-lib/build@v1`: default → read from `lib`, the `TAG` row
+  skipped by the component's use, no request (`component_second_template_local`); `--api-includes` → still no
+  request. Planted: a local miss of alternative 0 ends the want → `component_second_template_local` red.
+  files: crates/pin-toolkit/tests/local_refs.rs · verify: `cargo test -p pin-toolkit --test local_refs` && OPT0 · check: `grep -q 'fn component_second_template_local' crates/pin-toolkit/tests/local_refs.rs` · depends: T28
 
 ### Lane A2 — qualification and trust (`.worktrees/v1e2a-a2`; `tests/local_trust.rs`; T29–T31)
 
@@ -340,8 +463,10 @@ test file; repositories are built at run time (no committed fixture folders); he
 - [ ] V1e2a.T30: S41 (VD49, D648; `support::run_group_seamed`). A run repository `lib` whose `.git` the seam reports
   foreign, outside any listed folder: `trust` warning `local copy lib is owned by another user; it is not read`, with
   `--api-includes` the API asked; the same checkout as a child of a listed folder: read, no warning; a `sources` path to
-  a foreign checkout: `sources entry … : owned by another user`. Planted: accept a foreign checkout outside the listed
-  folders → `s41_foreign_outside_not_read` red.
+  a foreign checkout: the `trust` warning `sources entry teama/ci-lib (global config): owned by another user` and, by
+  default, the row reason `local copy of sources entry teama/ci-lib (global config) is owned by another user;
+  api-includes = false` (D666, review L3). Planted: accept a foreign checkout outside the listed folders →
+  `s41_foreign_outside_not_read` red.
   files: crates/pin-toolkit/tests/local_trust.rs · verify: `cargo test -p pin-toolkit --test local_trust` && OPT0 · check: `grep -q 'fn s41_foreign_outside_not_read' crates/pin-toolkit/tests/local_trust.rs` · depends: T29
 - [ ] V1e2a.T31: S64 (VD66, D651). Global URL entry `"teama/ci-lib" = "https://gitlab.example.com/teama/ci-lib"` and a
   sibling in the listed group folder: default → the note `… is not used (api-sources = false)`, the sibling read, no
@@ -356,8 +481,14 @@ test file; repositories are built at run time (no committed fixture folders); he
   (global `[hosts]`), global `"teama/ci-lib" = "<checkout>"` whose origin is `gitlab.example.com/teama/ci-lib`; its
   `vars.yml` at `origin/HEAD` includes `{project: teama/shared, file: x.yml}`; wiremock for both hosts. `--api-includes`:
   `vars.yml` from the checkout, the nested request to `gitlab.example.com` only, none to `evil`; default: no request to
-  either, the nested include `is not read (no local copy; api-includes = false)`. Planted: the include's host as the
-  local file's host → `s53_nested_to_origin_host` red (`evil` gets the request).
+  either, the nested include `is not read (no local copy; api-includes = false)`. The `--api-includes` assertion is
+  positive: exactly one request, to `gitlab.example.com`, for `teama/shared:x.yml` (review L2: under VD71 `evil`, in the
+  repository's `gitlab-hosts` only, is not allowed, so the plant would send nothing to `evil` and only a "none to
+  `evil`" check would stay green). Variant `s53_nested_to_origin_host_evil_enabled`: `evil.example.com` also in the
+  global `[hosts]` with `kind = "gitlab"` and `remote-reads = true`, so the plant reaches it (V §10 rev. 5's plant):
+  still exactly one request, to `gitlab.example.com`. Planted: the include's host as the local file's host →
+  `s53_nested_to_origin_host` red (no request to `gitlab.example.com`) and `s53_nested_to_origin_host_evil_enabled` red
+  (`evil` gets the request).
   files: crates/pin-toolkit/tests/local_host.rs · verify: `cargo test -p pin-toolkit --test local_host` && OPT0 · check: `grep -q 'fn s53_nested_to_origin_host' crates/pin-toolkit/tests/local_host.rs` · depends: Fork B
 - [ ] V1e2a.T33: Guard and texts through local reads (VD47, VD62, R8.3-1, D654). A sibling's followed texts carry
   `glpat-secret` in values, names and image hosts (`:443`, case, trailing dot): `assert_no_marker` on default, `-v`,
@@ -381,8 +512,10 @@ test file; repositories are built at run time (no committed fixture folders); he
   files: crates/pin-toolkit/tests/local_group.rs · verify: `cargo test -p pin-toolkit --test local_group` && OPT0 · check: `grep -q 'fn s33_sibling_from_group_folder' crates/pin-toolkit/tests/local_group.rs` · depends: Fork B
 - [ ] V1e2a.T36: Listed folders only (D606, D609, PD33). Nested entries `["<g>", "<g>/x/sub"]`: children of `<g>` and of
   `<g>/x/sub` are siblings, children of the unlisted `<g>/x` are not (`only_listed_folders_children`); a checkout two
-  levels below a listed folder is not one (`grandchild_not_sibling`); `CI=true` without a named global config: no group
-  sibling, a global `sources` path still read (`ci_no_group_siblings`). Planted: scan every chain folder →
+  levels below a listed folder is not one (`grandchild_not_sibling`); `CI=true` with `--global-config G` (PD44: in CI
+  only a named global config is read) whose `trusted-groups` lists `<g>` and which maps a `sources` path, and no
+  `group-config-in-ci`: no group sibling (`group_dirs` empty, PD33), the global `sources` path still read
+  (`ci_no_group_siblings`; review L1: rev. 1's "without a named global config" cannot read a global path). Planted: scan every chain folder →
   `only_listed_folders_children` red.
   files: crates/pin-toolkit/tests/local_group.rs · verify: `cargo test -p pin-toolkit --test local_group` && OPT0 · check: `grep -q 'fn only_listed_folders_children' crates/pin-toolkit/tests/local_group.rs` · depends: T35
 
@@ -392,25 +525,40 @@ test file; repositories are built at run time (no committed fixture folders); he
 
 - [ ] V1e2a.T37: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, scratch branch), red seen, reverted;
   GATE NIX DRIFT DENY STATIC OPT0 SPEC0; no `build-up: V1e2a` marker; visibility greps (`gix::` only in
-  `crates/pin-core/src/git/read_at.rs` and `test_support/repo.rs`; `pub(crate) fn route`; `pub(crate) trait Locate`);
-  `assert_no_marker` ≥ 1 per test of `tests/local_*.rs` that reads a followed file; release size delta recorded; every box
-  ticked; log `$RD/acceptance-1.md`.
+  `crates/pin-core/src/git/read_at.rs` and `test_support/repo.rs`; `pub(crate) fn route`; `pub(crate) trait Locate`;
+  `git_dirs(` called in `pin-toolkit/src/local.rs` and `git/read_at.rs`, `linked_git_dirs(` not in `local.rs`, D665);
+  `assert_no_marker` ≥ 1 per test of `tests/local_*.rs` that reads a followed file; release size delta vs T0's BA size
+  recorded (the first meaningful one, review L6); STATIC's binary run once (`result/bin/pin-toolkit --version`);
+  every box ticked; log `$RD/acceptance-1.md`.
   files: docs/plans/v1e2a-local-sources.md (boxes) · verify: GATE && NIX && DENY && STATIC && OPT0 && SPEC0 · check: `! grep -q '^|.*\[ \]' docs/plans/v1e2a-local-sources.md` · depends: Join B
 - [ ] V1e2a.T38: README. "Behaviour changes (V1e-2a)" (§D); "Project sources" (local paths: global and trusted group
   files, the base folder, `~/`; what qualifies; ownership; siblings only in listed folders; refs and the default branch;
-  unusable copies; `<local>` texts; the file host of a local copy); Security (what a local read can read; symlinks;
-  ownership vs git's `safe.directory`; run repositories are trusted as the run is). RED: `tests/readme_keys.rs`
+  unusable copies; components try both template paths locally first; `<local>` texts; the file host of a local copy;
+  a relative path is relative to the config file's folder as written, a linked config file's own folder, not the link
+  target's; the V1e-1b sentence that local paths are "not read in this version" replaced, `grep -n 'not read in this
+  version' README.md`); Security (what a local read can read; symlinks; ownership vs git's `safe.directory`, root
+  accepted as D182; run repositories are trusted as the run is; git files that are not regular files are refused,
+  replace refs ignored; residual: a git file swapped after its check, delta bases and `gix`'s lack of an overall
+  memory limit, D663). RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e2a`; `scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-2a)' README.md` · depends: T37
 - [ ] V1e2a.T39: CLOSE-OUT. Main spec §12 rows D640–D659 (+ D660–D669 used); §14.1 "V1e-2a close-out" (built; deviations
-  D641 (`locate`/`blob` beside `read_at`), D648 (D182's predicate, listed-child exception), D651 (`LocalCopies`
-  beside the V1e-1b slot pair instead of V §5.3's single map), D654 (`<dir>` of a `sources` path), D643/D645 texts;
-  carry-overs to V1e-2b: `check-upstream`, N1 widening per the owner); V §15.1 row 12 "V1e-2a built"; V §10 coverage
-  gap ticked for STATIC; outline `docs/plans/v1e2-outline.md` §1 ticked. SPEC0 ends here.
+  D641 (`locate`/`blob` beside `read_at`), D645 (own tree walk instead of V §5.3's `lookup_entry_by_path`, review N2),
+  D648 (D182's predicate, listed-child exception), D649 rev. 2 (the base folder is not canonicalised), D651
+  (`LocalCopies` beside the V1e-1b slot pair instead of V §5.3's single map), D654 (`<dir>` of a `sources` path), D660
+  (component alternatives: local first over all), D643/D645 texts, the `|_| true` origin read of foreign checkouts for
+  matching (T12, reverses T38 M2's rule for that use, review L5); carry-overs to V1e-2b: `check-upstream`, N1 widening
+  per the owner, `gix` I/O blocking in the async phase (review N1)). V spec text (review M6, §L L3, L7): VD49 and V
+  §6.1 "A local source qualifies" (l.1533–1536) say "current user or root" instead of "uid = euid" and "a direct child
+  of a listed `trusted-groups` folder" instead of "inside a `trusted-groups` folder" (per D648 as the owner confirms it
+  through main; if the owner refuses, main reopens D648 before T39); V §6.1 L2's `<local>` list gains `has no file
+  <file> at <ref>`, `cannot be opened`, `lacks an object` and the `of sources entry <K> (<layer> config)` form. V §15.1
+  row 12 "V1e-2a built"; V §10 coverage gap ticked for STATIC; outline `docs/plans/v1e2-outline.md` §1 ticked. SPEC0
+  ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e2-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-2a close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T38
 - [ ] V1e2a.T40: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
   against this plan, the spec rows of §E and main's brief. Output `$RD/final-review-1.md`; fixes `T40a…` (RED first,
-  spot check each).
+  spot check each; decisions as T24).
   files: — · verify: verdict approve · check: — · depends: T39
 
 ## Design notes (not router tasks; read first)
@@ -427,29 +575,39 @@ a listed trusted folder (VD49). A file read from a checkout keeps that checkout'
 5), so a repository cannot choose where nested addresses go. All of this is offline: no switch (VD66).
 
 **A.2 Touch points at `4728b9ed`** (T0 corrects at BA).
-- pin-core `src/git.rs`: `origin` l.119 (trusted closure, D182), `linked_git_dirs` l.168, `read_capped` l.208,
-  `origin_url` l.260, tests l.291; `GIT_FILE_CAP` l.107; Files API cap `gitlab/files_api.rs` `MAX_FILE` l.10 (1 MiB).
+- pin-core `src/git.rs`: `Refused` l.85 (matched exhaustively at `pin-toolkit/src/ignore_files.rs:290` and
+  `policy/own_path.rs:378`), `origin` l.119 (trusted closure, D182), `linked_git_dirs` l.168 (`None` for a `.git`
+  directory, l.170), `read_capped` l.208 (private; refuses FIFOs, devices, > `GIT_FILE_CAP`), `origin_url` l.260, tests
+  l.291 (`mkfifo` l.605); `GIT_FILE_CAP` l.107; Files API cap `gitlab/files_api.rs` `MAX_FILE` l.10 (1 MiB).
 - `src/follow.rs`: `Slot` l.62, `Source` l.69 (`Local { path }` l.71), `SourceEntry` l.77, `Sources` l.87, `entry` l.105,
   `Via` l.116, `Admitted` l.178–211, `NotRead` l.214, `admit` l.230, `admit_as` l.236, `same_source` l.245, `admit_on`
   l.268, `Routed` l.302, `route` l.313 (`LOCAL_LATER` arm l.333), `in_resolve_set` l.369, texts l.380–483
   (`NOT_READ_OFF` l.380, `INVALID_PATH` l.381, `MOVED` l.382, `not_allowed` l.411, `not_allowed_for` l.416, `LOCAL_LATER`
   l.448), doc tests l.124–176 (`sources_types_are_public` constructs `Source::Local { path }`: unchanged, D651).
 - `src/run/pass/follow.rs`: `phase` l.41–224 (routing l.102 and l.123, slot l.131, read l.140–145, `insert_as` l.166–171,
-  `MOVED` rewrite l.192), `routed` l.228–252, `not_read` l.321, `NOTE_PREFIX` l.337, `unread_notes` l.346; tests l.385 ff.
+  the 404-only alternative advance l.178–184 (D459), `MOVED` rewrite l.192), `routed` l.228–252, `not_read` l.321, `NOTE_PREFIX` l.337, `unread_notes` l.346; tests l.385 ff.
 - `src/files.rs`: `insert` l.275, `insert_as` l.298, `push` l.322. `src/run/remote.rs`: `file_key` l.14, `gitlab_file`
   l.27, `read_file` l.39. `src/run.rs`: `Ctx` (files memo), `warn_follow_once` l.929, `note_follow_once` l.945, `note_follow_text_once` l.956.
 - `src/plugin.rs`: `ProjectEnv` l.343–375 (`group_dirs` l.373, D606 doc), `Default` l.377–395.
 - pin-core `Cargo.toml` features l.8–15; `src/test_support.rs`.
+- pin-gitlab-ci `src/pipeline/include.rs:293-296`: a component = two alternatives (`templates/N.yml`,
+  `templates/N/template.yml`); D660.
 - pin-toolkit `src/project_env.rs` `build` l.22–46, `core_sources` l.52, `insert` l.77, test `build_local_path_kept_unread`
   l.204; `src/lib.rs` `prepared` l.427–490, `project_env::build` call l.504 (`group_dirs` from `Loaded` l.498–502);
-  `src/projects.rs` `Project::new` l.51 (origin through `git_trusted`); `src/config/mod.rs` `EffSources` l.923, `slot_of`
-  l.931, `Loaded` l.1056, `RunConfig.trusted_groups` l.1568 (canonical), `load_run` l.1604, `owner_of` l.1703,
-  `git_entry` l.1779, `git_trusted` l.1787, `git_dir_trusted` l.1795; `src/config/value.rs` `SourceValue` l.189,
+  `src/projects.rs` `Project::new` l.51 (origin through `git_trusted`); `src/config/mod.rs` `global_path` l.896,
+  `EffSources` l.923, `slot_of` l.931, `Loaded` l.1056, `RunConfig.trusted_groups` l.1568 (canonical), `load_run`
+  l.1604, `Owner` l.1672 (`CurrentUser`, `Root`, `Other`), `owner_of` l.1703, `git_entry` l.1779, `git_trusted` l.1787
+  (doc l.1785: the origin is read only after the trust check, T38 M2), `git_dir_trusted` l.1795; `src/lib.rs:1094`
+  (current-thread runtime); `src/config/value.rs` `SourceValue` l.189,
   `source_value` l.203; `src/config/global.rs` `sources` l.179, l.473; `src/config/group.rs` `~/` l.205,
   `canonical_home`.
 - tests: `tests/support/mod.rs` `run_group` l.165, `run_group_seamed` l.180, `origin` l.371, `StubOpts` l.718,
-  `run_stub_with` l.729, `assert_no_marker` l.826; `tests/sources_config.rs` `global_local_path_noted_not_read` l.948;
-  V1e-1c `tests/anyway_residuals.rs` `local_reason_is_no_local_copy` (on `v1e1c`).
+  `run_stub_with` l.729, `assert_no_marker` l.826. Tests asserting the `LOCAL_LATER` note (all change in T17, D661):
+  pin-core `follow.rs` `route_local_passed_over` l.830 (assert l.848); `tests/sources_config.rs`
+  `vd74_notes_name_entry_only` l.526 (case l.570–575), `global_local_path_noted_not_read` l.948 (doc l.942);
+  `tests/group_config.rs` `group_sources_entries` l.798 (doc l.794, assert l.832); `tests/sources_guard.rs`
+  `guard_sources_note_no_followed_spelling` l.573 (case l.596); V1e-1c `tests/anyway_residuals.rs`
+  `local_reason_is_no_local_copy` (not yet on `v1e1c` at planning; T0 finds it at BA).
 - `deny.toml` l.12; `flake.nix` l.22 (`pin-toolkit-static`), l.42 (devShell `cargo-deny`); `nix/checks.nix` l.394 (`deny`).
 
 **A.3 Greps T0 runs** (each must hit): `grep -n 'return passed(LOCAL_LATER)' crates/pin-core/src/follow.rs`;
@@ -459,7 +617,11 @@ a listed trusted folder (VD49). A file read from a checkout keeps that checkout'
 `grep -n 'pub struct EffSources' crates/pin-toolkit/src/config/mod.rs`; `grep -n 'Local(String)' crates/pin-toolkit/src/config/value.rs`;
 `grep -n 'fn global_local_path_noted_not_read' crates/pin-toolkit/tests/sources_config.rs`; `grep -n 'allow = ' deny.toml`;
 `grep -n 'pin-toolkit-static' flake.nix`; `grep -rn 'sources' crates/pin-toolkit/src/config/group.rs` (where the group
-schema reads `[plugins.gitlab-ci.sources]`; T10's file); `grep -rn 'gix' Cargo.lock` (expected: none).
+schema reads `[plugins.gitlab-ci.sources]`; T10's file); `grep -rn 'gix' Cargo.lock` (expected: none); `grep -rn 'LOCAL_LATER\|not read in this version' crates` (expected:
+exactly the A.2 list of T17's permitted changes plus `follow.rs`'s const and arm; review H2); `grep -n
+'templates/{name}/template.yml' crates/pin-gitlab-ci/src/pipeline/include.rs` (D660); `grep -n 'starts_with("HTTP 404")'
+crates/pin-core/src/run/pass/follow.rs` (D660); `grep -n 'Root,' crates/pin-toolkit/src/config/mod.rs` (T11's
+`owned_root_accepted`).
 
 **A.4 Consumers of the new state.** `ProjectEnv.local` → `follow::route` only. `git::read_at` → `Ctx`'s `Locate` and
 `local_file` only. `Layer.dir`, `EffSources.bases` → `local::copies` only. `LocalCopy.shown` → `<local>` texts, the
@@ -470,7 +632,8 @@ foreign warning and the read note only.
 **B.1 Data flow.** config layers → `Layer.dir` → fold `EffSources { repo, trusted, bases }` → toolkit `local::copies`
 (per project: trusted `Local` entries → `entry_verdict`; run candidates once per run; listed group folders' children
 once per folder) → `ProjectEnv.local` → follow phase: `routed` → `route` (§F.3): (1) entry (URL as V1e-1b, or local
-verdict → `locate`), (2)/(3) candidates (`locate`), (4) `admit_with(<local>)` → one slot set, one memo, one charge →
+verdict → `locate`), (2)/(3) candidates (`locate`) — for every alternative of the want in order (`Pass::Local`) — then
+(4) `admit_with(<local>)` in alternative order (`Pass::Api`, D660) → one slot set, one memo, one charge →
 batch read (`gitlab_file` or `local_file`) → `insert_as(written key, origin address)` → the model (keys unchanged) →
 guard (by file id, unchanged) → step 7 (aliases unchanged).
 
@@ -483,10 +646,10 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 
 | Lane | Files (exclusive) |
 |---|---|
-| 0 | pin-core `git.rs`, `git/read_at.rs` (types, `open`), `follow.rs` (vocabulary, T1b; `admit_as` arm), `plugin.rs`; Cargo files, `deny.toml`; toolkit `config/{mod,value}.rs` (fields, stub), `local.rs` (stubs), `lib.rs`, `project_env.rs` (T1's default field, T2's parameter) |
+| 0 | pin-core `git.rs` (T1c `git_dirs`, `git_file_ok`), `git/read_at.rs` (types, `open`), `follow.rs` (vocabulary, T1b; `admit_as` arm), `plugin.rs`; Cargo files, `deny.toml`; toolkit `config/{mod,value}.rs` (fields, stub), `local.rs` (stubs), `lib.rs`, `project_env.rs` (T1's default field, T2's parameter) |
 | G | pin-core `git/read_at.rs`, `git.rs` (`read_capped` visibility, T7), `test_support.rs`, `test_support/repo.rs` |
 | O | toolkit `local.rs`, `config/{value,mod,global,group}.rs`, `lib.rs`, `project_env.rs` |
-| serial F | pin-core `follow.rs`, `run.rs`, `run/remote.rs`, `run/pass/follow.rs`; toolkit tests `sources_config.rs`, `anyway_residuals.rs` (permitted changes, T21) |
+| serial F | pin-core `follow.rs`, `run.rs`, `run/remote.rs`, `run/pass/follow.rs`; toolkit tests `sources_config.rs`, `group_config.rs`, `sources_guard.rs`, `anyway_residuals.rs` (permitted changes, T17, D661) |
 | serial | `tests/local_sources.rs` |
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
@@ -500,21 +663,28 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D642 | `gix` only in `git/read_at.rs`, behind pin-core feature `local`; its API names no `gix` type (ids as 40-hex `String`); isolated open of exactly the directory (no env, no system/global config, no includes) | R13; a shell-out backend replaces one file (§L L1); isolation is what makes a hostile `.git/config` inert | `gix::open` defaults (reads env and global config); `gix` types in `follow.rs` (couples the phase to the backend) |
 | D643 | Unusable = `extensions.refStorage` ≠ `files` (reftable), `extensions.objectFormat = sha256`, a missing object (`lacks an object (partial clone)` when a promisor is configured, else `lacks an object`), or another open error (`cannot be opened`); detected by our capped parse of the config before `gix` opens | VD50; the evaluation: `gix` misses reftable refs silently; `read_capped` is the existing bounded reader | trusting `gix`'s errors (silent miss); one text for every missing object (misnames a shallow clone) |
 | D644 | Ref order VD50 exactly; a ref is a validated name component (no `..`, no leading `-` or `/`, no control byte, ≤ 255 bytes) or a 40-hex SHA; no ref → `refs/remotes/origin/HEAD`, symbolic refs ≤ 5 hops; tags peeled to a commit | VD50; ref text comes from repository and followed files | revspecs (`gix` `revision`, +0.7 MB; VD50 says none) |
-| D645 | `locate` walks trees itself: ≤ 64 components, no `.`/`..`/empty, one leading `/` dropped; each tree ≤ 8 MiB and the blob ≤ 1 MiB by header before decoding; only regular blobs; a missing or non-regular entry is `has no file <file> at <ref>` (next source); an oversized blob or non-UTF-8 text is `could not be read (too large | not UTF-8)` (no other source) | bounds decoding of hostile objects; a symlink or submodule is not the file GitLab includes; size and encoding fail as the API path does (VD54) | `lookup_entry_by_path` (decodes trees without a cap); falling back to the API after `too large` (the API's cap is the same) |
+| D645 | `locate` walks trees itself: ≤ 64 components, no `.`/`..`/empty, one leading `/` dropped; each tree ≤ 8 MiB and the blob ≤ 1 MiB by header before decoding; only regular blobs; a missing or non-regular entry is `has no file <file> at <ref>` (next source); an oversized blob or non-UTF-8 text is `could not be read (too large)` or `could not be read (not UTF-8)` (no other source) | bounds decoding of hostile objects; a symlink or submodule is not the file GitLab includes; size and encoding fail as the API path does (VD54) | `lookup_entry_by_path` (decodes trees without a cap); falling back to the API after `too large` (the API's cap is the same) |
 | D646 | `<local>` and note texts as §F.6 (exact) | V §6.1 L2's list plus the two cases it does not name (missing file, open error) | — |
-| D647 | Candidates: (2) every run project with a `.git` entry, by its origin (read for matching only); (3) direct children of each `ProjectEnv.group_dirs` folder, directories by `symlink_metadata` (symlinks skipped), with a `.git` entry, ≤ 2 048 per folder in name order, scanned once per run; order Run (by root) then Group (innermost folder first, children by name) | VD39; D606/D609 (listed folders only); determinism (VD43); bounded I/O | scanning every chain folder (D609 forbids); following symlinks (a link in a trusted folder could point anywhere) |
-| D648 | Owned = the directory entry, its `.git` and every git dir behind a `.git` file pass `config::git_trusted` (current user or root, D182 seam, links not followed). Not owned → accepted only as a direct child of a listed `trusted-groups` folder; else not read: an automatic candidate gives a `trust` warning, a `sources` path the `owned by another user` warning | D182's reasoning holds (no non-root user can plant a root-owned checkout; container checkouts are root's); D606/D609 define the trusted folders | VD49's literal uid = euid (refuses root-owned container checkouts; §L L3); "anywhere inside a listed folder" (an archive below a listed folder, D606) |
-| D649 | A `sources` local path is absolute, `~/…` (the canonical `$HOME`, as `trusted-groups`), or relative to the folder of the file that sets it (V §9); resolved lexically, canonicalised at qualification; `config show` keeps the written value (D485) | V §9 "relative to the directory of the config file"; `~/` as the global file's other paths | relative to the cwd (changes with where the user runs) |
+| D647 | Candidates: (2) every run project with a `.git` entry, by its origin (read for matching only); (3) direct children of each `ProjectEnv.group_dirs` folder, directories by `symlink_metadata` (symlinks skipped), with a `.git` entry, ≤ 2 048 per folder in name order, scanned once per run; order Run (by root) then Group (innermost folder first, children by name) | VD39; D606/D609 (listed folders only); determinism (VD43); the cap bounds the per-child probes (`.git`, owner, origin), not the listing: `read_dir` lists every name for the name order (rev. 2, review L7) | scanning every chain folder (D609 forbids); following symlinks (a link in a trusted folder could point anywhere) |
+| D648 | Owned = the directory entry, its `.git` and every git dir behind a `.git` file pass `config::git_trusted` (current user or root, D182 seam, links not followed). Not owned → accepted only as a direct child of a listed `trusted-groups` folder; else not read: an automatic candidate gives a `trust` warning, a `sources` path the `owned by another user` warning | D182's reasoning holds (no non-root user can plant a root-owned checkout; container checkouts are root's); D606/D609 define the trusted folders. Rev. 2 (review M6; main 2026-12-10: keep D182): pinned by `owned_root_accepted` (T11); T39 amends VD49 and V §6.1's text; owner question with main (§L L3) | VD49's literal uid = euid (refuses root-owned container checkouts; §L L3); "anywhere inside a listed folder" (an archive below a listed folder, D606) |
+| D649 | A `sources` local path is absolute, `~/…` (the canonical `$HOME`, as `trusted-groups`), or relative to the folder of the file that sets it (V §9); rev. 2: that folder is the lexical parent of the path the loader opened (absolute, `~` expanded, **not canonicalised**), the join is normalised lexically, and only the result is canonicalised at qualification (T14); `config show` keeps the written value (D485) | V §9 "relative to the directory of the config file"; `~/` as the global file's other paths; a Home-Manager-linked global file (D255) canonicalises into `/nix/store`, where a relative path finds nothing (review M5; main 2026-12-10) | relative to the cwd (changes with where the user runs); the canonical folder (rev. 1; breaks linked config files) |
 | D650 | A `sources` path qualifies when it is a checkout (a `.git` entry) whose origin path equals the key (case-insensitive; any host) and D648 holds; else the warning `sources entry <K> (<layer> config): not a checkout of <K>` (class `follow`) or `…: owned by another user` (class `trust`), once per run, only when a want routes to the entry; then the next source | VD48, §6.1, R8.3-1 (the directory never printed); warnings only for entries in use | warning at load for every entry (noise for unused mappings) |
 | D651 | Route order (1) `sources` entry → (2) run repositories → (3) group children → (4) API; a used URL entry wins over local copies, a passed-over one falls through to them (S64); a local hit never reaches the API; `LocalCopies` sits beside V1e-1b's slot-pair `Sources`, and `Source::Local { path }` is unchanged (its verdict is `LocalCopies::entry`) | VD39 rev. 3/6; keeps the public `Source` type and its doc test; a repository-slot local path cannot exist (S27, D593) | a `copy` field in `Source::Local` (breaks the public type) |
 | D652 | A local read is the address (origin `host_key`, origin path, the want's ref, file): `insert_as(key, scope, read_as = that address)`, so nested wants go to the origin host (VD59 rev. 5, row 74); one followed file per address across routes (D478); `Via::Local` reads a nested same-source want (same host, project, ref) from the same copy | row 74 without the plugin knowing local copies; V §6.1 "fetched the same way" | keeping the written key as `external` (the include's host would be the file host: rev. 4's hole) |
 | D653 | A local read takes a slot of the pass's one slot set (≤ 150 for all routes); repositories opened once per canonical directory per run; `locate` and blob reads memoised per run | VD45 "at most 150 external files per pass"; VD43 one read per run | local reads unbounded (a hostile config could make thousands of reads; §L L5) |
-| D654 | `<local>` = `no local copy` when no candidate of (1)–(3) was tried, else the first miss in source order (§F.6); `<dir>` = the candidate's `shown` (relative to the cwd, escaped, clipped to `TEXT_MAX`); for a `sources` path `<dir>` is `of sources entry <K> (<layer> config)`; it goes into the row, JSON reason and note (S42); a read's `no local copy; …` tail is rewritten with the want's `<local>` | V §6.1 L2; R8.3-1 forbids the directory of a `sources` path in any note; escape: folder names in a trusted folder are not the user's text | printing the `sources` path (VD74/R8.3-1); the last miss (the first is the user's mapping) |
+| D654 | `<local>` = `no local copy` when no candidate of (1)–(3) was tried, else the first miss in source order (§F.6; over alternatives, alternative order first, D660; a foreign `sources` checkout is tried, D666); `<dir>` = the candidate's `shown` (relative to the cwd, escaped, clipped to `TEXT_MAX`); for a `sources` path `<dir>` is `of sources entry <K> (<layer> config)`; it goes into the row, JSON reason and note (S42); a read's `no local copy; …` tail is rewritten with the want's `<local>` | V §6.1 L2; R8.3-1 forbids the directory of a `sources` path in any note; escape: folder names in a trusted folder are not the user's text | printing the `sources` path (VD74/R8.3-1); the last miss (the first is the user's mapping) |
 | D655 | A local read's `verbose` note: `include <label> is read from the local copy <dir> at <refname> (<commit>)`, for a `sources` path `… from sources entry <K> (<layer> config) at …`; full 40-hex commit; once per (label, text) | VD40 ("names directory, ref and commit"); R8.3-1 | an abbreviated SHA (ambiguous) |
 | D656 | Text read from a local copy is followed text (VD47): guarded and reported as V1e-1a/1b (by file id); never written; the checkout's working tree, index and refs are never touched | VD47, VD57; V §10 bytes property | — |
-| D657 | `deny.toml` allows `Zlib`; DENY and STATIC run in T3 (fail fast) and T37 | R13; V §10 coverage gap | STATIC only at the end (a musl failure after 30 tasks) |
-| D658 | D480 is superseded: `LOCAL_LATER` removed; V1e-1b's `route_local_passed_over`, `global_local_path_noted_not_read` and V1e-1c's `local_reason_is_no_local_copy` change (T17, T21) | the carry-over (main spec l.2351) | keeping the note for unqualified paths (the S32 warning replaces it) |
+| D657 | `deny.toml` allows `Zlib`; DENY (`bans licenses sources`, offline) and STATIC run in T3 (fail fast: the musl build compiles) and T37 (the binary runs; the size delta is measured only here, review L6) | R13; V §10 coverage gap | STATIC only at the end (a musl failure after 30 tasks); a size delta at T3 (LTO strips the unused `gix`) |
+| D658 | D480 is superseded: `LOCAL_LATER` removed; every test asserting it changes in T17 (D661) | the carry-over (main spec l.2351) | keeping the note for unqualified paths (the S32 warning replaces it) |
 | D659 | Test repositories are built in process by `pin_core::test_support::repo` (`gix`, feature `test-support`), never by a `git` binary | V §10 ("built in temp dirs with `gix`"); the Nix checks have no `git` | committed `.git` folders (git cannot track them) |
+| D660 | A want's alternatives (a component's two template paths) go through the local sources (1)–(3) first, all of them in alternative order (`Pass::Local`; a local miss on a non-last alternative advances without a slot or request), then through the API (4) in alternative order with the 404 rule unchanged (`Pass::Api`); `<local>` = the want's first miss in (alternative, source) order, i.e. alternative 0's | VD39 "local before network"; today only an `HTTP 404` advances (`run/pass/follow.rs:178-184`), so a local miss of `templates/N.yml` would end the want or spend a slot on a 404 before the local hit of `templates/N/template.yml` (review H1) | per alternative local-then-API (the API 404 precedes the local hit); `<local>` of the last alternative (inconsistent with D654's first-miss rule) |
+| D661 | Every existing test asserting `LOCAL_LATER` (`route_local_passed_over`, `vd74_notes_name_entry_only`, `global_local_path_noted_not_read`, `group_sources_entries`, `guard_sources_note_no_followed_spelling`, 1c's `local_reason_is_no_local_copy`) changes in T17, the commit that removes it; T0's grep confirms the list; every serial F task runs `TT ''` | no commit with a red toolkit test; the Invariants' "only named changes" holds at every GATE (review H2) | rev. 1's split T17/T21 (T17–T20 red, unseen by `TC route_`); build-up markers (hide the red instead of fixing it) |
+| D662 | An unusable copy (`Unusable(*)`) also gives the `verbose` note `<miss>; it is passed over` (e.g. `local copy lib uses reftable; it is passed over`), once per text, whatever later source serves the want | V §5.3 ("unusable … next source and a `verbose` note"), S42 (review M1) | the reason only (silent when the API serves the want); a note for every miss (noise: a missing ref is normal) |
+| D663 | Hostile git files: every fixed git file (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`; `.git` file and `commondir` via `git_dirs`) and every candidate loose ref is lstat-checked by `git_file_ok` (absent, or a regular file ≤ `GIT_FILE_CAP`) before `gix` reads it, else `Unusable(Open)`; tag and commit headers ≤ `HEADER_CAP` (1 MiB), peeling ≤ `PEEL_DEPTH` (5); `gitoxide.objects.allocLimit = TREE_CAP` if the key exists. Residual (§K R9): a file swapped after its check; delta bases; no overall `gix` memory limit | `gix` reads these with plain blocking reads and "does not impose an overall memory limit, regardless of trust level" (`open::Options::with_enforced_trust`); a tarball in a listed folder or the run folder plants a FIFO ref (hang) or `packed-refs -> /dev/zero` (OOM) (review M3) | trusting `gix`'s reads (hang/OOM); `O_NONBLOCK` opens inside `gix` (not exposed) |
+| D664 | `gix` opens with `config_overrides(["core.useReplaceRefs=false", …])`; isolation is proven by `Repo::config_files()` (only `<git_dir>/config`) and the open permissions equal to `Options::isolated()` | replace refs are on by default in `gix` and isolation blocks `GIT_NO_REPLACE_OBJECTS`, so `Located.commit` could name a commit whose content was not the one read; rev. 1's plants could not go red (`gix` ignores `refStorage`; no env-map API for a `$HOME` canary) (review M4) | the `$HOME` canary (cannot reach `gix` without the process env) |
+| D665 | One resolver `git::git_dirs(root, trusted)` feeds `owned` (T11), `read_at::open` (T3) and the `extensions` parse (T7); `gix` opens exactly the resolved git dir; a `commondir` inside a `.git` directory is refused (`NoGitDirs::CommonDirInGitDir` → `Unusable(Open)`, not owned) | rev. 1 resolved git dirs three ways (`linked_git_dirs` returns `None` for a `.git` dir, `git.rs:170`; T7; `gix`), and `gix` follows a `commondir` in a `.git` dir that nothing checked; `open_path_as_is` on the worktree would open it as a git dir (review L4) | a new `Refused` variant (breaks exhaustive matches at `ignore_files.rs:290`, `own_path.rs:378`) |
+| D666 | A foreign `sources` checkout (origin matches, D648 fails) is a tried copy: `<local>` = `local copy of sources entry <K> (<layer> config) is owned by another user`, as for automatic candidates; a not-a-checkout entry is no copy (`<local>` stays `no local copy`) | V §6.1 L2 lists `is owned by another user`; rev. 1's F.3 set `first_miss` for a foreign candidate but not for a foreign entry (review L3) | `no local copy` for a foreign entry (hides why the user's own mapping was not read) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -531,27 +701,36 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
    (`local copy <dir> uses reftable; api-includes = false`) instead of `no local copy`.
 5. Files a checkout's file includes are asked of the checkout's origin host, not the include's.
 6. A `sources` local path in the global config is now read (V1e-1b only noted it); relative paths are relative to the
-   config file's folder.
+   config file's folder as you name it (a linked config file's own folder, not the link target's).
+7. A `component:` include tries both template paths (`templates/<name>.yml`, `templates/<name>/template.yml`) in
+   every local checkout before it asks GitLab.
+8. A checkout that is unusable (reftable, SHA-256, missing object) gets a `-v` note `local copy <dir> uses reftable;
+   it is passed over` also when GitLab then serves the include.
 
 ### §E Scenario coverage
 
 | Scenario/row | Check (task) | Planted violation → red | Seen |
 |---|---|---|---|
 | S21 | `s21_group_follow`, `s21_with_api_includes_still_local` (T22) | API before run repositories | [ ] |
-| S31 (H2) | `locate_ref_order` (T5), `read_at_ignores_working_tree` (T8), `s31_local_at_ref` (T26) | read the working tree / `HEAD` | [ ] |
+| S31 (H2) | `locate_ref_order` (T5), `read_at_ignores_working_tree` (T8), `s31_local_at_ref` (T26, the sibling form, review M2) | read the working tree / `HEAD` | [ ] |
+| D593 group-file local path read | `group_sources_entries` (T17, not a checkout), `d593_group_sources_path_read` (T26b) | resolve a group entry against the cwd | [ ] |
 | S32 (H1 b) | `sources_path_wrong_origin` (T14), `route_local_entry_not_checkout_warns` (T17), `s32_wrong_origin_not_read` (T29) | skip the origin check | [ ] |
 | S33 (M1) | `group_children_*` (T13), `s33_sibling_from_group_folder` (T35) | siblings only among run repositories | [ ] |
 | S41 | `owned_*` (T11), `route_foreign_candidate_warns_next` (T18), `s41_foreign_outside_not_read` (T30) | accept a foreign checkout outside listed folders | [ ] |
 | S42 + default (D511) | `unusable_*` (T7), `local_reason_*` (T19), `s42_default_names_copy` (T27) | `no local copy` for an unusable copy; skip the `refStorage` check | [ ] |
+| S42 `--api-includes` note (V §5.3, D662) | `local_unusable_noted` (T19), `s42_api_variant_notes_copy` (T27) | drop the passed-over note | [ ] |
+| Components local first (VD39, D660) | `phase_component_*` (T20b), `component_second_template_local` (T28b) | a local miss ends the want | [ ] |
 | S43 (local) | `s43_local_too_large`, `local_blob_over_cap_no_fallback` (T28) | skip `external_ok` for local reads | [ ] |
-| S53, row 74 (r4 M1 b) | `phase_local_file_host_is_origin_host` (T20), `s53_nested_to_origin_host` (T32) | the include's host as the local file's host | [ ] |
+| S53, row 74 (r4 M1 b) | `phase_local_file_host_is_origin_host` (T20), `s53_nested_to_origin_host`, `s53_nested_to_origin_host_evil_enabled` (T32) | the include's host as the local file's host | [ ] |
 | S64 | `route_url_used_wins_over_copies`, `route_url_off_then_copies` (T17), `s64_default_reads_sibling` (T31) | URL used with `api-sources` off | [ ] |
 | Bytes unchanged (V §10) | `phase_local_bytes_unchanged` (T20), `local_checkouts_bytes_unchanged` (T23) | followed files `in_run` | [ ] |
 | VD43 order, P5 | `local_group_order_independent`, `p5_group_folder_equals_inside_app` (T23) | — (properties; S33's plant covers P5) | [ ] |
 | Default no request (VD66, S63) | `local_default_no_request` (T23) | route reads the API with `api-includes` off | [ ] |
 | D606/D609 listed folders | `group_children_unlisted_folder_never_scanned` (T13), `only_listed_folders_children` (T36) | scan every chain folder | [ ] |
 | D653 slots | `phase_local_takes_slot` (T20) | local read without a slot | [ ] |
-| D654 `<local>` | `local_reason_first_miss`, `local_reason_closed_set` (T19) | the last miss | [ ] |
+| D654 `<local>` | `local_reason_first_miss`, `local_reason_closed_set`, `local_reason_sources_foreign` (T19) | the last miss | [ ] |
+| D648 root, D649 base | `owned_root_accepted` (T11), `sources_base_symlinked_global_file` (T10) | canonicalise the base (T10); root → foreign (T11) | [ ] |
+| D663–D665 hostile git files | `git_file_ok_forms`, `hostile_commondir_in_git_dir` (T1c), `open_isolated_config_files_only`, `open_permissions_isolated` (T3), `hostile_fifo_ref_no_hang` (T5), `hostile_huge_commit_header` (T6), `hostile_dev_zero_packed_refs` (T7), `replace_refs_ignored` (T9) | drop each guard / override; `Options::default()` | [ ] |
 | VD47/VD62 sinks, R8.3-1 | `guard_local_markers_every_sink`, `local_dir_escaped_every_sink`, `sources_path_dir_never_printed` (T33) | locally read files as run files | [ ] |
 
 ### §F Snippets
@@ -562,6 +741,8 @@ pub const BLOB_CAP: u64 = 1 << 20;      // = the Files API cap (VD54 `too large`
 pub const TREE_CAP: u64 = 8 << 20;
 pub const MAX_COMPONENTS: usize = 64;
 pub const SYMREF_DEPTH: usize = 5;
+pub const HEADER_CAP: u64 = 1 << 20;    // tag and commit objects (D663)
+pub const PEEL_DEPTH: usize = 5;         // tag objects peeled (D663)
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Located { pub refname: String, pub commit: String /* 40-hex */, pub blob: String /* 40-hex */, pub size: u64 }
@@ -574,17 +755,38 @@ pub enum GitReadError { NotFound(Miss), Unusable(Unusable), TooLarge, NotUtf8 }
 
 pub struct Repo { /* gix::ThreadSafeRepository, git_dir, promisor */ }
 pub fn extensions(config: &str) -> Option<Unusable>;                       // pure (T7)
-pub fn open(dir: &Path) -> Result<Repo, GitReadError>;                     // exact dir, isolated (T3)
+pub fn open(dir: &Path) -> Result<Repo, GitReadError>;                     // git_dirs → exact git dir, isolated (T3, T7)
+#[cfg(any(test, feature = "test-support"))]
+impl Repo { pub fn config_files(&self) -> Vec<PathBuf>; }                 // D664 (T3)
 pub fn locate(r: &Repo, git_ref: Option<&str>, path: &str) -> Result<Located, GitReadError>; // T5–T8
 pub fn blob(r: &Repo, l: &Located) -> Result<Arc<str>, GitReadError>;     // ≤ BLOB_CAP, UTF-8 (T8)
 pub fn read_at(dir: &Path, git_ref: Option<&str>, path: &str) -> Result<(String, Arc<str>), GitReadError>;
 ```
-`locate` algorithm: `extensions(config of git_dir or commondir)` → `Unusable`; candidate names for `Some(r)`:
+`open` algorithm (T3, T7): `git::git_dirs(dir, |_| true)` (`Missing` → `NoCheckout`, else error → `Unusable(Open)`) →
+`git_file_ok` on `HEAD`, `config`, `packed-refs`, `objects/info/alternates` of git dir and common dir (→
+`Unusable(Open)`) → `extensions(read_capped(config of common or git dir))` → `Unusable` → `gix` open of exactly
+`git_dir`: `Options::isolated().open_path_as_is(true).config_overrides(["core.useReplaceRefs=false",
+"gitoxide.objects.allocLimit=8388608"])` (D664, D663).
+`locate` algorithm: candidate names for `Some(r)`:
 `refs/tags/r`, `refs/remotes/origin/r`, `refs/heads/r` (each only if `r` validates), then `r` if `is_commit_sha(r)`;
-for `None`: `refs/remotes/origin/HEAD` (follow ≤ `SYMREF_DEPTH`); first that exists → peel to commit (a non-commit →
-`NoRef`; missing object → `LacksObject`); walk the path: per component `find_header(tree)` ≤ `TREE_CAP`, decode, find
+for `None`: `refs/remotes/origin/HEAD` (follow ≤ `SYMREF_DEPTH`); each loose candidate passes `git_file_ok` first (D663);
+first that exists → peel to commit (≤ `PEEL_DEPTH` tags; each tag/commit `find_header` ≤ `HEADER_CAP` before decoding,
+else `Unusable(Open)`; a non-commit → `NoRef`; missing object → `LacksObject`); walk the path: per component `find_header(tree)` ≤ `TREE_CAP`, decode, find
 the entry; last entry mode regular blob else `NoFile`; `find_header(blob)` (missing → `LacksObject`; > `BLOB_CAP` →
 `TooLarge`).
+
+**F.1b `git::git_dirs`** (`crates/pin-core/src/git.rs`, T1c; std only, no `gix`; D665):
+```rust
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDirs { pub git_dir: PathBuf, pub common: Option<PathBuf> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGitDirs { Missing, Refused(Refused), CommonDirInGitDir }
+/// `.git` dir → { root/.git, None } (accepted by `trusted`; `root/.git/commondir` present → CommonDirInGitDir);
+/// `.git` file → `linked_git_dirs(root, trusted)` (Ok(None) → Missing); no `.git` → Missing.
+pub fn git_dirs(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<GitDirs, NoGitDirs>;
+/// absent → Ok; `symlink_metadata` a regular file ≤ GIT_FILE_CAP → Ok; else Err(NotRegular | TooLarge) (D663).
+pub(crate) fn git_file_ok(path: &Path) -> Result<(), Refused>;
+```
 
 **F.2 Vocabulary** (`follow.rs`, T1/T1b):
 ```rust
@@ -615,37 +817,51 @@ pub(crate) trait Locate {
 pub(crate) enum Via { Api, Url, Local }
 ```
 
-**F.3 Route** (T17–T19; V1e-1b's URL arm unchanged):
+**F.3 Route** (T17–T19; V1e-1b's URL arm unchanged; `Pass` D660):
 ```rust
+pub(crate) enum Pass<'a> { Local, Api { local: &'a str } }
 pub(crate) struct Routed {
     pub note: Option<String>,
+    pub notes: Vec<String>,                              // D662 `<miss>; it is passed over` (Unusable only)
     pub warns: Vec<(WarnClass, String)>,                 // D650 entry warnings, D648 foreign warnings
-    pub read: Result<(Admitted, Via), NotRead>,
+    pub read: Option<Result<(Admitted, Via), NotRead>>,  // None: Pass::Local found nothing that decides
+    pub first_miss: Option<String>,                      // the `<local>` candidate of this alternative
     pub used: Option<SourceEntry>,
     pub local: Option<(LocalCopy, Located)>,             // Some iff Via::Local
 }
-pub(crate) fn route(env: &ProjectEnv, loc: &dyn Locate, e: &External, in_followed_file: bool) -> Routed {
+pub(crate) fn route(env: &ProjectEnv, loc: &dyn Locate, e: &External, in_followed_file: bool, pass: Pass) -> Routed {
+    // Pass::Api { local } → (4) only: read = Some(admit_with(env, e, local).map(|a| (a, Via::Api)))
+    // Pass::Local:
     // (1) entry: URL → V1e-1b (used → return; VD44 → return; passed → note, fall through)
     //     Local  → match env.local.entry(project): Some(Ok(c)) → try(c); Some(Err(NotCheckout)) | None → warn
-    //              entry_not_checkout(entry), fall through; Some(Err(Foreign)) → warn(trust, entry_foreign(entry))
+    //              entry_not_checkout(entry), fall through; Some(Err(Foreign)) → warn(trust, entry_foreign(entry)),
+    //              first_miss.get_or_insert(local_miss(LocalAt::Entry(entry), Foreign)) (D666), fall through
     // (2), (3): for c in env.local.candidates(host_key(host), project):
     //     c.foreign → warn(trust, foreign_copy(&c.shown)) once; first_miss.get_or_insert(local_miss(c, Foreign))
     //     else try(c)
     // try(c) = match loc.locate(c, git_ref, file) {
     //     Ok(l) => return Routed { read: Ok((Admitted::local(c, e), Via::Local)), local: Some((c, l)), .. },
     //     Err(TooLarge | NotUtf8) => return Routed { read: Err(Unreadable(TOO_LARGE | NOT_UTF8)), .. },
-    //     Err(NotFound(m) | Unusable(m)) => first_miss.get_or_insert(local_miss(c, m)) }
-    // (4) admit_with(env, e, first_miss.as_deref().unwrap_or(NO_LOCAL_COPY)).map(|a| (a, Via::Api))
+    //     Err(NotFound(m)) => first_miss.get_or_insert(local_miss(c, m)),
+    //     Err(Unusable(u)) => { notes.push(passed_over(c, u)) /* D662 */; first_miss.get_or_insert(local_miss(c, u)) } }
+    // end of Pass::Local: Routed { read: None, first_miss, .. }  (the phase decides: next alternative or Pass::Api)
 }
 impl Admitted { pub(crate) fn local(c: &LocalCopy, e: &External) -> Admitted } // host c.host, project c.project, e's ref, file
 ```
 
-**F.4 Phase** (T20, T21; changes only):
+**F.4 Phase** (T17, T20, T20b, T21; changes only):
 ```text
-routed(env, ctx as &dyn Locate, f, via, copies, w, e, passed):
-  passed → as V1e-1b; w.in_followed_file ∧ via[w.pos.0] == Local ∧ same_source(o.external, e)
+want state: (w, stage, passed, pass: Local { first: Option<String> } | Api { local: String })   // T20b, D660
+Pass::Local round: r = routed(.., Pass::Local); emit r.note, r.notes (note_follow_text_once), r.warns
+  r.read = Some(x)               → x as today (slot, batch, 404 rule for a URL read)
+  r.read = None, stage + 1 < n   → first = first.or(r.first_miss); push (w, stage + 1, passed, Local { first })   // no slot
+  r.read = None, last            → push (w, 0, passed, Api { local: first.or(r.first_miss).unwrap_or(NO_LOCAL_COPY) })
+Pass::Api round: r = routed(.., Pass::Api { local }) → as V1e-1b's admit (404 → stage + 1, still Api)
+(T17–T20: the phase calls Local then, on None, Api on the same alternative — rev. 1's behaviour; T20b adds the loop.)
+routed(env, ctx as &dyn Locate, f, via, copies, w, e, passed, pass):
+  passed → as V1e-1b ((1) skipped); w.in_followed_file ∧ via[w.pos.0] == Local ∧ same_source(o.external, e)
          → loc.locate(copies[w.pos.0], e.ref, e.file): Ok → Via::Local read; Err → route(..)   // D652
-  else route(env, ctx, e, w.in_followed_file); emit r.note, r.warns (ctx.warn_local_once(class, text))
+  else route(env, ctx, e, w.in_followed_file, pass); emit r.note, r.notes, r.warns (ctx.warn_local_once(class, text))
 slot: Ok((a, v)) as today (file_key(&a); one set for Api, Url, Local)                          // D653
 batch read: match local { Some((c, l)) => ctx.local_file(&c, &l), None => ctx.gitlab_file(&a).await }
 on Ok(t): insert_as(e, scope, a.external(), label, checked) ; via.insert(id, v); if Local: copies.insert(id, c);
@@ -659,7 +875,7 @@ pub(crate) const GROUP_SCAN_MAX: usize = 2048;
 pub(crate) struct Candidate { root: PathBuf, origin: Option<(String, ProjectPath)>, owned: bool, shown: String }
 pub(crate) struct RunCandidates(Vec<Candidate>);                       // once per run (T12)
 pub(crate) struct GroupScan(RefCell<BTreeMap<PathBuf, Vec<Candidate>>>); // once per folder per run (T13)
-pub(crate) fn owned(p: &Process, dir: &Path) -> bool;                  // dir, .git, linked dirs (T11)
+pub(crate) fn owned(p: &Process, dir: &Path) -> bool;                  // dir + git::git_dirs(dir, git_trusted) (T11, D665)
 pub(crate) fn listed_child(dir: &Path, listed: &[PathBuf]) -> bool;    // parent ∈ listed (T11)
 pub(crate) fn run_candidates(p: &Process, roots: &[PathBuf]) -> RunCandidates;
 pub(crate) fn entry_verdict(p: &Process, key: &ProjectPath, dir: &Path, listed: &[PathBuf])
@@ -674,7 +890,10 @@ pub const NO_LOCAL_COPY: &str = "no local copy";
 /// `<local>`: `local copy <dir> has no <ref>` (no ref: `refs/remotes/origin/HEAD`), `… has no file <file> at <ref>`,
 /// `… uses reftable`, `… is a SHA-256 repository`, `… lacks an object (partial clone)`, `… lacks an object`,
 /// `… is owned by another user`, `… cannot be opened`; `<dir>` = `shown`, or `of sources entry <K> (<layer> config)`.
-pub fn local_miss(c: &LocalCopy, entry: Option<&SourceEntry>, why: LocalWhy) -> String;
+pub enum LocalAt<'a> { Copy(&'a LocalCopy), Entry(&'a SourceEntry) }   // Entry: a `sources` path (D654, D666)
+pub fn local_miss(at: LocalAt, why: LocalWhy) -> String;
+/// D662 (verbose): `{local_miss}; it is passed over`, for `Unusable(*)` only.
+pub fn passed_over(at: LocalAt, why: Unusable) -> String;
 /// D650: `sources entry <K> (<layer> config): not a checkout of <K>` (follow) / `…: owned by another user` (trust).
 pub fn entry_not_checkout(e: &SourceEntry) -> String;
 pub fn entry_foreign(e: &SourceEntry) -> String;
@@ -688,15 +907,19 @@ pub fn not_read_off(local: &str) -> String;   // "{local}; api-includes = false"
 Toolkit: `GROUP_SCAN_MAX` note `group folder <shown> has more than 2048 entries; the rest are not looked at for
 checkouts` (verbose).
 
-**F.7 Config** (T2, T10): `Layer.dir: Option<PathBuf>`; `EffSources.bases: BTreeMap<String, PathBuf>`;
-`value::local_dir(written: &str, base: &Path, home: Option<&Path>) -> PathBuf`.
+**F.7 Config** (T2, T10): `Layer.dir: Option<PathBuf>` (lexical parent of the opened path, never canonicalised, D649
+rev. 2); `EffSources.bases: BTreeMap<String, PathBuf>`;
+`value::local_dir(written: &str, base: &Path, home: Option<&Path>) -> PathBuf` (join + lexical normalisation, no I/O).
+Example: global file `~/.config/pin-toolkit/config.toml` → `/nix/store/…-hm-config.toml` (a link), entry `"../ci-lib"`
+→ `~/.config/ci-lib` (rev. 1: `/nix/store/ci-lib`).
 
 ### §G Test data
 
 **G.1 Builder and scenes.** `pin_core::test_support::repo::Repo` (T4) builds every repository in process under
 `$CARGO_MANIFEST_DIR/.tmp/<test>/`: commits with given files, tags (lightweight, annotated, tag-of-tag), branches,
 `refs/remotes/origin/*` and `origin/HEAD`, packed refs, `[remote "origin"] url`, `extensions.*`, a promisor remote, a
-removed object, a worktree `.git` file, an alternates file, an uncommitted working file. Scenes (toolkit tests): a
+removed object, a worktree `.git` file, an alternates file, an uncommitted working file, a replace ref, a raw object of
+any size. T1c and T3 predate the builder: T1c uses plain scratch folders, T3 `gix::init` inside its tests. Scenes (toolkit tests): a
 group folder `g/` with `app` (run files) and `lib` (`origin https://gitlab.example.com/teama/ci-lib.git`; `build.yml`
 at `origin/HEAD` with `script: echo $TAG` at line 7), `trusted-groups = ["<g>"]` in a global file under a scratch
 `$HOME` (`support::home_tree`), `git_ceiling` set (`support::run_group`); the owner seam
@@ -711,13 +934,13 @@ on every run of T22–T23, T26–T36 that reads a followed file.
 |---|---|---|---|
 | S1 a local read is git objects at a ref of a qualified checkout; never the working tree or index (VD57) | T8, T26 | read the working tree | [ ] |
 | S2 no repository config names a local path (S27 unchanged); a repository slot never holds a local copy | existing S27 tests, T15 | — (construction) | [ ] |
-| S3 ownership: directory, `.git`, linked git dirs through the D182 seam; foreign read only as a listed folder's child | T11, T18, T30 | check only `.git`; accept foreign outside | [ ] |
-| S4 symlinks: group children never followed; a `.git` link judged by its own owner; tree links refused; a `sources` path canonicalised | T8, T11, T13, T34 | `metadata` in the scan | [ ] |
+| S3 ownership: directory, `.git`, linked git dirs (one resolver, D665) through the D182 seam (current user or root, pinned); foreign read only as a listed folder's child | T1c, T11, T18, T30 | check only `.git`; accept foreign outside; root → foreign | [ ] |
+| S4 symlinks: group children never followed; a `.git` link judged by its own owner; tree links refused; git files that are links refused (D663); a `sources` path canonicalised after a lexical join to its file's folder as opened (D649 rev. 2) | T1c, T8, T10, T11, T13, T34 | `metadata` in the scan; canonical base | [ ] |
 | S5 siblings only in listed folders (D606, D609), none in CI by default | T13, T36 | scan every chain folder | [ ] |
 | S6 origin check: path = project (and host = include host for (2), (3)) | T1b, T14, T18, T29 | skip the origin or host check | [ ] |
 | S7 file host of a local read = origin host (row 74) | T20, T32 | the include's host | [ ] |
-| S8 hostile repository: isolated open, nothing executed, includes not followed, ref names validated, symref depth, size caps, alternates bounded | T3, T5, T6, T8, T9 | `gix::open` defaults | [ ] |
-| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 children per folder; one open per directory | T13, T16, T20 | local read without a slot | [ ] |
+| S8 hostile repository: isolated open (only `<git_dir>/config` loaded, isolated permissions), nothing executed, includes not followed, replace refs ignored, ref names validated, symref and peel depth, size caps, alternates bounded, no `commondir` in a `.git` dir | T1c, T3, T5, T6, T8, T9 | `Options::default()`; replace refs on; ignore `commondir` | [ ] |
+| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 child probes per folder; one open per directory; git files regular and ≤ 1 MiB before any read (no FIFO hang, no `/dev/zero`); tag/commit headers ≤ 1 MiB, trees ≤ 8 MiB, blobs ≤ 1 MiB before decoding | T5, T6, T7, T13, T16, T20 | local read without a slot; drop `git_file_ok`; drop the header cap | [ ] |
 | S10 a `sources` path's directory in no output; `<dir>` escaped and clipped | T19, T33 | print the path | [ ] |
 | S11 locally read text guarded in every sink | T33 | locally read files as run files | [ ] |
 | S12 nothing written to a checkout | T20, T23 | followed files `in_run` | [ ] |
@@ -740,9 +963,12 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - **Binary**: `tests/local_{sources,refs,trust,host,group}.rs` through `support::run_group`/`run_group_seamed`/
   `run_stub_with`; snapshots only with prefix `local_` (SNAP0); `follow_base` untouched (GOLD0).
 - **Properties**: T1b (candidate order), T5 (ref order), T8 (working tree ignored), T12 (order independence), T18 (local
-  hit never API), T19 (`<local>` closed set), T23 (no request by default; bytes unchanged; VD43; P5); expectations derive
+  hit never API), T19 (`<local>` closed set), T20b (∀ alternative sets with a local hit at index i: no request;
+  `phase_component_*`), T23 (no request by default; bytes unchanged; VD43; P5); expectations derive
   from the builder's commits and the request logs; literals only for user texts (§F.6).
-- **Nix**: NIX at T3 and the joins (the `deny` check); STATIC at T3 and T37.
+- **Nix**: NIX at T3 and the joins (the `deny` check); STATIC at T3 (compiles) and T37 (the binary runs once).
+- **Hang tests** (T5, T7): the call runs on a spawned thread joined with a 10 s timeout; a timeout fails the test, so a
+  planted hang is red, not a stuck suite.
 - **Live**: none new.
 
 ### §J Coverage gap (human runs)
@@ -750,7 +976,10 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - Real reftable (`git init --ref-format=reftable`) and partial-clone (`--filter=blob:none`) repositories made by `git`,
   once per `gix` upgrade (V §10).
 - A real foreign-owned checkout (a second user, or a root-owned one under `sudo`) outside and inside a listed folder.
-- The static binary (`result/bin/pin-toolkit`) run once against a real sibling checkout on a musl-only host.
+- The static binary (`result/bin/pin-toolkit`) run once against a real sibling checkout on a musl-only host (T3's STATIC
+  only proves the musl build compiles; T37 runs `--version`).
+- A repository whose objects make `gix` allocate past the caps through delta bases (D663's residual): watched in the
+  security review, not tested.
 - A real group folder with many (> 2 048) entries: the note and the wall time.
 
 ### §K Risks
@@ -759,44 +988,60 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - R2 `gix` API names differ from §F.1's sketch — §F.1 fixes behaviour, not calls; T3 records the version and the
   implementor maps the calls; the backend-neutral types keep the phase independent.
 - R3 existing tests change because a run repository or group child now serves an include — T0's inventory; SNAP0's list.
-- R4 TOCTOU between `owned` and `open` (a checkout swapped after the check) — the same residual class as M-G's N3 (a);
-  needs write access to a listed folder; recorded for the security review.
+- R4 TOCTOU between `owned` and `open` (a checkout swapped after the check), and between `git_file_ok` and `gix`'s read
+  (a regular file replaced by a FIFO) — the same residual class as M-G's N3 (a); needs write access to the checkout or
+  a listed folder; recorded for the security review and the README (D663).
 - R5 run repositories are as trusted as the run: an unpacked archive inside the run folder with a `.git` naming
   `teama/ci-lib` serves that project's includes — its text is followed text (guarded); documented (README Security).
-- R6 V1e-1c rebase: 1c's `local_reason_is_no_local_copy` and texts in `follow.rs` — §N; T0 re-inventories.
+- R6 V1e-1c rebase: 1c's `local_reason_is_no_local_copy` and texts in `follow.rs` — §N; T0 re-inventories; T17 owns
+  the change (D661).
 - R7 wall time of group scans in large folders — capped (D647), scanned once per run; §J.
 - R8 disk: two targets at a time; STATIC in `/nix/store`.
+- R9 memory: `gix` has no overall memory limit; D663's caps bound what we ask it to decode, `allocLimit` (if present)
+  the rest; delta bases stay a residual (README Security, §J).
+- R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
+  request is in flight then; V1e-2b revisits (review N1).
+- R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
 
 ### §L Open for main (recommended defaults)
+
+**Answered by main (2026-12-10):** every recommendation below is accepted, except where the plan review changed it
+(L6: the base folder is no longer canonical, D649 rev. 2). Two items stay open for the **owner**; main asks the owner
+itself: **L2** (the N1 widening, V1e-2b; recommended option B) and **L3** (the D648 ownership relaxation: root accepted,
+the foreign exception only for direct children of listed folders). Until the owner answers, the plan builds D648 as
+written; T39 amends the V spec text per the answer.
 
 - L1 (`gix` vs shell-out) The owner already chose `gix` (Q2, notes l.38, VD40; R13 accepted: +121 crates, +860 KB, `Zlib`
   licence, reftable silent miss handled by D643, SHA-256 not supported (unusable, next source), musl untested). Shell-out:
   0 crates, +56 KB, but a `git` binary everywhere (breaks the static-binary promise), lazy fetch unless
   `GIT_NO_LAZY_FETCH=1` (git ≥ 2.44), env hygiene. **Recommended: no owner question; build with `gix`; T3 fails fast on
   DENY/STATIC and stops for the owner only then.**
-- L2 (outline §7 Q2) The N1 widening is V1e-2b's (owner decision), not 2a's. **Recommended: as the outline.**
-- L3 (D648) Ownership = D182's predicate (current user **or root**) on the directory, `.git` and linked git dirs; the
+- L2 (outline §7 Q2; **owner**, main asks) The N1 widening is V1e-2b's (owner decision), not 2a's. **Recommended: as
+  the outline (option B in V1e-2b).**
+- L3 (D648; **owner**, main asks; main keeps D182's rule meanwhile) Ownership = D182's predicate (current user **or root**) on the directory, `.git` and linked git dirs; the
   foreign exception only for **direct children of a listed** `trusted-groups` folder. VD49 says uid = euid and "inside a
   trusted-groups folder". **Recommended: D648** (root-owned container checkouts; D606/D609's trust boundary).
 - L4 (D654, D655) For a `sources` path, `<dir>` and the read note name the entry (`local copy of sources entry
   teama/ci-lib (global config) has no v1`), never the directory (R8.3-1 over L2's `<dir>`). **Recommended.**
 - L5 (D653) Local reads share the 150-read slot set with API reads (VD45 "external files"). **Recommended.**
-- L6 (D649) `sources` local paths: absolute, `~/`, or relative to the setting file's folder. **Recommended.**
+- L6 (D649) `sources` local paths: absolute, `~/`, or relative to the setting file's folder. **Recommended.** Rev. 2
+  (review M5, main): the folder as the file was opened, not canonicalised.
 - L7 (D643, D645) Texts not in V §6.1 L2: `has no file <file> at <ref>`, `cannot be opened`, `lacks an object` without
   `(partial clone)` when no promisor is configured. **Recommended.**
-- L8 Overflow block D660–D669 for review fixes. **Recommended: confirm.**
+- L8 Overflow block D660–D669 for review fixes. **Recommended: confirm.** The plan review used D660–D666; D667–D669
+  remain for T24/T25/T40.
 
 ### §M Suggested batches
 
 | Batch | Tasks | Agent |
 |---|---|---|
-| Lane 0 | T0–T3 (incl. T1b) | sonnet high (T3: opus high — STATIC/DENY gate) |
+| Lane 0 | T0–T3 (incl. T1b, T1c) | sonnet high (T3: opus high — STATIC/DENY gate) |
 | G1, G2 | T4–T6, T7–T9 | opus high |
 | O1, O2 | T10–T12, T13–T15 | sonnet high |
-| F1, F2 | T16–T18, T19–T21 | opus high |
+| F1, F2, F3 | T16–T18, T19–T20b, T21 | opus high |
 | serial | T22–T23 | sonnet high |
 | reviews | T24 (review card), T25 (Opus) | — |
-| A1, A2 | T26–T28, T29–T31 | sonnet high |
+| A1, A2 | T26–T28b, T29–T31 | sonnet high |
 | A3, A4 | T32–T34, T35–T36 | sonnet high (A3: guard, high) |
 | close | T37–T39 | sonnet high; T40 Opus |
 
@@ -806,8 +1051,12 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 l.412; 2a's T19 changes its signature, keeping the `no local copy` form), `plugin.rs` (`ProjectEnv.unseen_include`,
 D610, beside 2a's `local`), `run/pass/follow.rs` (1c's tab-retry charge D498 is in `yaml.rs`; low conflict); toolkit
 tests: 1c's `tests/anyway_residuals.rs` `local_reason_is_no_local_copy` asserts the `LOCAL_LATER` note for `sources`
-local entries — 2a's T21 owns its permitted change (the clause becomes the D650 warning; the `no local copy` clause stays
-true for corpora without local copies). T0 re-runs §A.3 at BA and corrects line numbers.
+local entries — 2a's T17 owns its permitted change (D661; the clause **becomes** the D650 warning; the `no local copy`
+clause stays true for corpora without local copies). T0 re-runs §A.3 at BA and corrects line numbers.
+
+**V1e-1d** (not planned yet; yaml-tree drop, compact Value, multi-tag comment, D499) also touches
+`run/pass/follow.rs`. Order (outline §6, review L8): 2a does not wait for 1d; whichever merges second rebases onto the
+other at its T0 (recommended: 1d is planned from 2a's merge); the overlap is the phase's read/insert path, small.
 
 **V1e-2b** (after 2a): reads `Located.refname` for branch-like detection (`refs/tags/…` or a SHA ⇒ not branch-like) and
 `LocalCopy.host` as the check's file host; adds `check-upstream` beside `api-sources` in the settings files 2a does not
@@ -818,11 +1067,39 @@ touch. No 2a file is reserved for it.
 - Design: D640 (discovery in the toolkit), D641 (`locate`/`blob` split), D642 (feature `local`, isolated open), D643
   (own `extensions` parse), D644 (ref validation, symref depth), D645 (manual tree walk, caps), D647 (scan rules, 2 048
   cap, order), D650 (warn only when used), D651 (`LocalCopies` beside `Sources`), D652 (origin address as `read_as`,
-  `Via::Local`), D656, D657 (STATIC in T3), D658, D659.
+  `Via::Local`), D656, D657 (STATIC in T3), D658, D659. Rev. 2 (plan review): D660–D666 (§P).
 - Asked in §L although decided: D648 (L3), D654/D655 (L4), D653 (L5), D649 (L6), texts (L7), overflow (L8).
 - Process: two targets at a time; lanes G ∥ O, then F serial (F's tests use real builder repositories, so F follows
   G); four test lanes in two waves; one new test file per lane; `tests/support/mod.rs` untouched.
 
 ### §P Plan review resolution
 
-Pending: plan review by a fresh read-only subagent (Opus). Findings and their resolution go here (rev. 2).
+Review: `review-v1e2a-plan` (read-only), `.superpowers/sdd/2026-12-10-v1e2/plan-review.md`, at `ba97036e`, code
+`4728b9ed`; verdict approve-with-fixes. Rev. 2 (planner `fix-v1e2a-plan`, 2026-12-10) applies every finding; main's
+calls: M5 base = the config file's path as given; M6 keep D182 + pinning test + VD49 text at T39; §L accepted except
+where the review changed it; owner items L2 (N1 widening) and L3 (D648) stay open, main asks the owner. Every finding
+was checked against the code; none was rejected.
+
+| Finding | Code evidence | Change | Decision |
+|---|---|---|---|
+| H1 a local miss of a component's first template ends the want | `include.rs:293-296` (two alternatives); `run/pass/follow.rs:178-184` (only `HTTP 404` advances), l.123, l.199 | `route` gains `Pass` (T17); new **T20b** (phase: all alternatives local first, then API in order; `<local>` = alternative 0's first miss; 3 phase tests, plant); new **T28b** (E2E component in A1); §B.1, §D 7, §E, §F.3, §F.4 | D660 |
+| H2 removing `LOCAL_LATER` breaks five tests, two named, in T21 | `grep -rn 'not read in this version' crates`: `sources_config.rs:575`, `:942/957`, `group_config.rs:794/832`, `sources_guard.rs:596`, `follow.rs:333,848` | all six permitted changes (with new assertions) moved into **T17** (files, verify `TT ''`, check `! grep …`); T21 trimmed; every F task verifies `TT ''`; §A.2 lists them, §A.3 + T0 grep them; Invariants "T17 only" | D661 (D658 amended) |
+| M1 no `verbose` note for an unusable copy when a later source serves | V §5.3, S42 | `Routed.notes`, `passed_over` text; T19 `local_unusable_noted`; T27 `s42_api_variant_notes_copy`; §D 8, §E | D662 |
+| M2 S31 tested in a form contradicting the spec | V l.454 vs rev. 1 T26 | T26 = S31's sibling form (note names `lib`); new **T26b** `d593_group_sources_path_read`; `group_sources_entries` covers D593's not-a-checkout path in T17 | — |
+| M3 hostile `.git` files read by `gix` unguarded (hang, OOM) | `git.rs:208` `read_capped` only for `config`; `gix` docs (no overall memory limit) | T1c `git_file_ok`; T5 loose-ref guard + `hostile_fifo_ref_no_hang`; T6 `HEADER_CAP`, `PEEL_DEPTH` + `hostile_huge_commit_header`; T7 fixed-file guard + `hostile_dev_zero_packed_refs`, `hostile_fifo_head`; T3 `allocLimit`; §K R4, R9, §J, README (T38), T25 scope | D663 |
+| M4 isolation plant cannot go red; replace refs on | `gix` `open::Options` docs (replacements on by default; `GIT_NO_REPLACE_OBJECTS` → `core.useReplaceRefs=false`) | T3: `config_files()`, `open_isolated_config_files_only`, `open_permissions_isolated` (replace the `$HOME` canary), `core.useReplaceRefs=false`; T4 `replace`; T9 `replace_refs_ignored`, new plants | D664 |
+| M5 canonical base breaks Home-Manager-linked global configs | D255 (main spec l.1632); `config/mod.rs:896` `global_path` | T2/T10: `Layer.dir` = lexical parent of the opened path; lexical normalisation; only T14 canonicalises; `sources_base_symlinked_global_file` + plant; §F.7 example, §D 6, README | D649 rev. 2 |
+| M6 D648's root acceptance unpinned | `config/mod.rs:1672-1679` `Owner::Root`; V l.1533–1536 | T11 `owned_root_accepted`; T39 amends VD49 and V §6.1 "A local source qualifies" text; §L L3 owner (main asks) | D648 rev. 2 |
+| L1 `ci_no_group_siblings` impossible | P PD44 | T36: `--global-config G`, no `group-config-in-ci` | — |
+| L2 S53 plant cannot reach `evil` | V VD71 | T32: positive "exactly one request to `gitlab.example.com`"; variant `…_evil_enabled` (global `[hosts]`, `remote-reads = true`) | — |
+| L3 foreign `sources` entry vs foreign candidate `<local>` | rev. 1 F.3 | foreign entry sets `first_miss` (`local copy of sources entry … is owned by another user`); T19 `local_reason_sources_foreign`; T30 asserts it | D666 |
+| L4 git dirs resolved three ways; `commondir` in a `.git` dir | `git.rs:168-170` (`None` for a `.git` dir) | new **T1c** `git::git_dirs` feeding `owned` (T11), `open` (T3), `extensions` (T7); `gix` opens the resolved git dir; `hostile_commondir_in_git_dir`; T37 grep | D665 |
+| L5 origin reads of foreign checkouts with an always-true trust closure | `config/mod.rs:1785` (T38 M2 doc) | stated in T12; listed among T39's deviations; T25 scope | — |
+| L6 T3 size delta meaningless; DENY needs network | LTO; `cargo deny` advisories | size at T37 only (T0 records BA's); DENY = `bans licenses sources`; T37 runs the static binary | D657 amended |
+| L7 "bounded I/O" overstated | — | D647 and T13 state the cap bounds per-child probes, not the listing | D647 amended |
+| L8 "drops" vs "becomes"; 1d unordered | — | "becomes" (T17 item 6, §N); §N + outline §6 order 2a vs V1e-1d | — |
+| N1 `gix` I/O blocks the async phase | `pin-toolkit/src/lib.rs:1094` (current-thread runtime) | noted in T16, §K R10; T39 carry-over to V1e-2b | — |
+| N2 D645 deviation unlisted | V §5.3 `lookup_entry_by_path` | T39 lists D645 | — |
+
+Task count: 42 → **46** (new T1c, T20b, T26b, T28b). Lanes: 0 = 6, G = 6, O = 6, A1 = 5, A2 = 3, A3 = 3, A4 = 2;
+serial F = 7 on the base worktree (legs ≤ 3).
