@@ -1010,15 +1010,17 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 itself: **L2** (the N1 widening, V1e-2b; recommended option B) and **L3** (the D648 ownership relaxation: root accepted,
 the foreign exception only for direct children of listed folders). Until the owner answers, the plan builds D648 as
 written; T39 amends the V spec text per the answer.
+**Owner answered (2026-12-10, notes.md round 10):** L3 = D648 as written (current user or root); L2 = option B in
+V1e-2b.
 
 - L1 (`gix` vs shell-out) The owner already chose `gix` (Q2, notes l.38, VD40; R13 accepted: +121 crates, +860 KB, `Zlib`
   licence, reftable silent miss handled by D643, SHA-256 not supported (unusable, next source), musl untested). Shell-out:
   0 crates, +56 KB, but a `git` binary everywhere (breaks the static-binary promise), lazy fetch unless
   `GIT_NO_LAZY_FETCH=1` (git ≥ 2.44), env hygiene. **Recommended: no owner question; build with `gix`; T3 fails fast on
   DENY/STATIC and stops for the owner only then.**
-- L2 (outline §7 Q2; **owner**, main asks) The N1 widening is V1e-2b's (owner decision), not 2a's. **Recommended: as
+- L2 (outline §7 Q2; **owner approved option B, 2026-12-10**) The N1 widening is V1e-2b's (owner decision), not 2a's. **Recommended: as
   the outline (option B in V1e-2b).**
-- L3 (D648; **owner**, main asks; main keeps D182's rule meanwhile) Ownership = D182's predicate (current user **or root**) on the directory, `.git` and linked git dirs; the
+- L3 (D648; **owner approved D182's rule, 2026-12-10**) Ownership = D182's predicate (current user **or root**) on the directory, `.git` and linked git dirs; the
   foreign exception only for **direct children of a listed** `trusted-groups` folder. VD49 says uid = euid and "inside a
   trusted-groups folder". **Recommended: D648** (root-owned container checkouts; D606/D609's trust boundary).
 - L4 (D654, D655) For a `sources` path, `<dir>` and the read note name the entry (`local copy of sources entry
