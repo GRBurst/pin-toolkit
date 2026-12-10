@@ -213,7 +213,7 @@ fn group<T>(
             }
         }
     }
-    let var = if gp.anyway.is_empty() && gp.names.is_empty() {
+    let var = if gp.anyway.is_empty() && !gp.unseen {
         var_keys(project, gp, site, table)
     } else {
         site_keys(gp, f.status)
@@ -238,10 +238,10 @@ fn site_keys(gp: &GroupPlan, status: Status) -> Option<VarKeys> {
     if !matches!(status, Status::Pinned | Status::Ok) {
         return None;
     }
-    // D492: an ordinary use-site group maintained under case E has names
-    // and no `anyway` (settle); it is routed as an ordinary group.
+    // D492: an ordinary use-site group maintained under case E (`unseen`,
+    // set by settle) has no `anyway`; it is routed as an ordinary group.
     let mut cases = gp.anyway.clone();
-    if cases.is_empty() {
+    if gp.unseen {
         cases.push(AnywayCase::UnseenInclude);
     }
     cases.sort();
@@ -1306,11 +1306,19 @@ mod tests {
         let end = text.find("reg/lit:1.0").unwrap() + "reg/lit:1.0".len();
         let mut gp = plans(&p);
         gp[0].names = vec!["REG".to_string()];
+        gp[0].unseen = true;
         let routed = pinned(0, FileId(0), end);
         let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
         let keys = row.var.expect("keys");
         assert_eq!(keys.resolved_anyway, vec!["unseen-include"]);
         assert_eq!(keys.names, vec!["REG".to_string()]);
+        // T17d: the marker, not `names`, makes the row case E: a lent use
+        // that reads no name (blanket key, D615) still says so.
+        gp[0].names.clear();
+        let (_, row) = group(&p, &gp[0], Some(&routed), &mut Table::new(&files)).unwrap();
+        let keys = row.var.expect("keys");
+        assert_eq!(keys.resolved_anyway, vec!["unseen-include"]);
+        assert!(keys.names.is_empty());
     }
 
     /// V1d3.T18: a dissolved group has no row of its own; its uses belong

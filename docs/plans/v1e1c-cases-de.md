@@ -357,6 +357,13 @@ branches and targets.
   lent use whose second-model `as_seen` is not the planned text blocks the pin (`lent_check_seen`). Test-only; the red
   is the plant: `changed` skips lent uses (`|| read.lent.contains(&k)`) → this test red, D614's two tests still green.
   files: crates/pin-core/src/run/pass/post.rs · verify: TC lent_ && OPT0 · check: `grep -q 'fn lent_use_changed_as_seen_is_blocked' crates/pin-core/src/run/pass/post.rs` · depends: T17b
+- [x] V1e1c.T17d: Fix — "names set and no `anyway` = case E" made explicit (checkpoint L2). `GroupPlan.unseen: bool`,
+  set by `settle` for an ordinary group holding a lent use; `rows::group` and `site_keys` read it instead of non-empty
+  `names`; `GroupPlan.names` doc corrected; `unseen.rs` module doc's T3 scaffold note and `fake.rs`'s `build-up:
+  V1e1c.T3` allow removed. RED: `ordinary_e_group_row_has_unseen_suffix` extended (a held lent use reading no name, D615's
+  blanket loan: no keys before, `resolved anyway: unseen-include` after) and `settle_keeps_use_site_group` (`unseen` set
+  for the ordinary group only; `site_group_names_include_e_names`: not for a site group).
+  files: crates/pin-core/src/run/{pass.rs,pass/rows.rs,pass/unseen.rs,pass/fake.rs} · verify: TC rows && TC settle_ && OPT0 · check: `grep -q 'pub unseen: bool' crates/pin-core/src/run/pass.rs` · depends: T17c
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).

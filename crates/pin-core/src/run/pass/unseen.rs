@@ -2,8 +2,7 @@
 //! only failure is an include that was not read is lent the composition the
 //! plugin saw (`Failed.as_seen`) as an `Ok` value for the grouping steps
 //! (`lend`, before step 3), and gets its failure back unless a pin holds it
-//! (`settle`, right after the leak guard). Scaffold (T3): `settle` changes
-//! nothing until T11.
+//! (`settle`, right after the leak guard).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,7 +65,8 @@ const NO_GROUP: &str = "internal: case E use without its group";
 /// representative (an ordinary use-site group, D492: the held pin is
 /// maintained as a use-site literal). A site group's `names` gain the
 /// names its lent uses read; so does an ordinary group's, which has no
-/// `anyway` (it is routed as an ordinary group, not as a site group).
+/// `anyway` (it is routed as an ordinary group, not as a site group) and
+/// is marked `unseen` (its row says case E).
 /// The uses that stay lent (step 7 compares them by `as_seen`, D614).
 pub(super) fn settle<T>(
     project: &mut Project<T>,
@@ -95,6 +95,7 @@ pub(super) fn settle<T>(
         if !holds {
             continue;
         }
+        g.unseen = g.anyway.is_empty();
         for &u in &mine {
             let read = project.uses[u].value.as_ref().ok();
             g.names
@@ -427,8 +428,10 @@ mod tests {
         assert!(p.uses[1].value.is_ok());
         assert_eq!(g[0].names, ["REG", "T2"]);
         assert!(g[0].anyway.is_empty());
+        assert!(g[0].unseen, "T17d: marked an ordinary case E group");
         assert_eq!(p.uses[2].value.as_ref().unwrap_err(), &before[2]);
         assert!(g[1].names.is_empty());
+        assert!(!g[1].unseen);
     }
 
     /// D493: a site group's names gain the names its lent uses read.
@@ -441,6 +444,7 @@ mod tests {
         let mut g = vec![site];
         settle(&mut p, &mut g, lent);
         assert_eq!(g[0].names, ["REG", "TAG", "ZED"]);
+        assert!(!g[0].unseen, "a site group is routed as one");
     }
 
     /// S2: a definition group that holds a lent use and still has a

@@ -656,7 +656,6 @@ impl<'f> Model<'f> {
 
     /// Case E: a use whose include was not read (`reason`, VD5) but
     /// composes to `parts` from the files that were (`Failed.as_seen`).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1c.T3
     pub(crate) fn use_unseen(
         &mut self,
         kind: &'static str,

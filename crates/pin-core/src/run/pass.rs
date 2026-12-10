@@ -119,8 +119,14 @@ pub(crate) struct GroupPlan {
     /// Non-empty: a site group (C1), pinned anyway for these cases, A–E
     /// order.
     pub anyway: Vec<AnywayCase>,
-    /// A site group's variable names, sorted, deduped, without `$` (C1).
+    /// The variable names its resolved-anyway row lists, sorted, deduped,
+    /// without `$`: a site group's (C1, D493), or with `unseen` the names
+    /// its lent uses read (D492).
     pub names: Vec<String>,
+    /// An ordinary group (no `anyway`) that `settle` keeps holding a lent
+    /// use (D492): routed as an ordinary group, its row resolved anyway as
+    /// case E.
+    pub unseen: bool,
     /// Dissolved into site groups by step 4a: no row, no rep (C2).
     pub dissolved: bool,
     /// A site group's own decision (C7): step 5 resolves with it instead
@@ -142,6 +148,7 @@ impl GroupPlan {
             cases: Vec::new(),
             anyway: Vec::new(),
             names: Vec::new(),
+            unseen: false,
             dissolved: false,
             decision: None,
             tag: None,
