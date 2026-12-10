@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use pin_core::keys::{Class, Dflt, Key, Kind, Layers, Merge, KEYS};
+use pin_core::keys::{Class, Dflt, KEYS, Key, Kind, Layers, Merge};
 
 const README: &str = "../../README.md";
 const HEADER: &str = "| Key | Values | Default | Layers | Env | Flags | Merge | Class |";
