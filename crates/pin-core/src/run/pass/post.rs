@@ -48,11 +48,11 @@ pub(crate) fn check<P: Plugin>(
         return m;
     }
     let files = read_files(first);
-    let stale = updated(p, i, env, first, &mut m, &files, member);
+    let lent = lent.clone();
+    let stale = updated(p, i, env, first, &mut m, &files, (member, &lent));
     if !stale.is_empty() {
         drop_pins(&mut m, &BTreeSet::new());
     }
-    let lent = lent.clone();
     let read = Reads { files, stale, lent };
     let Err(blamed) = round(p, i, env, first, &mut m, &read, member) else {
         return m;
@@ -106,12 +106,11 @@ fn updated<P: Plugin>(
     first: &Project<P::Target>,
     m: &mut Merged,
     read: &BTreeSet<FileId>,
-    member: &Member<'_>,
+    (member, lent): (&Member<'_>, &BTreeSet<usize>),
 ) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
     let edited = edited_files(i, m, read);
     if edited.is_empty() {
-        return out;
+        return BTreeSet::new();
     }
     let e: BTreeSet<FileId> = edited.iter().map(|(id, _)| *id).collect();
     let overlay = Overlay::new(i.files, &edited);
@@ -120,16 +119,36 @@ fn updated<P: Plugin>(
         .filter_map(|r| moved_to(m, i.files, &r).map(|to| (r, to)))
         .collect();
     let Some((up, how)) = ups.first() else {
-        return out;
+        return BTreeSet::new();
     };
     let unread = ups.iter().map(|(r, _)| (r.old.clone(), r.new.clone()));
     let unread = Overlay::new(i.files, &[]).with_aliases(unread.collect());
     let Some(without) = p.project(&unread, env, i.sel) else {
-        return out;
+        return BTreeSet::new();
     };
     if without.exceeded.is_some() {
-        return out;
+        return BTreeSet::new();
     }
+    let out = stale_of(first, &without, lent);
+    let why = Skip::new(ReasonClass::Follow, update_not_read(&up.label, how));
+    for r in &mut m.routed {
+        if !r.splices.is_empty() && out.iter().any(|&k| member(k, r.group)) {
+            r.splices.clear();
+            r.plan = Plan::skipped(why.clone());
+            r.row = Some(why.clone());
+        }
+    }
+    out
+}
+
+/// The `Ok` uses of `first` whose value changes in `without` (the model
+/// with the moved includes unread, edits aside), by index (D568); a `lent`
+/// use compares by `without`'s `as_seen` (D614, T17a).
+fn stale_of<T>(
+    first: &Project<T>,
+    without: &Project<T>,
+    lent: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
     let mut by_key: BTreeMap<(FileId, usize), VecDeque<usize>> = BTreeMap::new();
     for (j, u) in without.uses.iter().enumerate() {
         by_key
@@ -137,21 +156,14 @@ fn updated<P: Plugin>(
             .or_default()
             .push_back(j);
     }
+    let mut out = BTreeSet::new();
     for (k, u) in first.uses.iter().enumerate() {
         let got = by_key.get_mut(&(u.at.file, u.at.span.start));
         let got = got
             .and_then(VecDeque::pop_front)
-            .map(|j| composed(&without.uses[j]));
+            .map(|j| seen(&without.uses[j], lent.contains(&k)));
         if u.value.is_ok() && got != Some(composed(u)) {
             out.insert(k);
-        }
-    }
-    let why = Skip::new(ReasonClass::Follow, update_not_read(&up.label, how));
-    for r in &mut m.routed {
-        if !r.splices.is_empty() && out.iter().any(|&k| member(k, r.group)) {
-            r.splices.clear();
-            r.plan = Plan::skipped(why.clone());
-            r.row = Some(why.clone());
         }
     }
     out
@@ -1043,6 +1055,53 @@ mod tests {
     fn unlent_use_failing_again_is_blocked() {
         let (_, out) = lent_check(BTreeSet::new());
         assert_blocked(&out.routed[0]);
+    }
+
+    /// T17a (D568 with D614): a use `settle` keeps lent is `Ok` in the
+    /// first model and VD5 again in the model with the moved include
+    /// unread; with its `as_seen` unchanged it does not read the moved
+    /// include, so it is not stale.
+    #[test]
+    fn lent_use_unchanged_as_seen_is_not_stale() {
+        let files = MemFiles::new().run("ci.yml", LENT);
+        let token = "reg.example.com/lit:1.0";
+        let first = lent_model(&files, token, true);
+        let without = lent_model(&files, token, false);
+        assert_eq!(
+            stale_of(&first, &without, &BTreeSet::from([0])),
+            BTreeSet::new()
+        );
+    }
+
+    /// T17a: without the loan the same use fails again, so it is stale;
+    /// a lent use whose `as_seen` changes (it reads the moved include) is
+    /// stale too.
+    #[test]
+    fn unlent_or_changed_lent_use_stays_stale() {
+        let files = MemFiles::new().run("ci.yml", LENT);
+        let token = "reg.example.com/lit:1.0";
+        let first = lent_model(&files, token, true);
+        let without = lent_model(&files, token, false);
+        assert_eq!(
+            stale_of(&first, &without, &BTreeSet::new()),
+            BTreeSet::from([0])
+        );
+        let mut changed = lent_model(&files, token, false);
+        let at = changed.uses[0].at.clone();
+        let Err(f) = &mut changed.uses[0].value else {
+            panic!("lent_model(.., false) fails its use");
+        };
+        f.as_seen = Some(Composed {
+            parts: vec![Part::Literal {
+                at,
+                range: 0..3,
+                text: "new".to_string(),
+            }],
+        });
+        assert_eq!(
+            stale_of(&first, &changed, &BTreeSet::from([0])),
+            BTreeSet::from([0])
+        );
     }
 
     /// The edited group's use composes to its planned text; the other use

@@ -1526,3 +1526,88 @@ async fn row70_nested_label_escaped() {
         }
     }
 }
+
+/// V1e1c.T17a (checkpoint M1, D568 with D614): S60's case E run file plus a
+/// read include `acme/go@v1.0` that `--update` moves to v1.1. The E uses do
+/// not read acme/go, so `app` and `lit` stay pinned at their sites and the
+/// include row is `updated` (red: both `skipped (include acme/go@v1.0:… is
+/// updated to v1.1, which was not read in this run; run again)`).
+#[tokio::test]
+async fn e_pins_survive_unread_include_update() {
+    static GO: [Served; 1] = [(
+        "gitlab.example.com",
+        "acme/go",
+        "templates/build.yml",
+        Body::Text(".go:\n  script: [go build]\n"),
+    )];
+    let s = Scene::new("t17a-e-update");
+    let ci = "include:\n  - template: Security/SAST.gitlab-ci.yml\n  - project: acme/go\n    \
+              ref: v1.0\n    file: templates/build.yml\nvariables:\n  \
+              REG: registry.example.com/teama-docker-dev-local\n  TAG: \"1.0\"\n  T2: \"2.0\"\n\
+              app:\n  image: $REG/app:$TAG\ntool:\n  image: $REG/tool:$T2\nlit:\n  \
+              image: $REG/lit:1.0\n";
+    let repo = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"REG|TAG\"\n";
+    s.files(&[(".gitlab-ci.yml", ci), (".pin-toolkit.toml", repo)]);
+    s.global(
+        "version = 1\ntrusted-registries = [\"registry.example.com/teama-docker-dev-local\"]\n",
+    );
+    let argv = [
+        "-v",
+        "--update",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let o = Opts {
+        argv: &argv,
+        served: &GO,
+        tag_lists: true,
+        ..Opts::default()
+    };
+    let r = run(&s, o).await;
+    let out = r.stdout();
+    let sha = hex40("acme/go@v1.1");
+    let h = "registry.example.com/teama-docker-dev-local";
+    let digest = |name: &str| {
+        let path = format!("registry.example.com/v2/teama-docker-dev-local/{name}/manifests/1.0");
+        manifest_digest(path.as_bytes())
+    };
+    let (d_a, d_l) = (digest("app"), digest("lit"));
+    let rows: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with(".gitlab-ci.yml:"))
+        .collect();
+    let want = [
+        format!(".gitlab-ci.yml:4  gitlab-ci:include  updated  v1.0 -> {sha}  # v1.0"),
+        format!(
+            ".gitlab-ci.yml:11  gitlab-ci:image  pinned  $REG/app:$TAG -> $REG/app:$TAG@{d_a}  \
+             # {h}/app:1.0  (resolved anyway: unseen-include; $REG, $TAG)"
+        ),
+        ".gitlab-ci.yml:13  gitlab-ci:image  skipped (include template:Security/SAST.gitlab-ci.yml \
+         is not followed in this version)  $REG/tool:$T2 -> -  # $REG/tool:$T2"
+            .to_string(),
+        format!(
+            ".gitlab-ci.yml:15  gitlab-ci:image  pinned  $REG/lit:1.0 -> $REG/lit:1.0@{d_l}  \
+             # {h}/lit:1.0  (resolved anyway: unseen-include; $REG)"
+        ),
+    ];
+    assert_eq!(
+        rows,
+        want.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert!(!out.contains("which was not read in this run"), "{out}");
+    let written = &r.run.files["app/.gitlab-ci.yml"];
+    assert!(
+        written.contains(&format!("ref: {sha}  # v1.1")),
+        "{written}"
+    );
+    assert!(
+        written.contains(&format!("image: $REG/app:$TAG@{d_a}  # 1.0\n")),
+        "{written}"
+    );
+    assert!(
+        written.contains(&format!("image: $REG/lit:1.0@{d_l}\n")),
+        "{written}"
+    );
+}

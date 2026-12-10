@@ -338,6 +338,14 @@ branches and targets.
   `--debug`), X1's row, the tab-retry bound. Output `$RD/security-review-1.md`; fixes `T18a…` (RED first, spot check
   each).
   files: — · verify: review file exists, verdict line · check: — · depends: T16
+- [x] V1e1c.T17a (= T18a): Fix — `post::updated` (D568) honours the loan (checkpoint M1, security T18a). `lent` is
+  hoisted above the call; the comparison moves to `stale_of(first, without, lent)` and compares a lent use by
+  `seen(&without.uses[j], lent)` (D614's helper), so a kept E use that does not read the moved include is no longer
+  stale. RED: unit `lent_use_unchanged_as_seen_is_not_stale` (red before the fix: `{0}`); e2e
+  `e_pins_survive_unread_include_update` in `follow_gate.rs` (its tag-list stub; S60 with a `template:` include and a
+  read `acme/go@v1.0`, `--update --api-includes`; plant `seen(.., false)` → `app`/`lit` `skipped (include acme/go@v1.0:… is
+  updated to v1.1, which was not read in this run; run again)`). Guard: `unlent_or_changed_lent_use_stays_stale`.
+  files: crates/pin-core/src/run/pass/post.rs, crates/pin-toolkit/tests/follow_gate.rs · verify: TC post:: && TT e_pins_survive && OPT0 · check: `grep -q 'fn lent_use_unchanged_as_seen_is_not_stale' crates/pin-core/src/run/pass/post.rs` · depends: T17, T18
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).
