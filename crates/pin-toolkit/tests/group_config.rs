@@ -17,8 +17,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// A global config trusting `~/projects` (G).
 const TRUSTED: &str = "version = 1\ntrusted-groups = [\"~/projects\"]\n";
 /// Nested trusted groups `~/projects` and `~/projects/g`, both listed: a
-/// file below the innermost entry would be the repository's own, gated
-/// (T35a, D608).
+/// file in a folder neither lists would be the repository's own, gated
+/// (T35a D608, T39a D609).
 const NESTED: &str = "version = 1\ntrusted-groups = [\"~/projects\", \"~/projects/g\"]\n";
 /// A group or repository file setting `pin.style`.
 fn style(s: &str) -> String {

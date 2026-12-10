@@ -738,7 +738,8 @@ mod tests {
             repo_named: false,
             gated: (layers.iter().position(|(o, _)| *o == Origin::Repo))
                 .filter(|_| repo.is_some())
-                .map_or(0..0, |i| i..i + 1),
+                .into_iter()
+                .collect(),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,

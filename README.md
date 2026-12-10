@@ -955,13 +955,13 @@ working as before:
    (absolute or `~/…`). Whether an entry lies below `$HOME` is checked when a
    run reads the file. With `HOME=/` a non-empty `trusted-groups` is a fatal
    global config error (exit `2`).
-8. **Files below a listed folder.** For every project, git repositories
-   included, a config file strictly below the innermost `trusted-groups`
-   folder that contains it is treated like the project's own file: its trust
-   keys apply, its remote-read switches are gated by `[repo-remote-reads]`
-   (one gate line or prompt names the files), a local `sources` path in it is
-   an error, and the result is the same from any run folder. Only files in a
-   folder that is itself listed (or above one) are trusted group files; list
+8. **Files below a listed folder.** Only files in folders you list in
+   `trusted-groups` are trusted group files; every other `.pin-toolkit.toml`
+   between a listed folder and a project is treated like the project's own
+   file, for every project, git repositories included: its trust keys apply,
+   its remote-read switches are gated by `[repo-remote-reads]` (one gate line
+   or prompt names the files), a local `sources` path in it is an error, and
+   the result is the same from any run folder, with nested entries too. List
    `~/projects/clientA` to trust `~/projects/clientA/.pin-toolkit.toml` for the
    repositories below it.
 
@@ -1451,17 +1451,19 @@ defaults < global < group files (outermost first) < repository < env < CLI
   non-repository `.pin-toolkit.toml` below it, unpacked archives included,
   and their trust keys apply: a file in an archive can add
   `trusted-registries`. Trust only folders whose contents you trust.
-- **Files below a listed folder.** The rule holds for every project, git
-  repositories included. A config file strictly below the innermost
-  `trusted-groups` folder that contains its project is treated like that
-  project's own file: its trust keys apply, its remote-read switches are
-  gated by `[repo-remote-reads]` (one gate line or prompt names the files; see
+- **Files below a listed folder.** Only files in folders you list in
+  `trusted-groups` are trusted group files; every other `.pin-toolkit.toml`
+  between a listed folder and a project is treated like the project's own
+  file. The rule holds for every project, git repositories included: its
+  trust keys apply, its remote-read switches are gated by
+  `[repo-remote-reads]` (one gate line or prompt names the files; see
   [Remote reads](#remote-reads)), and a local `sources` path in it is an error.
-  The result is the same from any run folder, `x` or `x/sub` alike. Only a
-  file in a folder that is itself listed in `trusted-groups` (or above one)
-  is a trusted group file. So to trust `~/projects/clientA/.pin-toolkit.toml`
-  for the repositories below it, list `~/projects/clientA`. A file in a
-  listed folder itself is not gated.
+  The result is the same from any run folder, `x` or `x/sub` alike, and with
+  nested entries: with `trusted-groups = ["~/projects", "~/projects/x/sub"]`,
+  the unlisted `~/projects/x/.pin-toolkit.toml` is gated for `x`, for `x/sub`
+  and for every project below them. So to trust
+  `~/projects/clientA/.pin-toolkit.toml` for the repositories below it, list
+  `~/projects/clientA`. A file in a listed folder itself is not gated.
 - **CI.** In CI nothing here applies unless the global file is named
   (`--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`) and the run opts in,
   with `group-config-in-ci = true` in that file, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`
@@ -2391,10 +2393,11 @@ limits where they may go.
 
 #### Remote reads a repository turns on
 
-**Files below a trusted folder.** A config file strictly below the innermost
-`trusted-groups` folder that contains its project is gated like the
-project's repository file, for every project, git repositories included,
-whichever folder you run from. Its line or prompt names the files (for
+**Files below a trusted folder.** Only files in folders you list in
+`trusted-groups` are trusted group files; every other `.pin-toolkit.toml`
+between a listed folder and a project is treated like the project's own file
+and gated like its repository file, for every project, git repositories
+included, with nested entries too, whichever folder you run from. Its line or prompt names the files (for
 example `../.pin-toolkit.toml, .pin-toolkit.toml`), and a remembered answer is
 keyed by the folder you run from. Listing that folder itself in
 `trusted-groups` makes its own file an ordinary group layer, which is not

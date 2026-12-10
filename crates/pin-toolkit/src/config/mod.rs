@@ -2,9 +2,8 @@
 //! the global file from M5e') produces the same [`Layer`], and
 //! [`Effective::fold`] is the one place precedence is decided.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use pin_core::diag::Level;
@@ -377,14 +376,14 @@ impl Effective {
     /// unset fields get the built-in defaults. `check` implies
     /// `dry_run`.
     pub fn fold(layers: &[Layer]) -> Self {
-        Self::fold_at(layers, 0..0)
+        Self::fold_at(layers, &BTreeSet::new())
     }
 
     /// [`Effective::fold`] where the `sources` of the layers in `repo_at`
-    /// take the repository slot whatever their origin: the gated root
-    /// file, a project's own group files in a trusted group (D592, PD46,
-    /// D601, D608).
-    pub fn fold_at(layers: &[Layer], repo_at: Range<usize>) -> Self {
+    /// (indices, not necessarily contiguous, D609) take the repository
+    /// slot whatever their origin: the gated root file, a project's own
+    /// group files in a trusted group (D592, PD46, D601, D608).
+    pub fn fold_at(layers: &[Layer], repo_at: &BTreeSet<usize>) -> Self {
         let mut acc = Layer::default();
         for l in layers {
             acc.merge(l);
@@ -464,7 +463,7 @@ impl Effective {
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
             api_sources: acc.api_sources.unwrap_or(defaults::API_SOURCES),
-            sources: fold_sources(layers, &repo_at),
+            sources: fold_sources(layers, repo_at),
             send_followed_text: acc
                 .send_followed_text
                 .unwrap_or(defaults::SEND_FOLLOWED_TEXT),
@@ -941,7 +940,7 @@ fn slot_of(o: Origin) -> Option<Slot> {
 /// The effective `sources` of `layers` (lowest first): per slot and folded
 /// key the nearest layer's entry (V §9 "merge per key", D472); the layer at
 /// `repo_at` are in the repository slot, the nearest winning (D592, D601).
-fn fold_sources(layers: &[Layer], repo_at: &Range<usize>) -> EffSources {
+fn fold_sources(layers: &[Layer], repo_at: &BTreeSet<usize>) -> EffSources {
     let mut out = EffSources::default();
     for (i, l) in layers.iter().enumerate().rev() {
         let slot = match repo_at.contains(&i) {
@@ -1086,8 +1085,8 @@ pub struct Loaded {
     /// The group files applied, as shown, outermost first (D529): every
     /// `Origin::Group` layer's file, the gated ones included (D601, D606).
     pub group_files: Vec<String>,
-    /// The project's trusted group folders, at or above the innermost
-    /// `trusted-groups` entry, innermost first (D529, D537, T35d D606).
+    /// The project's trusted group folders, those `trusted-groups` lists,
+    /// innermost first (D529, D537, T35d D606, T39a D609).
     pub group_dirs: Vec<PathBuf>,
     /// The group files not applied (D528).
     pub group_skips: Vec<GroupSkip>,
@@ -1097,10 +1096,11 @@ pub struct Loaded {
     /// The indices in `layers` of the layers the remote-read gate treats
     /// as the repository file, empty for none: a discovered root file
     /// (D523), or a project's own group files (PD46, D601): a loose root's
-    /// file and, for every project, the files strictly below the innermost
-    /// trusted folder (T35a, D608).
-    /// Always the innermost file layers (D602).
-    pub gated: Range<usize>,
+    /// file and, for every project, the chain files whose folder
+    /// `trusted-groups` does not list (T35a D608, T39a D609). Each keeps
+    /// its place in the chain, so with nested entries a gated layer can
+    /// lie between trusted ones (D609 amends D602's range).
+    pub gated: BTreeSet<usize>,
 }
 
 impl Loaded {
@@ -1121,8 +1121,8 @@ impl Loaded {
 
     /// The gated layers' files as shown, outermost first (D523, D602).
     pub fn gated_files(&self) -> Vec<&str> {
-        (self.gated.clone())
-            .filter_map(|i| self.file_of(i))
+        (self.gated.iter())
+            .filter_map(|&i| self.file_of(i))
             .collect()
     }
 }
@@ -1822,23 +1822,22 @@ pub fn load_project(
     let repo_file = repo.as_ref().map(|(shown, _)| shown.clone());
     let mut layers = Vec::with_capacity(4 + groups.layers.len());
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
+    // The project's own group files (in a folder `trusted-groups` does not
+    // list, any project, T35a D608, T39a D609; a loose root's file), each
+    // at its place in the chain, and a discovered root file are gated and
+    // hold the repository `sources` slot (D523, D592, D601); a named file
+    // never is (PD12), and with one no group file is read (D537).
+    let mut gated: BTreeSet<usize> = groups.own.iter().map(|i| layers.len() + i).collect();
     layers.extend(groups.layers.into_iter().map(|l| (Origin::Group, l)));
-    // The project's own group files (strictly below the innermost trusted
-    // folder, any project, T35a D608; a loose root's file), the innermost
-    // group layers, and a discovered root file are gated and hold the
-    // repository `sources` slot (D523, D592, D601); a named file never is
-    // (PD12).
-    let own = layers.len() - groups.own;
+    if run.named.is_none() && repo.is_some() {
+        gated.insert(layers.len());
+    }
     layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
-    let gated = match run.named {
-        Some(_) => own..own,
-        None => own..layers.len(),
-    };
     layers.push((Origin::Env, run.env.clone()));
     layers.push((Origin::Cli, run.cli.clone()));
     let folded: Vec<Layer> = layers.iter().map(|(_, l)| l.clone()).collect();
     Ok(Loaded {
-        eff: Effective::fold_at(&folded, gated.clone()),
+        eff: Effective::fold_at(&folded, &gated),
         global_file: run.global_file.clone(),
         repo_file,
         repo_named: run.named.is_some(),
@@ -1874,9 +1873,9 @@ struct Groups {
     /// lists the root itself, T35c) or skipped; either way not the
     /// repository layer.
     root_taken: bool,
-    /// How many of the last `layers` are the project's own group files
-    /// (the chain's `inner` and `loose`, D601, D608).
-    own: usize,
+    /// The indices in `layers` of the project's own group files (the
+    /// chain's `inner` and `loose`, D601, D608, D609), ascending.
+    own: Vec<usize>,
 }
 
 /// The group layers of the project at `root` (D518, D537, §F.8): none
@@ -1885,9 +1884,9 @@ struct Groups {
 /// link swapped in later is refused), whose files are read unless
 /// `--config` names the repository file. Each file goes through the
 /// checked opener; a refused or unreadable file is the project's config
-/// error (D520, D540). The project's own group files (the chain's `inner`,
-/// then a loose root's file, PD46, D601, D608) are read last, as the
-/// innermost layers; a local `sources` path there is S27's error (D593).
+/// error (D520, D540). The project's own group files (the chain's `inner`
+/// and a loose root's file, PD46, D601, D608, D609) are read at their
+/// place in the chain; a local `sources` path there is S27's error (D593).
 /// Files are shown relative to the canonical cwd.
 fn group_layers(
     p: &Process,
@@ -1936,33 +1935,30 @@ fn group_layers(
         return Ok(out);
     }
     let parse = |d: &Path, t: &str| repo::parse_as(FileKind::Group, d, t);
-    for path in &chain.files {
-        let read = read_config(p, path, shown(path), Some(Role::Group), parse)?;
-        if let Some((file, layer)) = read {
-            out.files.push(file);
-            out.layers.push(layer.tagged(Origin::Group));
-        }
-    }
-    // PD46, D601, D608: the project's own group files, group schema, in
-    // the repository slot, so S27 holds for this project (D593).
     let loose = chain.loose.as_deref();
-    let own = (chain.inner.iter().map(|f| (f.as_path(), Role::Group)))
-        .chain(loose.map(|f| (f, Role::Loose)));
-    for (path, role) in own {
+    for (path, own) in chain.applied() {
+        let role = match loose == Some(path) {
+            true => Role::Loose,
+            false => Role::Group,
+        };
         let Some((file, layer)) = read_config(p, path, shown(path), Some(role), parse)? else {
             continue;
         };
-        if let Some(message) = repo::local_source(&layer) {
-            let line = None;
-            return Err(ErrorEntry {
-                file,
-                line,
-                message,
-            });
+        // PD46, D601, D608: the project's own group files, group schema,
+        // in the repository slot, so S27 holds for this project (D593).
+        if own {
+            if let Some(message) = repo::local_source(&layer) {
+                let line = None;
+                return Err(ErrorEntry {
+                    file,
+                    line,
+                    message,
+                });
+            }
+            out.own.push(out.layers.len());
         }
         out.files.push(file);
         out.layers.push(layer.tagged(Origin::Group));
-        out.own += 1;
     }
     let at_root = |f: &PathBuf| f.parent() == Some(canonical.as_path());
     out.root_taken = loose.is_some()
@@ -3005,7 +3001,7 @@ mod tests {
         let layers = [global, outer, loose];
         let trusted =
             |k: &str, v: value::SourceValue, o| (k.to_ascii_lowercase(), (k.into(), v, o));
-        let eff = Effective::fold_at(&layers, 2..3);
+        let eff = Effective::fold_at(&layers, &(2..3).collect());
         let want: BTreeMap<_, _> = [
             trusted("a/b", Local("/g/ab".into()), Origin::Global),
             trusted("c/d", source_url("outer/cd"), Origin::Group),
@@ -3016,7 +3012,7 @@ mod tests {
         let repo = ("C/d".to_string(), source_url("loose/cd"));
         assert_eq!(eff.sources.repo, [("c/d".to_string(), repo)].into());
         // D601: two own files, both in the repository slot, nearest wins.
-        let eff = Effective::fold_at(&layers, 1..3);
+        let eff = Effective::fold_at(&layers, &(1..3).collect());
         let trusted_only = [trusted("a/b", Local("/g/ab".into()), Origin::Global)];
         assert_eq!(eff.sources.trusted, trusted_only.into());
         let repo = |k: &str, v| (k.to_ascii_lowercase(), (k.to_string(), v));
@@ -3027,7 +3023,7 @@ mod tests {
         .into();
         assert_eq!(eff.sources.repo, want);
         // Below the loose project its file is a group layer: nearest wins.
-        let eff = Effective::fold_at(&layers, 0..0);
+        let eff = Effective::fold_at(&layers, &(0..0).collect());
         assert_eq!(eff.sources, Effective::fold(&layers).sources);
         assert!(eff.sources.repo.is_empty());
         let got = eff.sources.trusted.get("c/d");

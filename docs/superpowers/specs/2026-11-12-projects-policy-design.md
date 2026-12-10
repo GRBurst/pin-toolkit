@@ -653,19 +653,29 @@ loose project's own files, so a `true` it adds for them is gated; for the reposi
 listed the folder: the file is an ordinary trusted group layer for the loose project too
 (not gated, `sources` in the trusted slot), whichever folder the run starts in.
 
-(Changed 2026-12-09 (owner, M-G checkpoint H1; owner, T35a: option B).) **A project's chain
-files below the innermost trusted folder.** For every project, a loose project and a git
-repository alike, every group file of its chain that lies strictly below the innermost
-`trusted-groups` entry containing its root is treated exactly like the loose project's own file
-above: group schema (trust keys allowed), owner check and CI rule as for any group file, gated
-as that project's repository file (§9.10), and its `sources` in the repository slot (a local
-path is a config error, as in a repository file). So an unpacked archive `G/x` gives the same
-configuration whether the run starts in `x` or in `x/sub`, and a `.git` entry inside it (an
-empty file suffices) gates nothing extra: the user listed `G`, not a folder below it; but a `.git` at `G/x` or below ends the chain there (condition 3), so `G/x`'s own file and those below it are not read, silently (§14.1 residual (b)). (H1 first
-covered loose projects only; T35a extends it to repositories.) Files at the innermost trusted
-folder and above it stay ordinary trusted group layers, and a repository's own root file stays
-its repository file; to trust a deeper group file, list its folder in `trusted-groups`. Between
-these files the nearest wins (§6.2), each with its own group rank.
+(Changed 2026-12-09 (owner, M-G checkpoint H1; owner, T35a: option B). Changed 2026-12-09,
+T39a (D609, owner: "list each group folder you want trusted").) **A project's chain files in
+folders not listed.** Only files in folders you list in `trusted-groups` are trusted group
+files; every other `.pin-toolkit.toml` between a listed folder and a project is treated like
+the project's own file. For every project, a loose project and a git repository alike, every
+group file of its chain whose own folder `trusted-groups` does not list is treated exactly
+like the loose project's own file above: group schema (trust keys allowed), owner check and
+CI rule as for any group file, gated as that project's repository file (§9.10), and its
+`sources` in the repository slot (a local path is a config error, as in a repository file).
+Each keeps its place in the chain, so with nested entries a gated file can lie between two
+trusted ones: with `trusted-groups = ["~/projects", "~/projects/x/sub"]` the unlisted
+`~/projects/x/.pin-toolkit.toml` is gated for `x`, for `x/sub` and for every project below.
+So an unpacked archive `G/x` gives the same configuration whichever folder the run starts in,
+and a `.git` entry inside it (an empty file suffices) gates nothing extra: the user listed
+`G`, not a folder below it. A `.git` entry ends the chain (condition 3) only in a proper
+ancestor of the project root: the files from that folder down are not read for the project,
+silently (§14.1 residual (b)); the files above it are read and gated as described. (H1 first
+covered loose projects only; T35a extends it to repositories; until T39a the files at or above
+the innermost entry containing the root were trusted, so with nested entries one file was
+gated for some projects and trusted for others.) Files at listed folders stay ordinary trusted
+group layers, and a repository's own root file stays its repository file; to trust a group
+file, list its folder in `trusted-groups`. Between these files the nearest wins (§6.2), each
+with its own group rank.
 
 A `.pin-toolkit.toml` that meets 1–3 but fails 4 is ignored with one `trust` warning per file
 and run: ``{path}: group config ignored: {dir} is not in trusted-groups ({global config
@@ -680,9 +690,8 @@ strictly below `$HOME` after canonicalisation; otherwise the global config is in
 the folder and its subtree. Default: empty (no group layer until the user opts in).
 
 **Group folders** (`ProjectEnv.group_dirs`, §9.2) are the chain's directories meeting 1–4 and
-6 at or above the innermost `trusted-groups` entry, with or without a config file (changed
-2026-12-09, T35d: a folder strictly below that entry is never one, whatever its file's
-role). They are where V looks for sibling checkouts (V §6.1), so
+6 that `trusted-groups` lists, with or without a config file (changed 2026-12-09, T35d, and
+T39a, D609: a folder not listed itself is never one, whatever its file's role). They are where V looks for sibling checkouts (V §6.1), so
 following reads no checkout outside a trusted folder and none in CI by default.
 
 The walk start plays no role: running in `G`, `G/a` or `G/a/sub` gives `a` the same chain (PG1).
@@ -1612,8 +1621,9 @@ for the loose project's own files, so an unpacked archive or a "Download source"
 `.git`) below a trusted folder cannot turn reads on past `ask` or `deny`. For the repositories
 below that folder the file is gated as theirs too, unless `trusted-groups` lists the folder
 itself (changed 2026-12-09, owner, T35a: option B). (Changed 2026-12-09 (owner, M-G checkpoint
-H1; owner, T35a: option B).) The same holds for every file of a project's chain strictly below
-the innermost trusted folder (§6.1), a loose project's or a repository's, so the promise holds
+H1; owner, T35a: option B; T39a, D609).) The same holds for every file of a project's chain
+whose folder `trusted-groups` does not list itself (§6.1), a loose project's or a repository's,
+nested entries included, so the promise holds
 when the run starts in a subfolder of the archive and when the archive carries a `.git` entry:
 v₋(K) is folded without all of them (and without the repository file), they are gated together
 (one request, one line, one prompt per project, naming every such file), and the identity is

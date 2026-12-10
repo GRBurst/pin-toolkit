@@ -1487,8 +1487,9 @@ async fn prompt_no_identity() {
 /// PT-C26 loose (D523, D590; P §9.10 rev. 8.1 M2): a trusted loose
 /// root's own file is gated like a repository file — under `deny` its
 /// `api-includes` and `api-sources` are not applied and the warning
-/// names it; for the repository `r` below it lies strictly below the
-/// innermost trusted folder, so it is gated there too (T35a, D608).
+/// names it; for the repository `r` below it lies in a folder
+/// `trusted-groups` does not list, so it is gated there too (T35a D608,
+/// T39a D609).
 #[tokio::test]
 async fn gate_loose_trusted_group() {
     let (_dir, home) = home_tree("gate-loose-group");
@@ -1670,9 +1671,9 @@ async fn gate_loose_subfolder_two_files() {
     assert_eq!(sources, [want], "{}", out.stdout);
 }
 
-/// H1 boundaries (D601, T35a D608): a file at the innermost trusted
-/// folder or above it stays a trusted group layer (not gated, `sources`
-/// in the trusted slot), for a loose root and a repository alike.
+/// H1 boundaries (D601, T35a D608, T39a D609): a file at a listed
+/// folder stays a trusted group layer (not gated, `sources` in the
+/// trusted slot), for a loose root and a repository alike.
 #[tokio::test]
 async fn gate_loose_subfolder_boundaries() {
     let (_dir, home) = home_tree("gate-loose-sub-bounds");
@@ -1698,14 +1699,14 @@ async fn gate_loose_subfolder_boundaries() {
     let (x, _) = loose_tree(&home, DENY, "version = 1\n");
     write(&home.join("projects"), ".pin-toolkit.toml", LOOSE_X);
     not_gated(&x.join("sub"), "file at G").await;
-    // `x` listed itself: its file is at the innermost trusted folder.
+    // `x` listed itself: its file is at a listed folder.
     write(&home.join("projects"), ".pin-toolkit.toml", "version = 1\n");
     write(&x, ".pin-toolkit.toml", LOOSE_X);
     let both = "trusted-groups = [\"~/projects\", \"~/projects/x\"]\n";
     global_toml(&home, &format!("{GLOBAL}{both}{DENY}"));
     not_gated(&x.join("sub"), "x listed").await;
-    // A repository below `x`, `x` listed: x's file is at the innermost
-    // trusted folder (gated with only `G` listed: T35a).
+    // A repository below `x`, `x` listed: x's file is at a listed
+    // folder (gated with only `G` listed: T35a).
     let r = x.join("r");
     std::fs::create_dir_all(r.join(".git")).unwrap();
     write(&r, ".gitlab-ci.yml", IMAGE);
@@ -1758,6 +1759,57 @@ async fn gate_repo_below_innermost() {
     let want = [line("..", "../../.pin-toolkit.toml")];
     assert_eq!(gate_lines(&out.stderr), want, "{}", out.stderr);
     assert_eq!(hits, 0, "{}", out.stderr);
+}
+
+/// T39a (D609, D608 refined, owner's option B: "list each group folder
+/// you want trusted"): a group file is trusted only where its own folder
+/// is listed. With the nested entries `~/projects` and `~/projects/x/sub`
+/// the unlisted `x/.pin-toolkit.toml` is the project's own file from `x`
+/// and from `x/sub` alike (the final review's fp1): gated (one line
+/// naming it, no request), `sources` in the repository slot (`# repo`),
+/// the same `config show` lines; for the repository `x/sub/r` too.
+#[tokio::test]
+async fn gate_nested_entries() {
+    let (_dir, home) = home_tree("gate-nested-entries");
+    let (x, _) = loose_tree(&home, DENY, LOOSE_X);
+    let nested = "trusted-groups = [\"~/projects\", \"~/projects/x/sub\"]\n";
+    let global = global_toml(&home, &format!("{GLOBAL}{nested}{DENY}"));
+    let rest = deny_rest(&global.display().to_string());
+    let line = |file: &str| {
+        format!(
+            "pin-toolkit: warning: project .: {file} turns on api-includes, api-sources \
+             for gitlab.example.com; {rest}"
+        )
+    };
+    let sub = x.join("sub");
+    let show = ["config", "show", "--origin"];
+    let (from_x, _) = run_home(&x, &show, &home).await;
+    let (from_sub, _) = run_home(&sub, &show, &home).await;
+    assert_eq!(from_sub.code, 0, "{}", from_sub.stderr);
+    let keys = probe_keys(&from_sub.stdout);
+    assert_eq!(keys, probe_keys(&from_x.stdout), "{}", from_sub.stdout);
+    let repo = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # repo"#;
+    assert!(keys.iter().any(|k| k == repo), "{}", from_sub.stdout);
+    let r = sub.join("r");
+    for (cwd, file) in [
+        (&x, ".pin-toolkit.toml"),
+        (&sub, "../.pin-toolkit.toml"),
+        (&r, "../../.pin-toolkit.toml"),
+    ] {
+        if cwd == &r {
+            std::fs::create_dir_all(r.join(".git")).unwrap();
+            write(&r, ".gitlab-ci.yml", IMAGE);
+        }
+        let (out, hits) = run_home(cwd, &["--check"], &home).await;
+        assert!(out.code <= 1, "{file}: {}", out.stderr);
+        assert_eq!(
+            gate_lines(&out.stderr),
+            [line(file)],
+            "{file}: {}",
+            out.stderr
+        );
+        assert_eq!(hits, 0, "{file}: {}", out.stderr);
+    }
 }
 
 /// T35a (D608): the review's sp8. `x/sub` is a nested repository with an

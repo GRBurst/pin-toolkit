@@ -378,7 +378,7 @@ mod tests {
             group_dirs: Vec::new(),
             group_skips: Vec::new(),
             group_dropped: Vec::new(),
-            gated: 0..1,
+            gated: [0].into(),
         };
         let mut projects = [crate::projects::Project {
             root: "/nonexistent/app".into(),

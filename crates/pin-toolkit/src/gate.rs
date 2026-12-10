@@ -958,7 +958,9 @@ mod tests {
             global_file: None,
             repo_file: Some(".pin-toolkit.toml".into()),
             repo_named: false,
-            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo)).map_or(0..0, |i| i..i + 1),
+            gated: (layers.iter().position(|(o, _)| *o == Origin::Repo))
+                .into_iter()
+                .collect(),
             layers,
             env_primary: false,
             ignored_gitlab_host: None,
@@ -1467,7 +1469,7 @@ mod tests {
         let mut l = loaded(vec![layer(Origin::Repo, Some(true))]);
         assert!(request(&l, &ctx, FIXED).is_some());
         // `load_project` gates no named file and no absent one.
-        l.gated = 0..0;
+        l.gated = BTreeSet::new();
         assert_eq!(request(&l, &ctx, FIXED), None);
     }
 
@@ -1516,7 +1518,7 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        l.gated = 2..4;
+        l.gated = [2, 3].into();
         assert!(!v_minus(&l).own_path_api);
         assert!(request(&l, &ctx, FIXED).is_some());
         assert_eq!(
@@ -1525,10 +1527,17 @@ mod tests {
         );
         assert_eq!(l.file_of(1), Some("../../.pin-toolkit.toml"));
         // Only the root file gated (the bug): the inner `true` is in v₋.
-        l.gated = 3..4;
+        l.gated = [3].into();
         assert!(v_minus(&l).own_path_api);
         assert_eq!(request(&l, &ctx, FIXED), None);
         assert_eq!(l.gated_files(), [".pin-toolkit.toml"]);
+        // T39a (D609): nested entries, the trusted `true` between two own
+        // layers stays in v₋; both own files are named, outermost first.
+        l.gated = [1, 3].into();
+        assert!(v_minus(&l).own_path_api);
+        assert_eq!(request(&l, &ctx, FIXED), None);
+        let both = ["../../.pin-toolkit.toml", ".pin-toolkit.toml"];
+        assert_eq!(l.gated_files(), both);
     }
 
     /// P §9.10 What is gated: a `true` the global file already gives is
@@ -1583,14 +1592,17 @@ mod tests {
         assert_eq!(cases, 81);
     }
 
-    /// P §13.3 gated-layer property (M-G.T34; D523, D601, D602): over every
-    /// `Loaded` shape of {named file?} × {root file: none / repository /
-    /// loose trusted} × {0–2 trusted group layers} × {0–2 own group layers
-    /// below the innermost trusted folder} and every `own-path-api` setting
-    /// of its layers: a request implies a non-empty `gated`; `gated` is
-    /// exactly the innermost file layers (none for a named file); and v₋
-    /// is the last setting among the layers outside `gated`, this test's
-    /// own rule. The request widens iff v ∧ ¬v₋.
+    /// P §13.3 gated-layer property (M-G.T34; D523, D601, D602; T39a, T39e,
+    /// D609): over every `Loaded` shape of {named file?} × {root file: none
+    /// / repository / loose} × {0–3 group layers, each trusted or the
+    /// project's own, in every order: nested `trusted-groups` entries
+    /// interleave them, so the gated layers need not be contiguous} and
+    /// every `own-path-api` setting of its layers, with `gated` the
+    /// project's file layers as `load_project` sets them (none for a named
+    /// file). The oracle reads the shape, not `gated`: v₋ is the last
+    /// setting among the layers that are neither an own group layer nor
+    /// the root file, the gated files are the own ones outermost first, a
+    /// request implies a gated layer, and the request widens iff v ∧ ¬v₋.
     #[test]
     fn gated_layer_property() {
         #[derive(Clone, Copy, Debug)]
@@ -1601,51 +1613,63 @@ mod tests {
         }
         let ctx = ctx("", ORIGIN, PRIMARY);
         let values = [None, Some(false), Some(true)];
-        let (mut shapes, mut requests) = (0, 0);
+        let (mut shapes, mut requests, mut gaps) = (0, 0, 0);
         for named in [false, true] {
             for root in [Root::None, Root::Repo, Root::Loose] {
-                for trusted in 0..=2usize {
-                    for own in 0..=2usize {
-                        // Layers outermost first: the loose root's file is the
-                        // innermost own group layer (D601).
-                        let mut shape = vec![Origin::Global];
-                        shape.extend((0..trusted).map(|_| Origin::Group));
-                        shape.extend((0..own).map(|_| Origin::Group));
+                for groups in 0..=3u32 {
+                    for pattern in 0..1u32 << groups {
+                        // Layers outermost first, each with whether it is the
+                        // project's own (its file gated unless named); bit k
+                        // of `pattern`: group layer k is an own one.
+                        let mut shape = vec![(Origin::Global, false)];
+                        let own = |k: u32| pattern & (1 << k) != 0;
+                        shape.extend((0..groups).map(|k| (Origin::Group, own(k))));
                         match root {
                             Root::None => {}
-                            Root::Repo => shape.push(Origin::Repo),
-                            Root::Loose => shape.push(Origin::Group),
+                            Root::Repo => shape.push((Origin::Repo, true)),
+                            Root::Loose => shape.push((Origin::Group, true)),
                         }
-                        shape.push(Origin::Env);
-                        shape.push(Origin::Cli);
-                        let first = 1 + trusted;
-                        let last = shape.len() - 2;
-                        let want_gated: Vec<usize> = if named {
-                            Vec::new()
-                        } else {
-                            (first..last).collect()
-                        };
+                        shape.push((Origin::Env, false));
+                        shape.push((Origin::Cli, false));
+                        let gated_at = |i: usize| !named && shape[i].1;
+                        let names: Vec<String> = (0..shape.len())
+                            .filter(|&i| shape[i].0 == Origin::Group)
+                            .map(|i| format!("g{i}"))
+                            .collect();
+                        let want_files: Vec<String> = (0..shape.len())
+                            .filter(|&i| gated_at(i))
+                            .map(|i| match shape[i].0 {
+                                Origin::Repo => ".pin-toolkit.toml".to_string(),
+                                _ => format!("g{i}"),
+                            })
+                            .collect();
+                        let gated: BTreeSet<usize> =
+                            (0..shape.len()).filter(|&i| gated_at(i)).collect();
+                        let (lo, hi) = (gated.first(), gated.last());
+                        if lo.zip(hi).is_some_and(|(lo, hi)| hi - lo + 1 > gated.len()) {
+                            gaps += 1;
+                        }
                         shapes += 1;
                         for code in 0..values.len().pow(shape.len() as u32) {
                             let set: Vec<Option<bool>> = (0..shape.len())
                                 .map(|i| values[code / 3usize.pow(i as u32) % 3])
                                 .collect();
-                            let layers: Vec<(Origin, Layer)> =
-                                shape.iter().zip(&set).map(|(o, v)| layer(*o, *v)).collect();
+                            let layers: Vec<(Origin, Layer)> = shape
+                                .iter()
+                                .zip(&set)
+                                .map(|((o, _), v)| layer(*o, *v))
+                                .collect();
                             let mut l = loaded(layers);
                             l.repo_file = (!named && matches!(root, Root::Repo))
                                 .then(|| ".pin-toolkit.toml".into());
-                            l.gated = if named { first..first } else { first..last };
+                            l.group_files = names.clone();
+                            l.gated = gated.clone();
                             l.eff = Effective::fold_at(
                                 &(l.layers.iter().map(|(_, x)| x.clone()).collect::<Vec<_>>()),
-                                l.gated.clone(),
+                                &l.gated,
                             );
-                            let gated: Vec<usize> = l.gated.clone().collect();
-                            assert_eq!(gated, want_gated, "{named} {root:?} {trusted} {own}");
-                            // The gated layers are the project's file layers.
-                            for i in l.gated.clone() {
-                                assert!(matches!(l.layers[i].0, Origin::Group | Origin::Repo));
-                            }
+                            let ctxt = format!("{named} {root:?} {groups} {pattern:b} {set:?}");
+                            assert_eq!(l.gated_files(), want_files, "{ctxt}");
                             let last_of = |skip: &dyn Fn(usize) -> bool| {
                                 (set.iter().enumerate().rev())
                                     .filter(|(i, _)| !skip(*i))
@@ -1653,15 +1677,15 @@ mod tests {
                                     .unwrap_or(false)
                             };
                             let v = last_of(&|_| false);
-                            let v_minus_want = last_of(&|i| l.gated.contains(&i));
-                            let ctxt = format!("{named} {root:?} t{trusted} o{own} {set:?}");
+                            let v_minus_want = last_of(&gated_at);
                             assert_eq!(v_minus(&l).own_path_api, v_minus_want, "{ctxt}");
+                            let any_gated = (0..shape.len()).any(gated_at);
                             let got = request(&l, &ctx, FIXED);
                             if got.is_some() {
-                                assert!(!l.gated.is_empty(), "{ctxt}: request without gated");
+                                assert!(any_gated, "{ctxt}: request without gated");
                                 requests += 1;
                             }
-                            let want = (!l.gated.is_empty() && v && !v_minus_want).then(|| {
+                            let want = (any_gated && v && !v_minus_want).then(|| {
                                 let req = Request {
                                     reads: vec![name::OWN_PATH_API],
                                     hosts: [PRIMARY.to_string()].into(),
@@ -1674,8 +1698,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(shapes, 54);
-        assert!(requests > 0);
+        assert_eq!(shapes, 2 * 3 * 15);
+        assert!(requests > 0 && gaps > 0, "{requests} {gaps}");
     }
 
     /// V1e1a.T7c (N4, main spec §14.1): over generated settings of the

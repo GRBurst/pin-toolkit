@@ -363,13 +363,13 @@ pub struct ProjectEnv {
     pub api_sources: bool,
     /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
     pub sources: crate::follow::Sources,
-    /// The trusted group folders: P §6.1 conditions 1–4 and 6, at or above
-    /// the innermost `trusted-groups` entry, innermost first, with or
-    /// without a file, also under `--config` (D529, T35d D606). V1e-2 may
-    /// treat only these as trusted folders whose children are sibling
-    /// checkouts: a folder strictly below the innermost entry (whose file
-    /// is gated, D601; an unpacked archive's folders) is never listed here,
-    /// and no other field lists one.
+    /// The trusted group folders: P §6.1 conditions 1–4 and 6, each one
+    /// `trusted-groups` lists, innermost first, with or without a file,
+    /// also under `--config` (D529, T35d D606, T39a D609). V1e-2 may treat
+    /// only these as trusted folders whose children are sibling checkouts:
+    /// a folder not listed itself (whose file is gated, D601; an unpacked
+    /// archive's folders) is never listed here, and no other field lists
+    /// one.
     pub group_dirs: Vec<PathBuf>,
 }
 

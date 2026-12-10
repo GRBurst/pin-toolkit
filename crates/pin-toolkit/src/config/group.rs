@@ -39,18 +39,20 @@ pub trait Probe {
 /// A project's group folders and files (D518).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Chain {
-    /// The folders meeting conditions 1–4 and 6 at or above the innermost
-    /// `trusted-groups` entry, outermost first, with or without a file:
-    /// the trusted group folders (T35d, D606). A folder strictly below
-    /// that entry is never one, whatever its file's role.
+    /// The folders meeting conditions 1–4 and 6 that `trusted-groups`
+    /// lists, outermost first, with or without a file: the trusted group
+    /// folders (T35d, D606; T39a, D609). A folder it does not list is
+    /// never one, whatever its file's role.
     pub dirs: Vec<PathBuf>,
     /// `dir/FILE` of the `dirs` with a file, outermost first: trusted
     /// group layers.
     pub files: Vec<PathBuf>,
-    /// H1 (D601; every project since T35a, D608): the applied files
-    /// strictly below the innermost `trusted-groups` entry, outermost
-    /// first (taken from `files`): the project's own files, gated like
-    /// its repository file or `loose`. A `.git` entry does not change it.
+    /// H1 (D601; every project since T35a, D608; T39a, D609): the applied
+    /// files whose folder `trusted-groups` does not list, outermost first:
+    /// the project's own files, gated like its repository file or
+    /// `loose`, each at its place in the chain (between trusted ones
+    /// where entries nest, see [`Chain::applied`]). A `.git` entry does
+    /// not change it.
     pub inner: Vec<PathBuf>,
     /// PD46: `root/FILE` as the innermost group layer of a loose root,
     /// unless `trusted-groups` lists the root itself: then that file is
@@ -58,6 +60,21 @@ pub struct Chain {
     pub loose: Option<PathBuf>,
     /// The files not applied, for the run's messages.
     pub skipped: Vec<(PathBuf, Skip)>,
+}
+
+impl Chain {
+    /// The applied chain files in chain order, outermost first, each with
+    /// whether it is the project's own (`inner` or `loose`; D601, D609):
+    /// `files` and `inner` interleaved by depth (each is a folder on the
+    /// root's path), then `loose`.
+    pub fn applied(&self) -> Vec<(&Path, bool)> {
+        let trusted = self.files.iter().map(|f| (f.as_path(), false));
+        let own = self.inner.iter().map(|f| (f.as_path(), true));
+        let mut all: Vec<(&Path, bool)> = trusted.chain(own).collect();
+        all.sort_by_key(|(f, _)| f.components().count());
+        all.extend(self.loose.iter().map(|f| (f.as_path(), true)));
+        all
+    }
 }
 
 /// Why a group file is not applied (D528).
@@ -77,10 +94,9 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
         return chain;
     };
     let root = input.root;
-    // The innermost trusted folder: the longest entry the root lies in.
-    let innermost = (input.trusted.iter())
-        .filter(|t| root.starts_with(t))
-        .max_by_key(|t| t.components().count());
+    // T39a (D609): a folder's file is trusted only where the folder
+    // itself is listed.
+    let listed = |d: &Path| input.trusted.iter().any(|t| t == d);
     let mut below: Vec<&Path> = (root.ancestors().skip(1))
         .take_while(|d| *d != home && d.starts_with(home))
         .collect();
@@ -92,16 +108,19 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
             break;
         }
         match reason(input, dir) {
-            None => {
+            // T35d (D606), T39a (D609): a group folder is a listed one,
+            // its file a trusted group layer. H1 (D601, D608): a file in
+            // a trusted folder not listed itself is the project's own,
+            // wherever the run starts and whether or not a `.git` lies
+            // between: nobody listed its folder.
+            None if listed(dir) => {
                 if probe.file(dir) {
                     chain.files.push(dir.join(FILE));
                 }
-                // T35d (D606): a group folder is a trusted one, at or
-                // above the innermost entry.
-                if innermost.is_some_and(|t| t.starts_with(dir)) {
-                    chain.dirs.push(dir.to_path_buf());
-                }
+                chain.dirs.push(dir.to_path_buf());
             }
+            None if probe.file(dir) => chain.inner.push(dir.join(FILE)),
+            None => {}
             Some(why) if probe.file(dir) => chain.skipped.push((dir.join(FILE), why)),
             Some(_) => {}
         }
@@ -110,20 +129,11 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     // CI without a named global (that could have trusted it), the file is
     // the root's repository layer, as without groups.
     let loose = !inside && root != home && root.starts_with(home) && !probe.git(root);
-    // H1 (D601, T35a D608): the files strictly below the innermost
-    // trusted folder are the project's own, wherever the run starts and
-    // whether or not a `.git` lies between: nobody listed their folder.
-    if let Some(t) = innermost {
-        let below = |f: &PathBuf| f.parent().is_some_and(|d| d != t && d.starts_with(t));
-        if let Some(at) = chain.files.iter().position(below) {
-            chain.inner = chain.files.split_off(at);
-        }
-    }
     if loose && probe.file(root) {
         match reason(input, root) {
             // T35c (D605): the root itself listed: its file is trusted,
             // an ordinary group layer, as seen from a folder below it.
-            None if innermost.is_some_and(|t| t == root) => chain.files.push(root.join(FILE)),
+            None if listed(root) => chain.files.push(root.join(FILE)),
             None => chain.loose = Some(root.join(FILE)),
             Some(Skip::Ci) if input.named_global => chain.skipped.push((root.join(FILE), Skip::Ci)),
             Some(_) => {}
@@ -321,10 +331,10 @@ mod tests {
             ..Chain::default()
         };
         assert_eq!(run(&fs, "/h/H/G/a", &["/h/H", "/h/H/G"], LOCAL), want);
-        // An entry trusts its subtree; its group folders are the trusted
-        // ones at or above the innermost entry (T35d, D606). G's file,
-        // strictly below the only entry H, is the repository's own,
-        // `inner` (T35a, D608).
+        // An entry trusts its subtree; its group folders are the listed
+        // ones (T35d D606, T39a D609). G's file, in a folder the only
+        // entry H does not list, is the repository's own, `inner` (T35a,
+        // D608).
         let want = Chain {
             dirs: paths(&["/h/H"]),
             files: files(&["/h/H"]),
@@ -411,16 +421,19 @@ mod tests {
     const LEVELS: [&str; 5] = ["/h", "/h/d1", "/h/d1/d2", "/h/d1/d2/d3", "/h/d1/d2/d3/r"];
 
     /// The expected chain of the root `LEVELS[4]`, computed level by level
-    /// from P §6.1's conditions (§G.2): no ancestor walk, no prefix test.
+    /// from P §6.1's conditions (§G.2): no ancestor walk, no prefix test;
+    /// `listed[k]`: `trusted-groups` lists level k. With it the expected
+    /// [`Chain::applied`], level by level.
     fn oracle(
         home: usize,
         git: &[bool],
         file: &[bool],
-        trusted: usize,
+        listed: &[bool],
         f: (bool, bool, bool),
-    ) -> Chain {
+    ) -> (Chain, Vec<(PathBuf, bool)>) {
         let (ci, named, opt_in) = f;
         let mut want = Chain::default();
+        let mut applied = Vec::new();
         for k in home + 1..5 {
             // 1: a proper ancestor of the root (the root: PD46's loose
             // file); 2: strictly below `$HOME`.
@@ -428,12 +441,12 @@ mod tests {
             if (home + 1..=k).any(|j| git[j]) {
                 continue;
             }
-            // 4: k is the trusted level or below it (0 = no entry).
-            let listed = trusted != 0 && trusted <= k;
+            // 4: k is a listed level or below one.
+            let trusted = (0..=k).any(|j| listed[j]);
             // 6: no CI job, or a named global and the opt-in (D518).
             let reason = if ci && !named {
                 Some(Skip::Ci)
-            } else if !listed {
+            } else if !trusted {
                 Some(Skip::Untrusted)
             } else if ci && !opt_in {
                 Some(Skip::Ci)
@@ -441,6 +454,7 @@ mod tests {
                 None
             };
             let dir = PathBuf::from(LEVELS[k]);
+            let at = dir.join(FILE);
             if k == 4 {
                 // PD46, D523: the loose root's own file is its innermost
                 // group layer, ignored in CI only where a named global
@@ -448,39 +462,48 @@ mod tests {
                 match reason {
                     _ if !file[k] => {}
                     // T35c (D605): the root itself listed: a trusted layer.
-                    None if trusted == 4 => want.files.push(dir.join(FILE)),
-                    None => want.loose = Some(dir.join(FILE)),
-                    Some(Skip::Ci) if named => want.skipped.push((dir.join(FILE), Skip::Ci)),
+                    None if listed[4] => {
+                        want.files.push(at.clone());
+                        applied.push((at, false));
+                    }
+                    None => {
+                        want.loose = Some(at.clone());
+                        applied.push((at, true));
+                    }
+                    Some(Skip::Ci) if named => want.skipped.push((at, Skip::Ci)),
                     Some(_) => {}
                 }
                 continue;
             }
             match reason {
                 None => {
-                    // Strictly below the (one) trusted level: the
-                    // project's own file, a `.git` or not (D601, D608).
-                    match (file[k], k > trusted) {
-                        (true, true) => want.inner.push(dir.join(FILE)),
-                        (true, false) => want.files.push(dir.join(FILE)),
+                    // T39a (D609): a listed level's file is trusted, any
+                    // other is the project's own, a `.git` or not (D601,
+                    // D608); only a listed level is a group folder (D606).
+                    match (file[k], listed[k]) {
+                        (true, true) => want.files.push(at.clone()),
+                        (true, false) => want.inner.push(at.clone()),
                         (false, _) => {}
                     }
-                    // T35d (D606): only the trusted level is a group
-                    // folder (no level strictly below it).
-                    if k == trusted {
+                    if file[k] {
+                        applied.push((at, !listed[k]));
+                    }
+                    if listed[k] {
                         want.dirs.push(dir);
                     }
                 }
-                Some(r) if file[k] => want.skipped.push((dir.join(FILE), r)),
+                Some(r) if file[k] => want.skipped.push((at, r)),
                 Some(_) => {}
             }
         }
-        want
+        (want, applied)
     }
 
     /// The §13.3 chain property, brute force (§G.2, D533): every tree of
     /// `.git` entries and files on the levels `$HOME`/d1/d2/d3/root, with
-    /// `$HOME` at `/h` or `/h/d1`, every trusted entry, CI, named global
-    /// and opt-in.
+    /// `$HOME` at `/h` or `/h/d1`, every set of `trusted-groups` entries
+    /// among d1/d2/d3/root (nested ones included, T39a D609), CI, named
+    /// global and opt-in.
     #[test]
     fn chain_property() {
         let mut cases = 0;
@@ -492,11 +515,12 @@ mod tests {
                     (0..5).filter(|&j| on[j]).map(|j| LEVELS[j]).collect()
                 };
                 let fs = fake(&pick(&git), &pick(&file));
-                for (trusted, entry) in LEVELS.iter().enumerate() {
-                    let list: Vec<PathBuf> = (trusted != 0)
-                        .then(|| PathBuf::from(entry))
-                        .into_iter()
+                for entries in 0u32..1 << 4 {
+                    // Bit j: level j + 1 listed (`$HOME`'s level never is).
+                    let listed: Vec<bool> = (0..5)
+                        .map(|j| j > 0 && entries & (1 << (j - 1)) != 0)
                         .collect();
+                    let list: Vec<PathBuf> = pick(&listed).iter().map(PathBuf::from).collect();
                     for f in 0..8 {
                         let flags = (f & 1 != 0, f & 2 != 0, f & 4 != 0);
                         let input = ChainInput {
@@ -507,27 +531,29 @@ mod tests {
                             named_global: flags.1,
                             opt_in: flags.2,
                         };
-                        let want = oracle(home, &git, &file, trusted, flags);
+                        let (want, applied) = oracle(home, &git, &file, &listed, flags);
                         let got = chain(&input, &fs);
-                        assert_eq!(
-                            got, want,
-                            "home {home} git {git:?} file {file:?} trusted {trusted} {flags:?}"
-                        );
+                        let ctxt =
+                            format!("home {home} git {git:?} file {file:?} {listed:?} {flags:?}");
+                        assert_eq!(got, want, "{ctxt}");
+                        let got_applied: Vec<(PathBuf, bool)> = (got.applied().into_iter())
+                            .map(|(p, o)| (p.to_path_buf(), o))
+                            .collect();
+                        assert_eq!(got_applied, applied, "applied {ctxt}");
                         cases += 1;
                     }
                     // `is_group_dir` (D530): conditions 2–4 per level.
                     for (k, dir) in LEVELS.iter().enumerate() {
                         let want = k > home
                             && !(home + 1..=k).any(|j| git[j])
-                            && trusted != 0
-                            && trusted <= k;
+                            && (0..=k).any(|j| listed[j]);
                         let got = is_group_dir(Path::new(dir), Path::new(home_dir), &list, &fs);
                         assert_eq!(got, want, "is_group_dir {dir} home {home} git {git:?}");
                     }
                 }
             }
         }
-        assert_eq!(cases, 2 * 1024 * 5 * 8);
+        assert_eq!(cases, 2 * 1024 * 16 * 8);
     }
 
     /// PD46, D523 (PT-G16's pure half): a loose root's own file in a
@@ -595,10 +621,12 @@ mod tests {
         }
     }
 
-    /// H1 (D601; T35a, D608): of any root, the applied files strictly
-    /// below the innermost trusted folder are `inner` (outermost first);
-    /// files at that folder or above stay `files`; a repository root and a
-    /// root inside a repository alike (no `loose` file there); an
+    /// H1 (D601; T35a, D608; T39a, D609): of any root, the applied files
+    /// in a trusted folder that `trusted-groups` does not list are `inner`
+    /// (outermost first), those at a listed folder stay `files`; with
+    /// nested entries an `inner` file lies between trusted ones (the final
+    /// review's fp1), the same for every root below; a repository root and
+    /// a root inside a repository alike (no `loose` file there); an
     /// untrusted chain has none.
     #[test]
     fn inner_files_below_innermost() {
@@ -619,11 +647,37 @@ mod tests {
         assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "innermost");
         let got = run(&fs, root, &["/h/G/x", "/h/G"], LOCAL);
         assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "any order");
-        // T35c (D605): the root itself listed: every file trusted.
+        // T39a (D609): nested entries G and G/x/s: x's file, between
+        // them, is the project's own, at its place in the chain.
+        let nested = Chain {
+            dirs: paths(&["/h/G", "/h/G/x/s"]),
+            files: files(&["/h/G", "/h/G/x/s"]),
+            inner: files(&["/h/G/x"]),
+            loose: Some(Path::new(root).join(FILE)),
+            ..Chain::default()
+        };
+        let got = run(&fs, root, &["/h/G", "/h/G/x/s"], LOCAL);
+        assert_eq!(got, nested, "nested entries");
+        let order: Vec<(&Path, bool)> = all
+            .iter()
+            .map(|d| Path::new(*d))
+            .zip([false, true, false, true])
+            .collect();
+        let order: Vec<(PathBuf, bool)> = order.iter().map(|(d, o)| (d.join(FILE), *o)).collect();
+        let applied: Vec<(PathBuf, bool)> = (got.applied().into_iter())
+            .map(|(p, o)| (p.to_path_buf(), o))
+            .collect();
+        assert_eq!(applied, order, "chain order");
+        // The same for the root x/s itself: x's file is its own.
+        let got = run(&fs, "/h/G/x/s", &["/h/G", "/h/G/x/s"], LOCAL);
+        assert_eq!(got.inner, files(&["/h/G/x"]), "from x/s");
+        // T35c (D605): the root itself listed: its file trusted; x's and
+        // x/s's, not listed, the project's own (D609).
         let got = run(&fs, root, &["/h/G", "/h/G/x/s/r"], LOCAL);
         let listed = Chain {
-            dirs: paths(&all[..3]),
-            files: files(&all),
+            dirs: paths(&["/h/G"]),
+            files: files(&["/h/G", "/h/G/x/s/r"]),
+            inner: files(&["/h/G/x", "/h/G/x/s"]),
             ..Chain::default()
         };
         assert_eq!(got, listed, "the root itself listed");
