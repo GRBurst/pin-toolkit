@@ -185,10 +185,8 @@ async fn s60_tail_variant() {
     let run = run_with("s60-tail", &ci, TAIL_E, &[]).await;
     let out = &run.out.stdout;
     assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
-    let row = format!(
-        ".gitlab-ci.yml:8  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $T2/lib:$TAG -> -  # $T2/lib:$TAG"
-    );
-    assert_eq!(rows_of(out), [row.as_str()], "{out}");
+    let row = ".gitlab-ci.yml:8  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $T2/lib:$TAG -> -  # $T2/lib:$TAG";
+    assert_eq!(rows_of(out), [row], "{out}");
     assert!(
         run.requests.iter().all(|r| !r.contains(" /h/")),
         "{:?}",
