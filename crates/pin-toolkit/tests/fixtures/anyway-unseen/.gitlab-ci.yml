@@ -1,0 +1,13 @@
+include:
+  - project: teama/ci-lib
+    file: lib.yml
+variables:
+  REG: registry.example.com/teama-docker-dev-local
+  TAG: "1.0"
+  T2: "2.0"
+app:
+  image: $REG/app:$TAG
+tool:
+  image: $REG/tool:$T2
+lit:
+  image: $REG/lit:1.0

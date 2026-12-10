@@ -1,0 +1,26 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit -v --gitlab-host gitlab.example.com
+exit 0
+--- stdout
+.gitlab-ci.yml:8  gitlab-ci:image  skipped (include template:Security/SAST.gitlab-ci.yml is not followed in this version)  $REG/app:$TAG -> -  # $REG/app:$TAG
+.gitlab-ci.yml:10  gitlab-ci:image  skipped (include template:Security/SAST.gitlab-ci.yml is not followed in this version)  $REG/tool:$T2 -> -  # $REG/tool:$T2
+.gitlab-ci.yml:12  gitlab-ci:image  skipped (include template:Security/SAST.gitlab-ci.yml is not followed in this version)  $REG/lit:1.0 -> -  # $REG/lit:1.0
+pinned: 0, ok: 0, updated: 0, skipped: 3, unresolved: 0
+--- stderr
+pin-toolkit: note: project .: group none; repo .pin-toolkit.toml
+pin-toolkit: note: .gitlab-ci.yml:4: $REG not resolved (include template:Security/SAST.gitlab-ci.yml is not followed in this version)
+pin-toolkit: note: .gitlab-ci.yml:5: $TAG not resolved (include template:Security/SAST.gitlab-ci.yml is not followed in this version)
+pin-toolkit: note: .gitlab-ci.yml:6: $T2 not resolved (include template:Security/SAST.gitlab-ci.yml is not followed in this version)
+pin-toolkit: summary: 3 skipped, 0 unresolved, 1 warning
+pin-toolkit: summary: follow: 3 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:8, .gitlab-ci.yml:10, .gitlab-ci.yml:12
+pin-toolkit: warning: include template:Security/SAST.gitlab-ci.yml is not followed in this version; variable uses of this pipeline are skipped
+--- requests
+
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

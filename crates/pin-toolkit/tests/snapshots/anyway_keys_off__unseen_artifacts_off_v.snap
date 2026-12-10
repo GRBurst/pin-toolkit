@@ -1,0 +1,23 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit -v --gitlab-host gitlab.example.com
+exit 0
+--- stdout
+.gitlab-ci.yml:8  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/app:$TAG -> -  # $REG/app:$TAG
+.gitlab-ci.yml:10  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/tool:$TAG -> -  # $REG/tool:$TAG
+pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 0
+--- stderr
+pin-toolkit: note: project .: group none; repo .pin-toolkit.toml
+pin-toolkit: note: .gitlab-ci.yml:5: $REG not resolved (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))
+pin-toolkit: note: .gitlab-ci.yml:6: $TAG not resolved (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))
+pin-toolkit: summary: 2 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: follow: 2 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:8, .gitlab-ci.yml:10
+--- requests
+
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

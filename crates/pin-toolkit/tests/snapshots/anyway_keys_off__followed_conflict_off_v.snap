@@ -1,0 +1,21 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit -v --gitlab-host gitlab.example.com --api-includes
+exit 1
+--- stdout
+.gitlab-ci.yml:5  gitlab-ci:image  unresolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:5), registry.example.com/teama-docker-dev-local/tool:$TAG (.gitlab-ci.yml:7))  registry.example.com/teama-docker-dev-local/app:$TAG -> -  # registry.example.com/teama-docker-dev-local/app:$TAG
+pinned: 0, ok: 0, updated: 0, skipped: 0, unresolved: 1
+--- stderr
+pin-toolkit: note: project .: group none; repo .pin-toolkit.toml
+pin-toolkit: note: .gitlab-ci.yml:5: $TAG not resolved ($TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:5), registry.example.com/teama-docker-dev-local/tool:$TAG (.gitlab-ci.yml:7))
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:5
+--- requests
+GET /gitlab/projects/teama%2Fci-lib/repository/files/tag.yml/raw
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

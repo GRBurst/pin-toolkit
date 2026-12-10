@@ -1,0 +1,5 @@
+include:
+  - project: teama/ci-lib
+    file: tag.yml
+app:
+  image: registry.example.com/teama-docker-dev-local/app:$TAG

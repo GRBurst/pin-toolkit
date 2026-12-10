@@ -1,0 +1,2 @@
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

@@ -1,0 +1,25 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit -v --gitlab-host gitlab.example.com
+exit 0
+--- stdout
+.gitlab-ci.yml:9  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/app:$TAG -> -  # $REG/app:$TAG
+.gitlab-ci.yml:11  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/tool:$T2 -> -  # $REG/tool:$T2
+.gitlab-ci.yml:13  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $REG/lit:1.0 -> -  # $REG/lit:1.0
+pinned: 0, ok: 0, updated: 0, skipped: 3, unresolved: 0
+--- stderr
+pin-toolkit: note: project .: group none; repo .pin-toolkit.toml
+pin-toolkit: note: .gitlab-ci.yml:5: $REG not resolved (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))
+pin-toolkit: note: .gitlab-ci.yml:6: $TAG not resolved (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))
+pin-toolkit: note: .gitlab-ci.yml:7: $T2 not resolved (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))
+pin-toolkit: summary: 3 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: follow: 3 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:9, .gitlab-ci.yml:11, .gitlab-ci.yml:13
+--- requests
+
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

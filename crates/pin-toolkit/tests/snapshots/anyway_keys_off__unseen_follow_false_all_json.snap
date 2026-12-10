@@ -1,0 +1,103 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit --json --gitlab-host gitlab.example.com --no-follow
+exit 0
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 9,
+      "reference": "$REG/app:$TAG",
+      "old": "$REG/app:$TAG",
+      "new": null,
+      "status": "skipped",
+      "reason": "include teama/ci-lib:lib.yml is not followed (follow = false)",
+      "reason_class": "follow"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 11,
+      "reference": "$REG/tool:$T2",
+      "old": "$REG/tool:$T2",
+      "new": null,
+      "status": "skipped",
+      "reason": "include teama/ci-lib:lib.yml is not followed (follow = false)",
+      "reason_class": "follow"
+    },
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 13,
+      "reference": "$REG/lit:1.0",
+      "old": "$REG/lit:1.0",
+      "new": null,
+      "status": "skipped",
+      "reason": "include teama/ci-lib:lib.yml is not followed (follow = false)",
+      "reason_class": "follow"
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 3,
+    "unresolved": 0
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 3,
+        "unresolved": 0
+      },
+      "errors": []
+    },
+    "helm": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": ".pin-toolkit.toml",
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 3,
+        "unresolved": 0
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 3 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: follow: 3 skipped (an include could not be read, is not followed, or needs a remote read that is off): .gitlab-ci.yml:9, .gitlab-ci.yml:11, .gitlab-ci.yml:13
+--- requests
+
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

@@ -1,0 +1,3 @@
+version = 1
+[pin.resolve-anyway]
+different-artifacts-match = "TAG"

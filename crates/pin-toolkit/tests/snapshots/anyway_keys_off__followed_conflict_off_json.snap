@@ -1,0 +1,89 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit --json --gitlab-host gitlab.example.com --api-includes
+exit 1
+--- stdout
+{
+  "schema_version": 1,
+  "results": [
+    {
+      "plugin": "gitlab-ci",
+      "kind": "image",
+      "file": ".gitlab-ci.yml",
+      "line": 5,
+      "reference": "registry.example.com/teama-docker-dev-local/app:$TAG",
+      "old": "registry.example.com/teama-docker-dev-local/app:$TAG",
+      "new": null,
+      "status": "unresolved",
+      "reason": "$TAG is used for different artifacts: registry.example.com/teama-docker-dev-local/app:$TAG (.gitlab-ci.yml:5), registry.example.com/teama-docker-dev-local/tool:$TAG (.gitlab-ci.yml:7)",
+      "reason_class": "shared",
+      "uses": [
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 5
+        },
+        {
+          "file": ".gitlab-ci.yml",
+          "line": 7
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pinned": 0,
+    "ok": 0,
+    "updated": 0,
+    "skipped": 0,
+    "unresolved": 1
+  },
+  "plugins": {
+    "gitlab-ci": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      },
+      "errors": []
+    },
+    "helm": {
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 0
+      },
+      "errors": []
+    }
+  },
+  "follow_ups": [],
+  "warnings": [],
+  "projects": [
+    {
+      "root": ".",
+      "group_files": [],
+      "repo_file": ".pin-toolkit.toml",
+      "summary": {
+        "pinned": 0,
+        "ok": 0,
+        "updated": 0,
+        "skipped": 0,
+        "unresolved": 1
+      }
+    }
+  ]
+}
+--- stderr
+pin-toolkit: summary: 0 skipped, 1 unresolved, 0 warnings
+pin-toolkit: summary: shared: 1 unresolved (a variable is also read elsewhere): .gitlab-ci.yml:5
+--- requests
+GET /gitlab/projects/teama%2Fci-lib/repository/files/tag.yml/raw
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]

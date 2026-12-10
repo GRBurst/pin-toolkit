@@ -114,7 +114,7 @@ Acceptance:
   `ProjectEnv {` literal without `..` (T3b); every fixture behind a `follow_base__`/`variables_anyway__` golden with an
   alias at an include entry (GOLD1 exceptions of T7, expected none). No production code.
   files: docs/plans/v1e1c-cases-de.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e1c-cases-de.md` · depends: —
-- [ ] V1e1c.T0b: Keys-off goldens on BA's code (plan review M2: a real byte-for-byte proof). Fixtures (§G.1):
+- [x] V1e1c.T0b: Keys-off goldens on BA's code (plan review M2: a real byte-for-byte proof). Fixtures (§G.1):
   `anyway-unseen/` (S60 main plus `lit: image: $REG/lit:1.0`; variants by `files_with`: `follow = false`, `template:`,
   script-reader, artifacts), `anyway-followed-d/` (S59), `anyway-followed-conflict/` (a followed `TAG` read for two
   artifacts). New `tests/anyway_keys_off.rs` `keys_off_goldens`: each fixture and variant under `ANYWAY_OFF`, and under

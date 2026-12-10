@@ -1,0 +1,3 @@
+version = 1
+[pin.resolve-anyway]
+followed-definition-match = "TAG"

@@ -1,0 +1,21 @@
+---
+source: crates/pin-toolkit/tests/anyway_keys_off.rs
+expression: text
+---
+$ pin-toolkit -v --gitlab-host gitlab.example.com --api-includes
+exit 0
+--- stdout
+.gitlab-ci.yml:5  gitlab-ci:image  skipped ($TAG is defined in teama/ci-lib:tag.yml, an external include (read only))  registry.example.com/teama-docker-dev-local/app:$TAG -> -  # registry.example.com/teama-docker-dev-local/app:$TAG
+pinned: 0, ok: 0, updated: 0, skipped: 1, unresolved: 0
+--- stderr
+pin-toolkit: note: project .: group none; repo .pin-toolkit.toml
+pin-toolkit: note: .gitlab-ci.yml:5: $TAG not resolved ($TAG is defined in teama/ci-lib:tag.yml, an external include (read only))
+pin-toolkit: summary: 1 skipped, 0 unresolved, 0 warnings
+pin-toolkit: summary: outside: 1 skipped (the definition is not in this run's files): .gitlab-ci.yml:5
+--- requests
+GET /gitlab/projects/teama%2Fci-lib/repository/files/tag.yml/raw
+=== .gitlab-ci.yml: unchanged
+=== .pin-toolkit.toml: unchanged
+=== config/pin-toolkit/config.toml
+version = 1
+trusted-registries = ["registry.example.com/teama-docker-dev-local"]
