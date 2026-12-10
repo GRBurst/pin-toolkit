@@ -650,6 +650,18 @@ loose project's own files, so a `true` it adds for them is gated; for the reposi
 `G` it stays a group layer and is not gated. Identity without git: (canonical `G`, no
 origin).
 
+(Changed 2026-12-09 (owner, M-G checkpoint H1).) **A loose project's chain files below the
+innermost trusted folder.** For a loose project (no `.git` on its root or on any folder
+between it and `$HOME`), every group file of its chain that lies strictly below the innermost
+`trusted-groups` entry containing its root is treated exactly like the loose project's own file
+above: group schema (trust keys allowed), owner check and CI rule as for any group file, gated
+as that loose project's repository file (§9.10), and its `sources` in the repository slot (a
+local path is a config error, as in a repository file). So an unpacked archive `G/x` gives the
+same configuration whether the run starts in `x` or in `x/sub`. Files at the innermost trusted
+folder and above it stay ordinary trusted group layers; a repository's chain is unchanged (it
+ends at the repository's `.git`, and its group files stay trusted). Between these files the
+nearest wins (§6.2), each with its own group rank.
+
 A `.pin-toolkit.toml` that meets 1–3 but fails 4 is ignored with one `trust` warning per file
 and run: ``{path}: group config ignored: {dir} is not in trusted-groups ({global config
 path})``. One that fails 6, or (rev. 5, review r4 L1) fails 4 in CI while no global config is
@@ -1589,7 +1601,12 @@ one it is the loose project's innermost group layer (PD46), and the gate still t
 **that loose project's repository file**: v₋(K) is folded without it for the loose project's
 own files, so an unpacked archive or a "Download source" tree (no `.git`) below a trusted
 folder cannot turn reads on past `ask` or `deny`. For the repositories below that folder the
-file stays an ordinary trusted group layer and is not gated.
+file stays an ordinary trusted group layer and is not gated. (Changed 2026-12-09 (owner, M-G
+checkpoint H1).) The same holds for every file of a loose project's chain strictly below the
+innermost trusted folder (§6.1), so the promise holds when the run starts in a subfolder of the
+archive too: v₋(K) is folded without all of them, they are gated together (one request, one
+line, one prompt per project, naming every such file), and the identity is the loose
+project's (canonical root, no origin).
 
 **Request.** The gate decides one request (W, H) per project: H = the hosts the widened reads
 may contact: the resolve set {primary} ∪ `gitlab-hosts` (D40) intersected with the hosts
@@ -2622,7 +2639,9 @@ followed text (`trusted-registries`, with `--send-followed-text` as the exceptio
     anyway, so this protects local runs."
   - (rev. 8.1, review r8 M2, L9, L7) Three more statements in that text: a folder without
     `.git` (an unpacked archive, a source download) below a `trusted-groups` folder counts as
-    a repository for this, and its own `.pin-toolkit.toml` is gated like a clone's; with no
+    a repository for this, and its own `.pin-toolkit.toml` is gated like a clone's (changed
+    2026-12-09, owner, M-G checkpoint H1: so is every `.pin-toolkit.toml` between the trusted
+    folder and the folder the run starts in, whichever subfolder that is); with no
     GitLab host configured, the primary is `gitlab.com`, which is a shared SaaS host, so no remote read to it is made by default (rev. 8.3, PD69); with `[hosts."gitlab.com"]
     remote-reads = true` a repository can turn on reads to it, with your `GITLAB_TOKEN` when it is set, and
     `remote-read-paths = ["your-group/"]` limits them to your own projects (PD70, recommended); an answer covers the **checkout** (its canonical root
