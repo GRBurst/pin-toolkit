@@ -767,7 +767,9 @@ Threats and answers:
   hard to predict). No owner check on `F` (argv and env are trusted, spec §7.3).
 - (rev. 4, review M4, *owner* round 5, PD44) `--global-config PATH` /
   `PIN_TOOLKIT_GLOBAL_CONFIG=PATH` (CLI wins over env): `PATH` is the global config instead
-  of the default path (`config::global_path`), in CI and outside it. It must exist (else a
+  of the default path (`config::global_path`), in CI and outside it. (Changed 2026-12-09,
+  T35e.) The env value must be an absolute path, else a config error (exit 2) naming the
+  variable, not its value; `--global-config` resolves against the cwd. It must exist (else a
   fatal error, exit 2, D43, like a missing `--config F`); no owner check (argv and env are
   trusted). **In CI** (PD33's test) the default path is not read unless named this way
   (`defaults::GLOBAL_CONFIG_IN_CI = false`); when the default file exists, one note:

@@ -119,6 +119,40 @@ async fn ci_ignores_global_config() {
     assert!(out.stdout.contains("reg.example/team"), "{}", out.stdout);
 }
 
+/// T35e (D607): `PIN_TOOLKIT_GLOBAL_CONFIG` must be an absolute path. A
+/// relative one is a config error (exit 2, nothing on stdout) naming the
+/// variable, not its value, even where the cwd holds that file, in and
+/// out of CI; `--global-config` stays relative to the cwd.
+#[tokio::test]
+async fn env_global_config_must_be_absolute() {
+    let (_dir, home) = home_tree("env-global-absolute");
+    let repo = home.join("projects/a");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    write(
+        &repo,
+        "pin-global.toml",
+        "version = 1\nsend-followed-text = true\n",
+    );
+    let named = [("PIN_TOOLKIT_GLOBAL_CONFIG", "pin-global.toml")];
+    for ci in ["", "true"] {
+        let out = show(&repo, &[], &vars(&home, ci, &named)).await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{ci}: {}",
+            out.stderr
+        );
+        let want = "PIN_TOOLKIT_GLOBAL_CONFIG: expected an absolute path";
+        assert!(out.stderr.contains(want), "{ci}: {}", out.stderr);
+        assert!(!out.stderr.contains("pin-global"), "{ci}: {}", out.stderr);
+    }
+    let flag = ["--global-config", "pin-global.toml"];
+    let out = show(&repo, &flag, &vars(&home, "", &[])).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let read = "send-followed-text = true  # global\n";
+    assert!(out.stdout.contains(read), "{}", out.stdout);
+}
+
 /// A repository at `home/projects/app` whose file turns on a remote read
 /// (`own-path-api`, origin on `gitlab.example.com`), as `remote_gate.rs`.
 #[cfg(feature = "gitlab-ci")]

@@ -267,9 +267,19 @@ pub fn config_path(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
     get(vars, CONFIG).map(PathBuf::from)
 }
 
-/// `PIN_TOOLKIT_GLOBAL_CONFIG`, if set (PD44, D522).
-pub fn global_config_path(vars: &BTreeMap<String, String>) -> Option<PathBuf> {
-    get(vars, GLOBAL_CONFIG).map(PathBuf::from)
+/// `PIN_TOOLKIT_GLOBAL_CONFIG`, if set (PD44, D522): an absolute path,
+/// else a config error naming the variable, never its value (T35e, D607).
+/// The value outlives the cwd (a shell profile), so a relative one would
+/// make a file of whatever folder the run starts in the fully trusted
+/// global config; `--global-config` names a file per run and may be
+/// relative.
+pub fn global_config_path(vars: &BTreeMap<String, String>) -> Result<Option<PathBuf>, Fatal> {
+    match get(vars, GLOBAL_CONFIG).map(PathBuf::from) {
+        Some(path) if !path.is_absolute() => {
+            Err(Fatal(format!("{GLOBAL_CONFIG}: expected an absolute path")))
+        }
+        named => Ok(named),
+    }
 }
 
 #[cfg(test)]
@@ -943,9 +953,13 @@ mod tests {
         let bad = format!("{var}: expected true, false, 1 or 0");
         assert_eq!(one("junk"), Err(Fatal(bad)));
         let named = |v: &str| global_config_path(&vars(&[("PIN_TOOLKIT_GLOBAL_CONFIG", v)]));
-        assert_eq!(named("ci/global.toml"), Some("ci/global.toml".into()));
-        assert_eq!(named(""), None);
-        assert_eq!(global_config_path(&vars(&[(CONFIG, "x.toml")])), None);
+        assert_eq!(named("/ci/global.toml"), Ok(Some("/ci/global.toml".into())));
+        assert_eq!(named(""), Ok(None));
+        assert_eq!(global_config_path(&vars(&[(CONFIG, "x.toml")])), Ok(None));
+        // T35e (D607): relative → an error naming the variable only.
+        let relative = Fatal("PIN_TOOLKIT_GLOBAL_CONFIG: expected an absolute path".into());
+        assert_eq!(named("ci/global.toml"), Err(relative.clone()));
+        assert_eq!(named("./global.toml"), Err(relative));
         assert_eq!(
             config_path(&vars(&[("PIN_TOOLKIT_GLOBAL_CONFIG", "g.toml")])),
             None

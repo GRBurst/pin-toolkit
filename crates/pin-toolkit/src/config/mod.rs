@@ -1638,15 +1638,18 @@ pub fn load_run(p: &Process, cli: &Cli) -> Result<RunConfig, Fatal> {
 
 /// Where the run's global config comes from (P §6.5, PD44, PD68; D522,
 /// §F.7): none with `--no-config` (named files unchecked); else the file
-/// `--global-config` or else `PIN_TOOLKIT_GLOBAL_CONFIG` names (relative
-/// to the cwd; it must exist); else the default file ([`global_path`], if
+/// `--global-config` (relative to the cwd) or else
+/// `PIN_TOOLKIT_GLOBAL_CONFIG` (absolute, T35e, D607) names (it must
+/// exist); else the default file ([`global_path`], if
 /// it exists), which a CI job does not read (`GLOBAL_CONFIG_IN_CI`).
 pub fn global_source(p: &Process, cli: &Cli) -> Result<GlobalSource, Fatal> {
     if cli.opts.no_config {
         return Ok(GlobalSource::NoConfig);
     }
-    let named = (cli.opts.global_config.clone().map(|f| (f, Origin::Cli)))
-        .or_else(|| env::global_config_path(&p.env).map(|f| (f, Origin::Env)));
+    let named = match cli.opts.global_config.clone() {
+        Some(f) => Some((f, Origin::Cli)),
+        None => env::global_config_path(&p.env)?.map(|f| (f, Origin::Env)),
+    };
     if let Some((given, origin)) = named {
         let path = p.cwd.join(&given);
         std::fs::metadata(&path).map_err(|e| read_error(&e, &given))?;
