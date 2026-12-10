@@ -415,6 +415,7 @@ pub(crate) fn inputs_of(env: &ProjectEnv, sel: &Selection) -> Inputs {
         follow: env.follow,
         api_includes: env.api_includes,
         api_sources: env.api_sources,
+        unseen_include: env.unseen_include,
         ..Inputs::new(predefined::computed(&facts_of(env)))
     }
 }

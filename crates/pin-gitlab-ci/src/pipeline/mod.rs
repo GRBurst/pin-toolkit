@@ -86,6 +86,10 @@ pub struct Inputs {
     /// recorded was admitted by some route, so the include limit is its
     /// reason; off by default.
     pub api_sources: bool,
+    /// D610: case E can enable some name, so a use that only an unread
+    /// external include failed carries what the read files compose to
+    /// (`Failed.as_seen`); off by default.
+    pub unseen_include: bool,
 }
 
 impl Inputs {
@@ -99,6 +103,7 @@ impl Inputs {
             follow: true,
             api_includes: false,
             api_sources: false,
+            unseen_include: false,
         }
     }
 }
@@ -143,6 +148,10 @@ struct Built {
     cfg: Map,
     /// The first include that could not be followed (D300, D301).
     broken: Option<Skip>,
+    /// D487: case E is on and every include that could not be followed is an
+    /// external one that was not read (V §5.2).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1c.T4
+    unseen_only: bool,
     /// The first `extends` or `!reference` error of the pipeline (D315).
     pipeline_error: Option<Skip>,
     /// Files reached through a `rules:` entry, transitively (D302).
@@ -166,6 +175,14 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
     let p = merge_pipeline(loader, root, &inputs.computed, inputs.no_match);
     let pre = p.config;
     let broken = p.broken.first().map(|u| render(u, &pre));
+    let unseen_only = inputs.unseen_include
+        && !p.broken.is_empty()
+        && (p.broken.iter()).all(|b| {
+            matches!(
+                b.cause,
+                Cause::Phase(_) | Cause::FollowOff | Cause::NotFollowed
+            )
+        });
     // extends, then !reference (the first failure is found before defaults
     // are copied into jobs), then default: (D306, D315).
     let ext = extend_all(&pre);
@@ -191,6 +208,7 @@ fn build(loader: &mut Loader, inputs: &Inputs, root: &Rc<FileModel>) -> Built {
         pre,
         cfg,
         broken,
+        unseen_only,
         pipeline_error,
         conditional: p.conditional,
         shadowed: p.shadowed,
@@ -2524,5 +2542,90 @@ mod tests {
         let (cfg, _) = resolve_reached(config);
         value::steps::budget(8 * nodes);
         occur::reference_reads(&cfg, &[m]);
+    }
+
+    // --- D487: `Built.unseen_only` ---
+
+    const LIB: &str = "  - project: teama/ci-lib\n    file: build.yml\n";
+
+    fn unseen_inputs(unseen_include: bool) -> Inputs {
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
+        Inputs {
+            unseen_include,
+            ..Inputs::new(computed)
+        }
+    }
+
+    /// `Built.unseen_only` of a run file with the `include:` `entries`;
+    /// `read` is what the follow phase stored for `teama/ci-lib:build.yml`.
+    fn unseen_only(entries: &str, read: Option<Result<&str, &str>>, inputs: &Inputs) -> bool {
+        use pin_core::files::Followed;
+        use pin_core::follow::External;
+        let text = format!("include:\n{entries}build:\n  image: app:1\n");
+        let base = MemFiles::new().run(MAIN, &text).repo("here.yml", "a: 1\n");
+        let mut files = Followed::new(&base);
+        if let Some(read) = read {
+            let e = External::Project {
+                host: "gitlab.example.com".into(),
+                project: "teama/ci-lib".into(),
+                git_ref: None,
+                file: "build.yml".into(),
+            };
+            let read = read.map(Into::into).map_err(Into::into);
+            files.insert(e, false, "teama/ci-lib:build.yml", read);
+        }
+        let mut loader =
+            Loader::new(&files).with_follow(inputs.follow, inputs.api_includes, inputs.api_sources);
+        let root = loader.load(MAIN).expect("loads");
+        build(&mut loader, inputs, &root).unseen_only
+    }
+
+    #[test]
+    fn unseen_only_for_unread_externals() {
+        let on = unseen_inputs(true);
+        assert!(unseen_only(LIB, None, &on), "an unread project include");
+        let off = Inputs {
+            follow: false,
+            ..unseen_inputs(true)
+        };
+        assert!(unseen_only(LIB, None, &off), "follow = false");
+        let tpl = "  - template: Security/SAST.gitlab-ci.yml\n";
+        assert!(unseen_only(tpl, None, &on), "a template");
+        let remote = "  - remote: https://example.com/x.yml\n";
+        assert!(unseen_only(remote, None, &on), "a remote");
+        // D567: the key paths of 100 000 values at depth 200 exceed 256 MiB.
+        let deep = format!(
+            "{}k: [{}]{}",
+            "k: {".repeat(199),
+            "1,".repeat(100_000),
+            "}".repeat(199)
+        );
+        assert!(unseen_only(LIB, Some(Ok(&deep)), &on), "a too large file");
+        let tail = "could not be read (HTTP 404)";
+        assert!(unseen_only(LIB, Some(Err(tail)), &on), "a recorded tail");
+        let two = format!("{LIB}{tpl}");
+        assert!(unseen_only(&two, None, &on), "two unread externals");
+    }
+
+    #[test]
+    fn unseen_only_false_for_local_or_parse_failures() {
+        let on = unseen_inputs(true);
+        let missing = "  - local: nope.yml\n";
+        assert!(!unseen_only(missing, None, &on), "a missing local include");
+        assert!(
+            !unseen_only(LIB, Some(Ok("a: [\n")), &on),
+            "cannot be followed"
+        );
+        let both = format!("{LIB}{missing}");
+        assert!(!unseen_only(&both, None, &on), "unread plus missing local");
+        assert!(
+            !unseen_only("  - local: here.yml\n", None, &on),
+            "nothing broken"
+        );
+    }
+
+    #[test]
+    fn unseen_only_false_with_e_off() {
+        assert!(!unseen_only(LIB, None, &unseen_inputs(false)));
     }
 }

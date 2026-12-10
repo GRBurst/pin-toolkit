@@ -163,7 +163,7 @@ Acceptance:
 
 ### Lane P — the plugin sets `as_seen`; X1; tab retries (`.worktrees/v1e1c-p`; ∥ C; T4–T8; one leg)
 
-- [ ] V1e1c.T4: `Built.unseen_only` (D487 part 1; V §5.2 "the sole reason is an external include that was not read").
+- [x] V1e1c.T4: `Built.unseen_only` (D487 part 1; V §5.2 "the sole reason is an external include that was not read").
   `pipeline/mod.rs` `Inputs` (l.73–89) gains `unseen_include: bool`, set by `project.rs` `inputs_of` (l.404) from
   `env.unseen_include` (D610); `Built` (l.138–161) gains `unseen_only: bool`, set in `build` (l.165–216):
   `inputs.unseen_include`, `p.broken` non-empty and
