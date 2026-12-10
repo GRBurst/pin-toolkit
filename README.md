@@ -953,7 +953,17 @@ working as before:
    names the group files.
 7. `config check --global` checks `trusted-groups` entries by form only
    (absolute or `~/…`). Whether an entry lies below `$HOME` is checked when a
-   run reads the file. `HOME=/` counts as no home for groups.
+   run reads the file. With `HOME=/` a non-empty `trusted-groups` is a fatal
+   global config error (exit `2`).
+8. **Files below a listed folder.** For every project, git repositories
+   included, a config file strictly below the innermost `trusted-groups`
+   folder that contains it is treated like the project's own file: its trust
+   keys apply, its remote-read switches are gated by `[repo-remote-reads]`
+   (one gate line or prompt names the files), a local `sources` path in it is
+   an error, and the result is the same from any run folder. Only files in a
+   folder that is itself listed (or above one) are trusted group files; list
+   `~/projects/clientA` to trust `~/projects/clientA/.pin-toolkit.toml` for the
+   repositories below it.
 
 **Behaviour changes (V1d).** Ignore files: an in-repo `.gitignore`, `.ignore`
 or `.git/info/exclude` that is a symlink, a FIFO or device, unreadable, or
@@ -1399,8 +1409,10 @@ defaults < global < group files (outermost first) < repository < env < CLI
   your home folder (`$HOME`), no folder from it up to `$HOME` holds a `.git`,
   it is listed in `trusted-groups` or lies below a listed folder, and it
   holds a `.pin-toolkit.toml`. `$HOME/.pin-toolkit.toml` is never read.
-  Where you start inside the repository makes no difference. `HOME=/` counts
-  as no home, so no group files are read.
+  Where you start inside the repository makes no difference. With `HOME=/`
+  there is no home below which a folder can lie, so a non-empty
+  `trusted-groups` is a fatal global config error (exit `2`:
+  `{global config path}: trusted-groups[<i>] must be a folder below $HOME`).
 - **Trust.** An untrusted folder's file is skipped with one warning per run:
   `warning: {file}: group config ignored: {dir} is not in trusted-groups ({global config path})`.
   In `trusted-groups` (global file only) list folders as absolute paths or
@@ -1439,20 +1451,24 @@ defaults < global < group files (outermost first) < repository < env < CLI
   non-repository `.pin-toolkit.toml` below it, unpacked archives included,
   and their trust keys apply: a file in an archive can add
   `trusted-registries`. Trust only folders whose contents you trust.
-- **Loose trees.** In a folder with no `.git` (an unpacked archive, a jj, hg
-  or svn checkout) below a trusted folder, the files strictly below the
-  innermost trusted folder are treated like that project's own file: group
-  schema, `sources` in the repository slot (a local path there is a config
-  error), and their remote-read switches are gated like a repository's (see
-  [Remote reads](#remote-reads)). The result is the same whether you run
-  from `x` or `x/sub`. Files in the trusted folder itself, and in git
-  repositories, are unchanged.
+- **Files below a listed folder.** The rule holds for every project, git
+  repositories included. A config file strictly below the innermost
+  `trusted-groups` folder that contains its project is treated like that
+  project's own file: its trust keys apply, its remote-read switches are
+  gated by `[repo-remote-reads]` (one gate line or prompt names the files; see
+  [Remote reads](#remote-reads)), and a local `sources` path in it is an error.
+  The result is the same from any run folder, `x` or `x/sub` alike. Only a
+  file in a folder that is itself listed in `trusted-groups` (or above one)
+  is a trusted group file. So to trust `~/projects/clientA/.pin-toolkit.toml`
+  for the repositories below it, list `~/projects/clientA`. A file in a
+  listed folder itself is not gated.
 - **CI.** In CI nothing here applies unless the global file is named
   (`--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`) and the run opts in,
   with `group-config-in-ci = true` in that file, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`
   or `--group-config-in-ci`. Without a named file the run notes that group
-  configs need one. A loose root's own file is not read in CI by default,
-  as for group files.
+  configs need one. A loose project's own `.pin-toolkit.toml` is read in CI
+  as its repository file when the group rules do not apply (no named global
+  file, or no opt-in): the ordinary repository rules hold for it.
 
 > **Warning:** enable `group-config-in-ci` only on runners whose folders above
 > the checkout you control. Anyone who can write a `.pin-toolkit.toml` there
@@ -2375,14 +2391,14 @@ limits where they may go.
 
 #### Remote reads a repository turns on
 
-**Loose trees below a trusted folder.** A file of a loose project below the
-innermost `trusted-groups` folder (an unpacked archive, a jj, hg or svn
-checkout) is gated like a repository's own file, whichever folder you run
-from: its line or prompt names the files (for example
-`../.pin-toolkit.toml, .pin-toolkit.toml`), and a remembered answer is keyed
-by the folder you run from. Listing that folder itself in `trusted-groups`
-makes its own file an ordinary group layer, which is not gated. See
-[Group config](#group-config).
+**Files below a trusted folder.** A config file strictly below the innermost
+`trusted-groups` folder that contains its project is gated like the
+project's repository file, for every project, git repositories included,
+whichever folder you run from. Its line or prompt names the files (for
+example `../.pin-toolkit.toml, .pin-toolkit.toml`), and a remembered answer is
+keyed by the folder you run from. Listing that folder itself in
+`trusted-groups` makes its own file an ordinary group layer, which is not
+gated. See [Group config](#group-config).
 
 A repository's own `.pin-toolkit.toml` can switch a remote read on (`own-path-api`,
 `api-includes` and `api-sources`). Whether that applies is your decision, made in the
