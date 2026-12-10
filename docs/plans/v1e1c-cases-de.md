@@ -176,7 +176,7 @@ Acceptance:
   `unseen_include = false`). Stub: `false`. Planted: `Cause::Phase(_) | _` → the second red; the flag ignored → the
   third red. Size ≈ 18.
   files: crates/pin-gitlab-ci/src/{pipeline/mod.rs,project.rs} · verify: TG unseen_only && OPT0 · check: `grep -q 'unseen_only: bool' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: Fork A
-- [ ] V1e1c.T5: The plugin sets `as_seen` (D487; V §5.2, §5.4 step 4a "never joins" l.1060–1066, S61). `vars.rs`:
+- [x] V1e1c.T5: The plugin sets `as_seen` (D487; V §5.2, §5.4 step 4a "never joins" l.1060–1066, S61). `vars.rs`:
   `finish_seen(value, gates, unseen)` = `finish` (l.1021–1037), except when the only gate is `built.broken`,
   `unseen` holds and `value` is `Ok(c)`: `Err(Failed { reason: broken, as_seen: Some(c), .. })`. `outcome()` (l.852)
   calls it with `built.unseen_only`. The settle map (l.500–510) keeps `as_seen` only if `also_read(Ok(c))` and

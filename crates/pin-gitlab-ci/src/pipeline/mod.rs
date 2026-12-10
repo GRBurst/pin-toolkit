@@ -27,7 +27,7 @@ use pin_core::yaml::Style;
 
 use crate::vars::{
     Computed, Defs, Env, ListMemo, Scope, ScopeCtx, compose, compose_pair, def_scope, finish,
-    forwarded_bindings, global_bindings, job_scope, overlay, tail_check, typed_ref,
+    finish_seen, forwarded_bindings, global_bindings, job_scope, overlay, tail_check, typed_ref,
 };
 use crate::{COMPONENT, INCLUDE};
 use entries::{EntryUse, entry_uses};
@@ -150,7 +150,6 @@ struct Built {
     broken: Option<Skip>,
     /// D487: case E is on and every include that could not be followed is an
     /// external one that was not read (V §5.2).
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1c.T4
     unseen_only: bool,
     /// The first `extends` or `!reference` error of the pipeline (D315).
     pipeline_error: Option<Skip>,
@@ -516,7 +515,10 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
         .map(|u| Use {
             value: match out.over {
                 true => Err(over()),
-                false => clipped(tail_check(also_read(u.value, &u.at, &also), &defs)),
+                false => {
+                    let value = tail_check(also_read(u.value, &u.at, &also), &defs);
+                    clipped(value.map_err(|f| settled_seen(f, &u.at, &also, &defs)))
+                }
             },
             ..u
         })
@@ -587,6 +589,26 @@ fn also_read(
         as_seen: None,
         refused: None,
     })
+}
+
+/// D487: the `as_seen` of a failed use survives only if the composition would
+/// pass the checks an `Ok` use passes (`also_read`, `tail_check`) and reads no
+/// frozen definition (V §5.4 step 4a: E never joins what rule 2b or the
+/// context skips decide); else the use is an ordinary failure.
+fn settled_seen(
+    f: Failed,
+    at: &Site,
+    also: &HashMap<(FileId, usize), String>,
+    defs: &Defs,
+) -> Failed {
+    let Some(c) = &f.as_seen else { return f };
+    let kept = also_read(Ok(c.clone()), at, also).is_ok()
+        && tail_check(Ok(c.clone()), defs).is_ok()
+        && !defs.any_frozen(&c.defs());
+    match kept {
+        true => f,
+        false => Failed { as_seen: None, ..f },
+    }
 }
 
 /// M4 (T43): a failed use's reason, file-derived names and all, is clipped
@@ -878,7 +900,7 @@ fn outcome(
     env: &Env,
 ) -> Result<Composed, Failed> {
     let value = compose(s, scope, defs, env);
-    finish(value, gates(built, scope))
+    finish_seen(value, gates(built, scope), built.unseen_only)
 }
 
 /// The job (or top-level key) as written, before `extends` and defaults (D309).
@@ -2627,5 +2649,30 @@ mod tests {
     #[test]
     fn unseen_only_false_with_e_off() {
         assert!(!unseen_only(LIB, None, &unseen_inputs(false)));
+    }
+
+    /// D610 (plan review M2 a): with case E off no `as_seen` exists, so the
+    /// model's spend is BA's; with it on, the spend grows by the units of the
+    /// `as_seen` parts, and by nothing else.
+    #[test]
+    fn spend_counts_as_seen_only_with_e() {
+        let text = "include:\n  - project: teama/ci-lib\n    file: build.yml\n\
+                    variables:\n  TAG: \"1\"\nbuild:\n  image: app:$TAG\n";
+        let files = MemFiles::new().run(MAIN, text);
+        let spend = |on: bool| {
+            let e = evaluate(&files, &unseen_inputs(on));
+            (budget::spent(), e)
+        };
+        let ((off_spent, off), (on_spent, on)) = (spend(false), spend(true));
+        let as_seen = |e: &Evaluated| {
+            let seen = e.project.uses.iter().filter_map(|u| u.value.as_ref().err());
+            seen.filter_map(|f| f.as_seen.clone()).collect::<Vec<_>>()
+        };
+        assert!(as_seen(&off).is_empty());
+        let on = as_seen(&on);
+        assert_eq!(on.len(), 1);
+        let units = part_units(&on[0].parts);
+        assert!(units > 0);
+        assert_eq!(on_spent - off_spent, units);
     }
 }

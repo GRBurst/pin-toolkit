@@ -331,6 +331,11 @@ impl Defs {
         }
     }
 
+    /// Whether some definition of `ids` carries a frozen reason (D487).
+    pub(crate) fn any_frozen(&self, ids: &BTreeSet<DefId>) -> bool {
+        ids.iter().any(|d| self.list[d.0 as usize].frozen.is_some())
+    }
+
     /// H-1 (T45): the definitions whose value is the scalar at `site`.
     pub(crate) fn at_site(&self, site: (FileId, usize)) -> &[DefId] {
         self.sites.get(&site).map_or(&[], Vec::as_slice)
@@ -1036,6 +1041,24 @@ pub(crate) fn finish(
         as_seen: None,
         refused: None,
     })
+}
+
+/// [`finish`] for a use whose only gate is an unread external include
+/// (`unseen`, D487; V §5.2): a composed value is kept as `Failed.as_seen`.
+pub(crate) fn finish_seen(
+    value: Result<Composed, Failed>,
+    gates: [Option<&Skip>; 3],
+    unseen: bool,
+) -> Result<Composed, Failed> {
+    match (gates, value) {
+        ([Some(gate), None, None], Ok(c)) if unseen => Err(Failed {
+            reason: gate.clone(),
+            defs: c.defs(),
+            as_seen: Some(c),
+            refused: None,
+        }),
+        (gates, value) => finish(value, gates),
+    }
 }
 
 /// The text of an unsupported `$` form (D294 (3), class `policy`; rows 30–32,

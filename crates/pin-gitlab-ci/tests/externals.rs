@@ -1137,3 +1137,119 @@ fn external_ok_refused_files_pay() {
         assert_eq!(left, want);
     }
 }
+
+// --- `Failed.as_seen`, case E (V1e-1c T5; D487, D610; V §5.2, §5.4 step 4a) ---
+
+/// `inputs()` with case E on (`unseen_include`, D610).
+fn e_on() -> Inputs {
+    Inputs {
+        unseen_include: true,
+        ..inputs()
+    }
+}
+
+/// The text of `as_seen` of every failed use of `files`' model, in project
+/// order (`None`: the use has none).
+fn as_seen_of(files: &dyn ProjectFiles, inputs: &Inputs) -> Vec<Option<String>> {
+    let e = evaluate(files, inputs);
+    let failed = e.project.uses.iter().filter_map(|u| u.value.as_ref().err());
+    failed
+        .map(|f| f.as_seen.as_ref().map(pin_core::origin::Composed::text))
+        .collect()
+}
+
+/// A run file: `head` (the `include:` entries and settings), `TAG`'s
+/// definition and the `build` job reading `app:$TAG`.
+fn shaped(head: &str, tag: &str, job: &str) -> MemFiles {
+    let text = format!("{head}variables:\n  TAG: {tag}\nbuild:\n{job}  image: app:$TAG\n");
+    MemFiles::new().run(".gitlab-ci.yml", &text)
+}
+
+/// A followed `build.yml` whose key paths exceed the shared budget: depth
+/// 200, 100 000 values (D567; an alias DAG is one node per alias).
+fn too_large() -> String {
+    let open = "k: {".repeat(199);
+    format!("{open}k: [{}]{}", "1,".repeat(100_000), "}".repeat(199))
+}
+
+#[test]
+fn as_seen_set_for_unread_external_only() {
+    let some = |got: Vec<Option<String>>, row: &str| {
+        assert_eq!(got, [Some("app:1".to_owned())], "{row}");
+    };
+    let none = |got: Vec<Option<String>>, row: &str| assert_eq!(got, [None], "{row}");
+    let unread = "include:\n  - project: teama/ci-lib\n    file: build.yml\n";
+    let pipe = "include:\n  - template: Security/SAST.gitlab-ci.yml\n";
+    // The reasons the plugin sets it for (rows 43b, 43c, 63, 82).
+    some(as_seen_of(&shaped(unread, "\"1\"", ""), &e_on()), "unread");
+    let off = Inputs {
+        follow: false,
+        ..e_on()
+    };
+    some(
+        as_seen_of(&shaped(unread, "\"1\"", ""), &off),
+        "follow = false",
+    );
+    some(as_seen_of(&shaped(pipe, "\"1\"", ""), &e_on()), "template");
+    let base = shaped(unread, "\"1\"", "");
+    let mut files = Followed::new(&base);
+    let (e, label) = (project("build.yml", None), "teama/ci-lib:build.yml");
+    files.insert(e, false, label, Ok(too_large().into()));
+    some(as_seen_of(&files, &e_on()), "too large");
+    // What it is never set for (S61: E never joins).
+    let local = "include:\n  - local: nope.yml\n";
+    none(as_seen_of(&shaped(local, "\"1\"", ""), &e_on()), "local");
+    let both = format!("{unread}{}", &local["include:\n".len()..]);
+    none(
+        as_seen_of(&shaped(&both, "\"1\"", ""), &e_on()),
+        "local too",
+    );
+    let broken = "  extends: .nowhere\n";
+    none(
+        as_seen_of(&shaped(unread, "\"1\"", broken), &e_on()),
+        "extends",
+    );
+    let matrix = "  parallel:\n    matrix:\n      - TAG: [a, b]\n";
+    none(
+        as_seen_of(&shaped(unread, "\"1\"", matrix), &e_on()),
+        "matrix",
+    );
+    let rules = "  rules:\n    - if: $X\n      variables:\n        TAG: \"2\"\n";
+    none(
+        as_seen_of(&shaped(unread, "\"1\"", rules), &e_on()),
+        "rules",
+    );
+    let text = format!(
+        "{unread}  - local: cond.yml\n    rules:\n      - if: $X\nbuild:\n  image: app:$TAG\n"
+    );
+    let files = MemFiles::new().run(".gitlab-ci.yml", &text);
+    let files = files.repo("cond.yml", "variables:\n  TAG: \"1\"\n");
+    none(as_seen_of(&files, &e_on()), "frozen (conditional include)");
+    let escapes = "\"a\\x62\"";
+    none(as_seen_of(&shaped(unread, escapes, ""), &e_on()), "escapes");
+    // A computed tail: `$CI_REGISTRY_IMAGE` ends the reference.
+    let text = format!("{unread}build:\n  image: $CI_REGISTRY_IMAGE\n");
+    let computed = Computed::new()
+        .with("CI_SERVER_FQDN", Ok(SERVER.into()))
+        .with("CI_REGISTRY_IMAGE", Ok("r.example.com/g/p".into()));
+    let with = Inputs {
+        unseen_include: true,
+        ..Inputs::new(computed)
+    };
+    let files = MemFiles::new().run(".gitlab-ci.yml", &text);
+    none(as_seen_of(&files, &with), "computed tail");
+    // Every row again with E off: none (D610).
+    let rows = [
+        shaped(unread, "\"1\"", ""),
+        shaped(pipe, "\"1\"", ""),
+        shaped(local, "\"1\"", ""),
+    ];
+    for files in &rows {
+        none(as_seen_of(files, &inputs()), "E off");
+    }
+    let follow_off = Inputs {
+        follow: false,
+        ..inputs()
+    };
+    none(as_seen_of(&rows[0], &follow_off), "E off, follow = false");
+}
