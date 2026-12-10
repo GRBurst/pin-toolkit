@@ -473,7 +473,7 @@ open A3.
   file) / c⌋, c = the per-file charge measured in the test with `yaml::tree_within`), not a literal; the pass reads each file once. Wall time is §J's (P5). Planted: T8's
   charge reverted → every file parsed (rows differ) → red.
   files: crates/pin-toolkit/tests/anyway_residuals.rs, crates/pin-toolkit/tests/support/mod.rs (served files, after Join A1/A2) · verify: `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn tab_retries_share_the_budget' crates/pin-toolkit/tests/anyway_residuals.rs` · depends: T28
-- [ ] V1e1c.T30: `<local>` (L2's first branch; D500). ∀ fixture and variant of `follow_api.rs` `CORPORA` and the S60
+- [x] V1e1c.T30: `<local>` (L2's first branch; D500). ∀ fixture and variant of `follow_api.rs` `CORPORA` and the S60
   fixture: every row, note and JSON reason matching `is not read \((.+)\)` has `<local>` = `no local copy` followed by
   `; ` and its remote part (no local source is read in this version, D511); every `sources` local entry adds the note
   `local paths are not read in this version`. Planted: `follow.rs` `not_allowed` (l.412) drops `no local copy; ` → red.

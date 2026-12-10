@@ -6,6 +6,8 @@ mod support;
 
 use support::{ANYWAY_ALL, Run, Served, StubOpts, assert_no_marker, run_stub_with};
 
+use std::collections::BTreeSet;
+
 static NONE: [Served; 0] = [];
 
 /// One `-v` run of `ci` under a repo config of `version = 1` and `keys`,
@@ -280,4 +282,170 @@ async fn tab_retries_share_the_budget() {
         (FILES, FILES),
         "each file once"
     );
+}
+
+// ---------------------------------------------------------------- T30
+
+const VERBOSE_CI: &str = include_str!("fixtures/verbose-notes/.gitlab-ci.yml");
+const VERBOSE_REMOTE: &str = include_str!("fixtures/verbose-notes/remote.gitlab-ci.yml");
+const VERBOSE_UNREAD: &str = include_str!("fixtures/verbose-notes/ci/unread.yml");
+const DRIFT_VARIABLES: &str = include_str!("fixtures/drift/ci-variables.yml");
+const DRIFT_COMPONENT: &str = include_str!("fixtures/drift/ci-variables-component.yml");
+const VARIABLES_OFF: &str = "version = 1\n[pin]\nrules = [{ where = \"variable\", style = \"off\" }, { where = \"variable-part\", style = \"off\" }]\n";
+const APP: &str = include_str!("fixtures/follow-api/.gitlab-ci.yml");
+const S39: &str = "include:\n  - project: teama/ci-lib\n    file: build.yml\napp:\n  image: registry.example.com/teama/app:1.0\n";
+const S40: &str = "include:\n  - template: Security/SAST.gitlab-ci.yml\napp:\n  image: $REG/x\n";
+const S44: &str = "include:\n  - project: teama/ci-templates\n    file: go.yml\nvariables:\n  GO_IMAGE: registry.example.com/teamc/golang:1.26\n";
+const S28: &str = "include:\n  - project: teama/ci-lib\n    file: vars.yml\napp:\n  image: evil.example.com/x:$T-1\n";
+const COMPONENT_LATEST: &str = "include:\n  - component: gitlab.com/g/p/c@~latest\nvariables:\n  REG: registry.example.com/teama\napp:\n  image: $REG/app:1.0\n";
+const REMOTE: &str = "include:\n  - remote: https://example.com/ci/remote.yml\nvariables:\n  REG: registry.example.com/teama\napp:\n  image: $REG/app:1.0\n";
+const UNSEEN_CI: &str = include_str!("fixtures/anyway-unseen/.gitlab-ci.yml");
+const UNSEEN_REPO: &str = include_str!("fixtures/anyway-unseen/.pin-toolkit.toml");
+const UNSEEN_GLOBAL: &str = include_str!("fixtures/anyway-unseen/global-config.toml");
+
+/// `follow_api.rs`'s `CORPORA` (its names and files) and the S60 fixture:
+/// (name, files, project folders).
+type Corpus = (
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+    Vec<&'static str>,
+);
+
+fn corpora() -> Vec<Corpus> {
+    vec![
+        (
+            "verbose_notes",
+            vec![
+                (".gitlab-ci.yml", VERBOSE_CI),
+                ("remote.gitlab-ci.yml", VERBOSE_REMOTE),
+                ("ci/unread.yml", VERBOSE_UNREAD),
+            ],
+            vec![],
+        ),
+        (
+            "drift",
+            vec![
+                ("p3/.gitlab-ci.yml", DRIFT_VARIABLES),
+                ("p4/.gitlab-ci.yml", DRIFT_VARIABLES),
+                ("p4/.pin-toolkit.toml", VARIABLES_OFF),
+                ("p5/.gitlab-ci.yml", DRIFT_COMPONENT),
+            ],
+            vec!["p3", "p4", "p5"],
+        ),
+        ("s22", vec![(".gitlab-ci.yml", APP)], vec![]),
+        ("s39", vec![(".gitlab-ci.yml", S39)], vec![]),
+        ("s40", vec![(".gitlab-ci.yml", S40)], vec![]),
+        ("s44", vec![(".gitlab-ci.yml", S44)], vec![]),
+        ("s28", vec![(".gitlab-ci.yml", S28)], vec![]),
+        (
+            "component_latest",
+            vec![(".gitlab-ci.yml", COMPONENT_LATEST)],
+            vec![],
+        ),
+        ("remote", vec![(".gitlab-ci.yml", REMOTE)], vec![]),
+        (
+            "s60",
+            vec![
+                (".gitlab-ci.yml", UNSEEN_CI),
+                (".pin-toolkit.toml", UNSEEN_REPO),
+            ],
+            vec![],
+        ),
+    ]
+}
+
+/// One run of a corpus (`-v`, `extra` flags, the S60 global config unless
+/// `global` says otherwise); every text the run printed.
+async fn corpus_run(c: &Corpus, extra: &[&str], global: &str) -> String {
+    let (name, files, repos) = c;
+    let mut argv = vec!["pin-toolkit", "-v"];
+    argv.extend_from_slice(extra);
+    let opts = StubOpts {
+        global: Some(global),
+        ..StubOpts::default()
+    };
+    let run = run_stub_with(
+        &format!("res-local-{name}"),
+        files,
+        repos,
+        &NONE,
+        &argv,
+        &opts,
+    )
+    .await;
+    assert_no_marker(&run);
+    format!("{}\n{}", run.out.stdout, run.out.stderr)
+}
+
+/// Every `is not read (<local>; <remote>)` reason in `text`.
+fn not_read_reasons(text: &str) -> Vec<String> {
+    let re = regex::Regex::new(r"is not read \(([^()]+)\)").unwrap();
+    re.captures_iter(text).map(|c| c[1].to_string()).collect()
+}
+
+/// `<local>` (V §6.1 L2, D500, D511): no local source is read in this
+/// version, so every `… is not read (<why>)` — row, note or JSON reason —
+/// says `no local copy; ` and then its remote part; and a `sources` entry
+/// that is a local path adds the note `local paths are not read in this
+/// version`. Over every corpus of `follow_api.rs` and the S60 fixture, with
+/// the switch off, with remote reads off for the host, and as JSON.
+#[tokio::test]
+async fn local_reason_is_no_local_copy() {
+    let host = ["--gitlab-host", "gitlab.example.com"];
+    let with_api = ["--gitlab-host", "gitlab.example.com", "--api-includes"];
+    let no_reads =
+        "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = false\n";
+    let all = corpora();
+    let mut texts = Vec::new();
+    for c in &all {
+        texts.push((c.0, corpus_run(c, &host, UNSEEN_GLOBAL).await));
+    }
+    for c in all.iter().filter(|c| matches!(c.0, "s22" | "s39")) {
+        texts.push((c.0, corpus_run(c, &with_api, no_reads).await));
+    }
+    for c in all.iter().filter(|c| matches!(c.0, "s22" | "s60")) {
+        let mut flags = host.to_vec();
+        flags.push("--json");
+        texts.push((c.0, corpus_run(c, &flags, UNSEEN_GLOBAL).await));
+    }
+    let mut remote_parts = BTreeSet::new();
+    for (name, text) in &texts {
+        for why in not_read_reasons(text) {
+            let Some(rest) = why.strip_prefix("no local copy; ") else {
+                panic!("{name}: `is not read ({why})` has no `no local copy; `\n{text}");
+            };
+            assert!(!rest.is_empty(), "{name}: {why}");
+            remote_parts.insert(rest.to_string());
+        }
+    }
+    // not vacuous: the switch's reason and a host's reason are both seen
+    assert!(
+        remote_parts.contains("api-includes = false"),
+        "{remote_parts:?}"
+    );
+    assert!(
+        remote_parts.contains("remote reads to gitlab.example.com are not allowed"),
+        "{remote_parts:?}"
+    );
+    let json: Vec<_> = texts
+        .iter()
+        .filter(|(_, t)| t.trim_start().starts_with('{'))
+        .collect();
+    assert!(
+        json.iter()
+            .all(|(_, t)| t.contains("no local copy; ") || !t.contains("is not read")),
+        "JSON reasons"
+    );
+
+    let s22 = all.iter().find(|c| c.0 == "s22").unwrap();
+    let local = "version = 1\n[hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"/some/local\"\n";
+    let flags = [
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-sources",
+        "--api-includes",
+    ];
+    let text = corpus_run(s22, &flags, local).await;
+    let note = "sources entry teama/ci-lib (global config) is not used (local paths are not read in this version)";
+    assert!(text.contains(note), "{text}");
 }
