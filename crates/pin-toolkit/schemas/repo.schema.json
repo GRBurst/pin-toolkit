@@ -629,7 +629,7 @@
         },
         "followed-definition": {
           "default": false,
-          "description": "Resolve anyway, case D (followed definition): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
+          "description": "Resolve anyway, case D (followed definition): pin a variable's uses at their use sites for every name (repository file only)",
           "type": "boolean",
           "x-pin-class": "none",
           "x-pin-flags": [],
@@ -641,7 +641,7 @@
         },
         "followed-definition-match": {
           "default": "",
-          "description": "Resolve anyway, case D (followed definition): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
+          "description": "Resolve anyway, case D (followed definition): the names this whole-name, case-sensitive regex matches; empty = none",
           "type": "string",
           "x-pin-class": "none",
           "x-pin-flags": [],
@@ -701,7 +701,7 @@
         },
         "unseen-include": {
           "default": false,
-          "description": "Resolve anyway, case E (unseen include): pin a variable's uses at their use sites for every name (parsed and shown; inert until V1e-1) (repository file only)",
+          "description": "Resolve anyway, case E (unseen include): pin a variable's uses at their use sites for every name (repository file only)",
           "type": "boolean",
           "x-pin-class": "none",
           "x-pin-flags": [],
@@ -713,7 +713,7 @@
         },
         "unseen-include-match": {
           "default": "",
-          "description": "Resolve anyway, case E (unseen include): the names this whole-name, case-sensitive regex matches; empty = none (parsed and shown; inert until V1e-1)",
+          "description": "Resolve anyway, case E (unseen include): the names this whole-name, case-sensitive regex matches; empty = none",
           "type": "string",
           "x-pin-class": "none",
           "x-pin-flags": [],

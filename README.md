@@ -1105,6 +1105,57 @@ control them arrive in this version. What a run prints changes:
   `gitlab-hosts` without a prompt, as `api-includes` does. The hosts stay
   bounded by the global remote-reads list.
 
+**Behaviour changes (V1e-1c).** Resolve anyway cases D and E are live.
+With every `[pin.resolve-anyway]` key off, a run changes in two ways only:
+the rows of the first item below, and the tab-retry charge of the last item.
+What else a run prints changes:
+
+- **Case D (a definition in a followed file).** With `followed-definition`
+  on, or a name matching its `-match`, a use of such a variable is pinned at
+  its own line (`…:$TAG@sha256:<digest>  # <tag>`) when the destination is
+  trusted. The definition is never written. Otherwise the use keeps its
+  `$TAG is defined in <label>, an external include (read only)` row, and
+  no request is sent. With D off, that row stays as before.
+- **Case E (an include that is not read).** With `unseen-include` on, a use
+  whose only failure is an unread external include, and whose every variable
+  matches, joins its group. When every outcome is enabled, it is pinned at its
+  own line from the files that were read; otherwise it keeps its `include …
+  is not read (…)` row. A pin under E is checked against the text the run
+  saw (the composition of the use), not against the failure. A literal use
+  site pin (`image: $REG/lit:1.0@sha256:…`) carries no `# <tag>` comment. A use
+  that reads no variable is pinned under `unseen-include = true` only, never
+  under a name pattern. An `ignore` pattern that matches such a use hides its
+  `include … is not read` row; the user's choice.
+- **E rerun and D rerun.** An E rerun row carries the resolved-anyway suffix
+  (`ok (resolved anyway: unseen-include; …)`); a D rerun row has none.
+  The suffix lists at most three names, then `… +n more`.
+- **A site group without a representative.** When the lent uses of a site
+  group have no representative, the group shows the leak-guard row (`skipped
+  (text from <label> would be sent to …; leak guard …)`), not the `not read`
+  reason. The use gets one row, and no `not read` row is shown for it.
+- **Different artifacts and other readers.** With `different-artifacts` or
+  `other-readers` on, and a conflict for a name defined in a followed file
+  while `followed-definition` is off, the row is `skipped ($X is defined in
+  <label>, an external include (read only))`, not `unresolved`. Its exit is
+  `0`, not `1`.
+- **First blocking site.** A group cleared by its sites names the first
+  blocking site in file order: `resolved anyway needs <file>:<line> to hold
+  no definition's value`, or `resolved anyway needs every use at <file>:<line>
+  to be resolved anyway`. That site may not be the root cause; the text says
+  which uses must be resolved anyway as well. The status is the step-4 row's:
+  a conflict stays `unresolved`.
+- **Not written.** A token not written because another image on its line is
+  refused says `not written: another image on this line is refused (<reason>)`.
+  The refused image keeps its own row.
+- **Aliases at include entries.** Every alias at an include entry (`- *e`,
+  `project:`, `ref:`, `<<:`) and `component: *c` gets its own row, `skipped (no
+  editable position: the value comes from an anchor or !reference)`, also in
+  a default run. Before, it had no row.
+- **Tab retries.** A failed YAML walk charges the bytes it parsed to the
+  pass's shared tab-retry budget (64 MiB). A run changes only at that budget's
+  edge: a pipeline of many slow-to-parse followed files ends sooner, with
+  `could not be read (…)` rows.
+
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
 include whose host, project or ref is a variable) used to be skipped
@@ -1150,8 +1201,9 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
 - **Resolve anyway (opt-in).** A variable whose pin would change what another
   reader pulls is skipped by default. A repository turns a case on in
   [`[pin.resolve-anyway]`](#resolve-anyway): case A (one variable, several
-  artifacts), case B (a script or a push also reads it) or case C (its
-  definition is in a file outside the run). The pin then goes to each use
+  artifacts), case B (a script or a push also reads it), case C (its
+  definition is in a file outside the run), case D (its definition is in a
+  followed file) or case E (an include is not read). The pin then goes to each use
   site and keeps the variable: `image: reg/app:$TAG` becomes
   `image: reg/app:$TAG@sha256:<digest>  # 2.4.1`. The definition is never
   written, so every other reader keeps its value. The row is `pinned`, with
@@ -2690,8 +2742,8 @@ Some bounds are not settings, on purpose:
   URL is refused (a hostile server cannot loop or downgrade);
 - helper output: a credential helper's stdout is capped at 64 KiB and a
   server name at 1 KiB (untrusted text is parsed; a credential is under 1 KiB);
-- YAML: the tab-retry budget is 64 MiB (a CPU and memory guard against
-  hostile input);
+- YAML: the tab-retry budget is 64 MiB per pass, shared by its files (a CPU
+  and memory guard against hostile input);
 - the maxima `limits.tag-list-pages` 100000, `limits.tag-list-mib` and
   `limits.response-mib` 4096, `limits.project-units` 100000000, and
   `concurrency` 256 (the bounds of the
@@ -3067,9 +3119,9 @@ other-readers = false                       # case B
 other-readers-match = ""                     # empty: matches no name
 outside-run = false                         # case C
 outside-run-match = ""
-followed-definition = false                 # case D: parsed and shown, no effect yet
+followed-definition = false                 # case D: a definition in a followed file
 followed-definition-match = ""
-unseen-include = false                      # case E: parsed and shown, no effect yet
+unseen-include = false                      # case E: an include that is not read
 unseen-include-match = ""
 
 [moved-tags]
@@ -3087,6 +3139,14 @@ rules = [
   for the names it matches.
 - **Where.** Only the repository file sets these keys. A global config
   does not. Group files do not set them yet.
+- **Case D and E.** Case D pins a use of a variable defined in a followed
+  file (see Behaviour changes (V1e-1c)). Case E
+  pins a use whose only failure is an include that is not read, and every
+  variable it reads matches. Case E trusts that the unread include does not
+  redefine the matched names. The same trust covers job-level `variables:`,
+  a later include and `workflow:rules:variables`: a matched name set there
+  can make the pin wrong. Turning E off again leaves its pins unchecked;
+  remove them by hand.
 - **Left as is.** A bad regex exits `2` and names the key, not the pattern.
   The tool cannot see a value that CI/CD settings, a trigger or a dotenv file
   sets at run time, so a pin can keep an old digest. A case-B pin pulls the

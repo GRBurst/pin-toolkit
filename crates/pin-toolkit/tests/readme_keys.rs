@@ -791,3 +791,52 @@ fn readme_cited_sections_exist() {
         missing.join("\n")
     );
 }
+
+/// V1e-1c.T32: the README's "Behaviour changes (V1e-1c)" entry names cases D
+/// and E as live, and no D or E text (README example, key table, registry
+/// one-liner) still says they are "parsed and shown" or "inert until V1e-1"
+/// (plan M7; planted: restore either text → red).
+#[test]
+fn readme_behaviour_changes_v1e1c() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-1c).**")
+        .expect("V1e-1c entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n**").unwrap_or(entry.len())];
+    for phrase in [
+        "`followed-definition`",
+        "`unseen-include`",
+        "`different-artifacts`",
+        "`ignore`",
+        "`… +n more`",
+        "not read",
+        "`[pin.resolve-anyway]`",
+    ] {
+        assert!(entry.contains(phrase), "V1e-1c entry lacks {phrase}");
+    }
+    for stale in ["parsed and shown", "inert until V1e-1", "no effect yet"] {
+        for (i, line) in text.lines().enumerate() {
+            if line.contains("resolve-anyway")
+                || line.contains("followed-definition")
+                || line.contains("unseen-include")
+            {
+                assert!(
+                    !line.contains(stale),
+                    "README.md:{} still says `{stale}`",
+                    i + 1
+                );
+            }
+        }
+        for k in KEYS
+            .iter()
+            .filter(|k| k.name.starts_with("pin.resolve-anyway."))
+        {
+            assert!(
+                !k.doc.contains(stale),
+                "{} doc still says `{stale}`",
+                k.name
+            );
+        }
+    }
+}

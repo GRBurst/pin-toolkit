@@ -488,7 +488,7 @@ open A3.
   `vars.rs` `finish_seen` and tests (grep); `assert_no_marker` call counts per new test file ≥ §G.1b; every §E/§G.2 box
   ticked; log `$RD/acceptance-1.md`.
   files: docs/plans/v1e1c-cases-de.md (boxes) · verify: GATE && NIX && OPT0 && SPEC0 · check: `! grep -q '^|.*\[ \]' docs/plans/v1e1c-cases-de.md && grep -q '^|.*\[x\]' docs/plans/v1e1c-cases-de.md` · depends: Join A3, T17*, T18*
-- [ ] V1e1c.T32: README. "Behaviour changes (V1e-1c)" (§D); the `[pin.resolve-anyway]` example (l.3060–3075) and key
+- [x] V1e1c.T32: README. "Behaviour changes (V1e-1c)" (§D); the `[pin.resolve-anyway]` example (l.3060–3075) and key
   table (l.1833–1836) lose "parsed and shown, no effect yet" for D and E; case D and E paragraphs (what is pinned,
   where, the names matched, the guard); Security: E trusts that the unread include does not redefine the matched
   names — nor set them through job-level `variables:`, a later include or `workflow:rules:variables` there (plan review
