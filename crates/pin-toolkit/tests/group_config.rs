@@ -377,6 +377,47 @@ async fn config_check_group_file() {
     );
 }
 
+/// D530, final review fp3: to tell a group file, `config check FILE` reads
+/// the global config a run would read, so its errors exit 2 there too: a
+/// relative `PIN_TOOLKIT_GLOBAL_CONFIG` (the value not echoed) and a named
+/// file that is missing. `config check --global` reads no global config,
+/// so the variable does not matter to it.
+#[tokio::test]
+async fn config_check_reads_the_run_global() {
+    let (_dir, home) = home_tree("config-check-run-global");
+    let g = home.join("projects");
+    write(&g, ".pin-toolkit.toml", "version = 1\n");
+    write(&g, "pin-global.toml", "version = 1\n");
+    let check = ["config", "check", ".pin-toolkit.toml"];
+    let named = [("PIN_TOOLKIT_GLOBAL_CONFIG", "pin-global.toml")];
+    let out = run(&g, &check, &home, &named).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    let want = "pin-toolkit: PIN_TOOLKIT_GLOBAL_CONFIG: expected an absolute path\n";
+    assert_eq!(out.stderr, want);
+
+    let missing = [
+        "--global-config",
+        "missing.toml",
+        "config",
+        "check",
+        ".pin-toolkit.toml",
+    ];
+    let out = run(&g, &missing, &home, &[]).await;
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    assert!(
+        (out.stderr).contains("config file not found: missing.toml"),
+        "{}",
+        out.stderr
+    );
+
+    let global = ["config", "check", "--global", "pin-global.toml"];
+    let out = run(&g, &global, &home, &named).await;
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "pin-global.toml: ok\n", "")
+    );
+}
+
 /// D536, F2 (P §6.1): `config check --global` checks the form of the
 /// `trusted-groups` entries only: it never resolves them against `HOME`,
 /// which here does not exist.

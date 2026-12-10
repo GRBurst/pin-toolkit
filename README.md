@@ -414,8 +414,10 @@ Turn the block off with `--no-summary`, `PIN_TOOLKIT_SUMMARY=false` or
 error lines and once. `--summary` turns it on again (the last flag wins). The
 block is not printed by `config show`, `config check`, `config schema` or
 `plugins`. `config show` and `plugins` filter their warnings by the level;
-`config check` and `config schema` read no configuration, so only `-q`, `-v`
-and `--debug` apply to them (not the environment or the global file).
+`config check` and `config schema` apply no configuration, so only `-q`, `-v`
+and `--debug` apply to them (not the environment or the global file;
+`config check` reads the global file only to tell a group file, see
+[Checking a file and the schema](#checking-a-file-and-the-schema)).
 
 ### Aliases
 
@@ -2022,6 +2024,16 @@ logs. `SSL_CERT_FILE` and `SSL_CERT_DIR` are read too, see
 same rules as a run, offline: no environment or command-line layers and no
 network. `--repo` is the default. A valid file prints `FILE: ok` and exits
 `0`; an invalid one exits `2` with the message a run would give.
+
+With `--repo`, a file in a [group folder](#group-config) (in or below a
+`trusted-groups` entry, below `$HOME`, not inside a repository) is checked
+with the group schema, which allows the trust keys. To tell, the check reads
+the global file a run would read (`--global-config`,
+`PIN_TOOLKIT_GLOBAL_CONFIG`, else the default file outside CI), so an error
+there exits `2` as well: a relative `PIN_TOOLKIT_GLOBAL_CONFIG`
+(`PIN_TOOLKIT_GLOBAL_CONFIG: expected an absolute path`), a named file that
+is missing, or an invalid global file. `--global` reads no global file but
+FILE.
 
 `pin-toolkit config schema [--global|--repo]` prints the JSON Schema of the
 file. The committed copies are `crates/pin-toolkit/schemas/global.schema.json`
