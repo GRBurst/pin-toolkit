@@ -1487,8 +1487,8 @@ async fn prompt_no_identity() {
 /// PT-C26 loose (D523, D590; P §9.10 rev. 8.1 M2): a trusted loose
 /// root's own file is gated like a repository file — under `deny` its
 /// `api-includes` and `api-sources` are not applied and the warning
-/// names it; for the repository `r` below it is a group layer, never
-/// gated (no gate line).
+/// names it; for the repository `r` below it lies strictly below the
+/// innermost trusted folder, so it is gated there too (T35a, D608).
 #[tokio::test]
 async fn gate_loose_trusted_group() {
     let (_dir, home) = home_tree("gate-loose-group");
@@ -1507,12 +1507,14 @@ async fn gate_loose_trusted_group() {
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let out = run_group(&x, &["pin-toolkit", "--check"], &vars, fakes.tune()).await;
     assert!(out.code <= 1, "{}", out.stderr);
-    let want = format!(
-        "pin-toolkit: warning: project .: .pin-toolkit.toml turns on api-includes, api-sources \
-         for gitlab.example.com; {}",
-        deny_rest(&global.display().to_string())
-    );
-    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    let want = [".", "r"].map(|project| {
+        format!(
+            "pin-toolkit: warning: project {project}: .pin-toolkit.toml turns on api-includes, \
+             api-sources for gitlab.example.com; {}",
+            deny_rest(&global.display().to_string())
+        )
+    });
+    assert_eq!(gate_lines(&out.stderr), want, "{}", out.stderr);
     assert_eq!(fakes.hits().await, 0, "{}", out.stderr);
 }
 
@@ -1668,9 +1670,9 @@ async fn gate_loose_subfolder_two_files() {
     assert_eq!(sources, [want], "{}", out.stdout);
 }
 
-/// H1 boundaries (D601): a file at the innermost trusted folder or above
-/// it stays a trusted group layer (not gated, `sources` in the trusted
-/// slot), and so does every group file of a repository below `G`.
+/// H1 boundaries (D601, T35a D608): a file at the innermost trusted
+/// folder or above it stays a trusted group layer (not gated, `sources`
+/// in the trusted slot), for a loose root and a repository alike.
 #[tokio::test]
 async fn gate_loose_subfolder_boundaries() {
     let (_dir, home) = home_tree("gate-loose-sub-bounds");
@@ -1702,12 +1704,135 @@ async fn gate_loose_subfolder_boundaries() {
     let both = "trusted-groups = [\"~/projects\", \"~/projects/x\"]\n";
     global_toml(&home, &format!("{GLOBAL}{both}{DENY}"));
     not_gated(&x.join("sub"), "x listed").await;
-    // A repository below the loose tree: unchanged.
-    loose_tree(&home, DENY, LOOSE_X);
+    // A repository below `x`, `x` listed: x's file is at the innermost
+    // trusted folder (gated with only `G` listed: T35a).
     let r = x.join("r");
     std::fs::create_dir_all(r.join(".git")).unwrap();
     write(&r, ".gitlab-ci.yml", IMAGE);
-    not_gated(&r, "repository below").await;
+    not_gated(&r, "repository below, x listed").await;
+}
+
+/// T35a (D608, D601 amended, owner: option B): a `.git` entry does not
+/// lift H1's protection. For a repository too, every chain file strictly
+/// below the innermost `trusted-groups` entry is treated like a loose
+/// project's own file: gated (one line naming it, no request), its
+/// `sources` in the repository slot (`# repo`). The review's sp1 (an
+/// empty `.git` file at `x/sub`, from `x/sub` and from the archive top
+/// `x`: one file, one treatment) and sp2 (a `.git` folder at `x/mid`, run
+/// from `x/mid/sub`).
+#[tokio::test]
+async fn gate_repo_below_innermost() {
+    let (_dir, home) = home_tree("gate-repo-below");
+    let (x, global) = loose_tree(&home, DENY, LOOSE_X);
+    let rest = deny_rest(&global.display().to_string());
+    let on = "turns on api-includes, api-sources for gitlab.example.com";
+    let line = |project: &str, file: &str| {
+        format!("pin-toolkit: warning: project {project}: {file} {on}; {rest}")
+    };
+    let sub = x.join("sub");
+    std::fs::write(sub.join(".git"), "").unwrap();
+    let (out, hits) = run_home(&sub, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = [line(".", "../.pin-toolkit.toml")];
+    assert_eq!(gate_lines(&out.stderr), want, "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+    let (out, _) = run_home(&sub, &["config", "show", "--origin"], &home).await;
+    let repo = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # repo"#;
+    let keys = probe_keys(&out.stdout);
+    assert!(keys.iter().any(|k| k == repo), "{}", out.stdout);
+
+    let (out, hits) = run_home(&x, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = [
+        line(".", ".pin-toolkit.toml"),
+        line("sub", ".pin-toolkit.toml"),
+    ];
+    assert_eq!(gate_lines(&out.stderr), want, "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+
+    std::fs::remove_file(sub.join(".git")).unwrap();
+    write(&x, "mid/sub/.gitlab-ci.yml", IMAGE);
+    std::fs::create_dir(x.join("mid/.git")).unwrap();
+    let (out, hits) = run_home(&x.join("mid/sub"), &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = [line("..", "../../.pin-toolkit.toml")];
+    assert_eq!(gate_lines(&out.stderr), want, "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+}
+
+/// T35a (D608): the review's sp8. `x/sub` is a nested repository with an
+/// origin, and x's file widens `own-path-api` with a `whose` rule: under
+/// `deny` it is gated (a line naming it, no projects-API request), from
+/// `x/sub` and from the archive top `x`.
+#[tokio::test]
+async fn gate_nested_repo_own_path_api() {
+    let (_dir, home) = home_tree("gate-nested-repo");
+    let (x, global) = loose_tree(&home, DENY, REPO);
+    let sub = x.join("sub");
+    std::fs::create_dir_all(sub.join(".git")).unwrap();
+    origin(&sub, ORIGIN);
+    let rest = deny_rest(&global.display().to_string());
+    for (cwd, project, file) in [
+        (&sub, ".", "../.pin-toolkit.toml"),
+        (&x, "sub", ".pin-toolkit.toml"),
+    ] {
+        let (out, hits) = run_home(cwd, &["--check"], &home).await;
+        assert!(out.code <= 1, "{project}: {}", out.stderr);
+        let want = format!(
+            "pin-toolkit: warning: project {project}: {file} turns on own-path-api for \
+             gitlab.example.com; {rest}"
+        );
+        let lines = gate_lines(&out.stderr);
+        assert!(lines.contains(&want), "{project}: {}", out.stderr);
+        assert_eq!(hits, 0, "{project}: {}", out.stderr);
+    }
+}
+
+/// T35a (D608): a client folder's file below the only listed folder
+/// `~/projects` is gated for the repository `clientA/r`; listing
+/// `~/projects/clientA` as well trusts it (not gated, `# group`).
+#[tokio::test]
+async fn gate_client_folder_file() {
+    let (_dir, home) = home_tree("gate-client-folder");
+    let client = home.join("projects/clientA");
+    write(&client, ".pin-toolkit.toml", LOOSE_X);
+    let r = client.join("r");
+    std::fs::create_dir_all(r.join(".git")).unwrap();
+    write(&r, ".gitlab-ci.yml", IMAGE);
+    let show = ["config", "show", "--origin"];
+    let sources = |slot: &str| {
+        format!(r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # {slot}"#)
+    };
+    let one = "trusted-groups = [\"~/projects\"]\n";
+    let global = global_toml(&home, &format!("{GLOBAL}{one}{DENY}"));
+    let (out, hits) = run_home(&r, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let want = format!(
+        "pin-toolkit: warning: project .: ../.pin-toolkit.toml turns on api-includes, \
+         api-sources for gitlab.example.com; {}",
+        deny_rest(&global.display().to_string())
+    );
+    assert_eq!(gate_lines(&out.stderr), [want], "{}", out.stderr);
+    assert_eq!(hits, 0, "{}", out.stderr);
+    let (out, _) = run_home(&r, &show, &home).await;
+    assert!(
+        probe_keys(&out.stdout).contains(&sources("repo")),
+        "{}",
+        out.stdout
+    );
+
+    let both = "trusted-groups = [\"~/projects\", \"~/projects/clientA\"]\n";
+    global_toml(&home, &format!("{GLOBAL}{both}{DENY}"));
+    let (out, _) = run_home(&r, &["--check"], &home).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let none = Vec::<String>::new();
+    assert_eq!(gate_lines(&out.stderr), none, "{}", out.stderr);
+    let (out, _) = run_home(&r, &show, &home).await;
+    assert!(
+        probe_keys(&out.stdout).contains(&sources("group")),
+        "{}",
+        out.stdout
+    );
 }
 
 /// T35c (D605, D523 amended): listing the loose root `x` itself in

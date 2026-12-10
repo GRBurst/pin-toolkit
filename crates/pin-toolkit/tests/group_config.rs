@@ -16,6 +16,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// A global config trusting `~/projects` (G).
 const TRUSTED: &str = "version = 1\ntrusted-groups = [\"~/projects\"]\n";
+/// Nested trusted groups `~/projects` and `~/projects/g`, both listed: a
+/// file below the innermost entry would be the repository's own, gated
+/// (T35a, D608).
+const NESTED: &str = "version = 1\ntrusted-groups = [\"~/projects\", \"~/projects/g\"]\n";
 /// A group or repository file setting `pin.style`.
 fn style(s: &str) -> String {
     format!("version = 1\n[pin]\nstyle = \"{s}\"\n")
@@ -421,7 +425,7 @@ async fn config_check_global_form_only() {
 #[tokio::test]
 async fn inner_group_wins() {
     let (_dir, home) = home_tree("inner-group-wins");
-    global_toml(&home, TRUSTED);
+    global_toml(&home, NESTED);
     let h = home.join("projects");
     let g = h.join("g");
     let rule = "[[pin.rules]]\nwhose = \"third-party\"\nstyle = \"off\"\n";
@@ -921,7 +925,7 @@ async fn no_config_and_config_flag() {
 #[tokio::test]
 async fn config_show_group_origin() {
     let (_dir, home) = home_tree("show-group-origin");
-    global_toml(&home, TRUSTED);
+    global_toml(&home, NESTED);
     let h = home.join("projects");
     let g = h.join("g");
     let body = "[plugins.gitlab-ci]\nfollow = false\n";
@@ -1085,7 +1089,7 @@ async fn nearer_list_replaces() {
 #[tokio::test]
 async fn walk_start_irrelevant() {
     let (_dir, home) = home_tree("walk-start-irrelevant");
-    global_toml(&home, TRUSTED);
+    global_toml(&home, NESTED);
     let h = home.join("projects");
     let g = h.join("g");
     write(&h, ".pin-toolkit.toml", &style("off"));

@@ -382,8 +382,8 @@ impl Effective {
 
     /// [`Effective::fold`] where the `sources` of the layers in `repo_at`
     /// take the repository slot whatever their origin: the gated root
-    /// file, a loose project's own files in a trusted group (D592, PD46,
-    /// D601).
+    /// file, a project's own group files in a trusted group (D592, PD46,
+    /// D601, D608).
     pub fn fold_at(layers: &[Layer], repo_at: Range<usize>) -> Self {
         let mut acc = Layer::default();
         for l in layers {
@@ -1096,8 +1096,9 @@ pub struct Loaded {
     pub group_dropped: Vec<String>,
     /// The indices in `layers` of the layers the remote-read gate treats
     /// as the repository file, empty for none: a discovered root file
-    /// (D523), or a loose project's own group files (PD46, D601): its root
-    /// file and the files strictly below the innermost trusted folder.
+    /// (D523), or a project's own group files (PD46, D601): a loose root's
+    /// file and, for every project, the files strictly below the innermost
+    /// trusted folder (T35a, D608).
     /// Always the innermost file layers (D602).
     pub gated: Range<usize>,
 }
@@ -1442,7 +1443,7 @@ pub fn repo_lenient_strict(loaded: &Loaded) -> Option<(String, String)> {
         .find(|(_, (_, l))| sets(l));
     let file = match decides {
         Some((_, (Origin::Repo, _))) => loaded.repo_file.clone(),
-        // L3 (D592, D601): a loose project's own files are the repository layer.
+        // L3 (D592, D601, D608): a project's own group files are the repository layer.
         Some((i, (Origin::Group, _))) if loaded.gated.contains(&i) => {
             loaded.file_of(i).map(str::to_string)
         }
@@ -1822,9 +1823,11 @@ pub fn load_project(
     let mut layers = Vec::with_capacity(4 + groups.layers.len());
     layers.extend(run.global.clone().map(|l| (Origin::Global, l)));
     layers.extend(groups.layers.into_iter().map(|l| (Origin::Group, l)));
-    // A loose project's own group files, the innermost group layers, else
-    // a discovered root file, are gated and hold the repository `sources`
-    // slot (D523, D592, D601); a named file never is (PD12).
+    // The project's own group files (strictly below the innermost trusted
+    // folder, any project, T35a D608; a loose root's file), the innermost
+    // group layers, and a discovered root file are gated and hold the
+    // repository `sources` slot (D523, D592, D601); a named file never is
+    // (PD12).
     let own = layers.len() - groups.own;
     layers.extend(repo.map(|(_, l)| (Origin::Repo, l.tagged(Origin::Repo))));
     let gated = match run.named {
@@ -1871,8 +1874,8 @@ struct Groups {
     /// lists the root itself, T35c) or skipped; either way not the
     /// repository layer.
     root_taken: bool,
-    /// How many of the last `layers` are the loose project's own files
-    /// (the chain's `inner` and `loose`, D601).
+    /// How many of the last `layers` are the project's own group files
+    /// (the chain's `inner` and `loose`, D601, D608).
     own: usize,
 }
 
@@ -1882,10 +1885,10 @@ struct Groups {
 /// link swapped in later is refused), whose files are read unless
 /// `--config` names the repository file. Each file goes through the
 /// checked opener; a refused or unreadable file is the project's config
-/// error (D520, D540). A loose project's own files (the chain's `inner`,
-/// then its root file, PD46, D601) are read last, as the innermost layers;
-/// a local `sources` path there is S27's error (D593). Files are shown
-/// relative to the canonical cwd.
+/// error (D520, D540). The project's own group files (the chain's `inner`,
+/// then a loose root's file, PD46, D601, D608) are read last, as the
+/// innermost layers; a local `sources` path there is S27's error (D593).
+/// Files are shown relative to the canonical cwd.
 fn group_layers(
     p: &Process,
     run: &RunConfig,
@@ -1940,8 +1943,8 @@ fn group_layers(
             out.layers.push(layer.tagged(Origin::Group));
         }
     }
-    // PD46, D601: the loose project's own files, group schema, in the
-    // repository slot, so S27 holds for this project (D593).
+    // PD46, D601, D608: the project's own group files, group schema, in
+    // the repository slot, so S27 holds for this project (D593).
     let loose = chain.loose.as_deref();
     let own = (chain.inner.iter().map(|f| (f.as_path(), Role::Group)))
         .chain(loose.map(|f| (f, Role::Loose)));

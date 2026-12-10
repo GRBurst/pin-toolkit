@@ -202,7 +202,7 @@ fn origin_host(o: &Remote) -> Option<String> {
 }
 
 /// The fold of `l`'s layers without the gated ones (the repository's
-/// file, or a loose project's own files, D523, D601): v₋.
+/// file, or the project's own group files, D523, D601, D608): v₋.
 pub fn v_minus(l: &Loaded) -> Effective {
     let below: Vec<Layer> = (l.layers.iter().enumerate())
         .filter(|(i, _)| !l.gated.contains(i))
