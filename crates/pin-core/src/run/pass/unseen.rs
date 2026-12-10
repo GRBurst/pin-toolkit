@@ -30,7 +30,8 @@ impl Lent {
 }
 
 /// Lends every use of `project` whose failure carries `as_seen` and whose
-/// names case E enables (D488, D489): its value becomes `Ok(as_seen)`.
+/// names case E enables (D488, D489): its value becomes `Ok(as_seen)`. A
+/// use that reads no name is lent only under the blanket key (D615).
 pub(super) fn lend<T>(ctx: &Ctx, project: &mut Project<T>) -> Lent {
     let mut lent = Lent::default();
     if project.exceeded.is_some() {
@@ -41,8 +42,10 @@ pub(super) fn lend<T>(ctx: &Ctx, project: &mut Project<T>) -> Lent {
             continue;
         };
         let Some(c) = &f.as_seen else { continue };
-        let enabled = |n: &String| ctx.policy().anyway(AnywayCase::UnseenInclude, n);
-        if !names(project, c).iter().all(enabled) {
+        let case = AnywayCase::UnseenInclude;
+        let read = names(project, c);
+        let enabled = |n: &String| ctx.policy().anyway(case, n);
+        if !read.iter().all(enabled) || (read.is_empty() && !ctx.policy().anyway_all(case)) {
             continue;
         }
         let lend = Ok(c.clone());
@@ -227,6 +230,30 @@ mod tests {
         let lent = lend(&ctx(false, "TAG"), &mut p);
         assert!(lent_uses(&lent).is_empty(), "`$T2/lib:$TAG` reads T2 too");
         assert!(p.uses.iter().all(|u| u.value.is_err()));
+    }
+
+    /// D615 (checkpoint M2): a use that reads no name (a literal-only
+    /// `image: reg/x:1.0` behind an unread include) is lent only under the
+    /// blanket key (`unseen-include = true`); a regex enables no name of
+    /// it, so it keeps its failure.
+    #[test]
+    fn lend_literal_only() {
+        let files = MemFiles::new().run("ci.yml", "lit:\n  image: reg.example.com/x:1.0\n");
+        let literal = |files: &MemFiles| {
+            let mut m = Model::over(files);
+            let at = m.site("ci.yml", "reg.example.com/x:1.0");
+            let parts = vec![m.lit(&at)];
+            m.use_unseen("image", at, "lit", why(), parts);
+            m.build()
+        };
+        let mut p = literal(&files);
+        let lent = lend(&ctx(false, ".*"), &mut p);
+        assert!(lent_uses(&lent).is_empty(), "a regex enables no name of it");
+        assert!(p.uses[0].value.is_err());
+        let mut p = literal(&files);
+        let lent = lend(&ctx(true, ""), &mut p);
+        assert_eq!(lent_uses(&lent), [0], "the blanket key lends it");
+        assert!(p.uses[0].value.is_ok());
     }
 
     /// D488: a lent use is `Ok` with its `as_seen` composition, and the

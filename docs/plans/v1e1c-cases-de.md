@@ -346,6 +346,13 @@ branches and targets.
   read `acme/go@v1.0`, `--update --api-includes`; plant `seen(.., false)` → `app`/`lit` `skipped (include acme/go@v1.0:… is
   updated to v1.1, which was not read in this run; run again)`). Guard: `unlent_or_changed_lent_use_stays_stale`.
   files: crates/pin-core/src/run/pass/post.rs, crates/pin-toolkit/tests/follow_gate.rs · verify: TC post:: && TT e_pins_survive && OPT0 · check: `grep -q 'fn lent_use_unchanged_as_seen_is_not_stale' crates/pin-core/src/run/pass/post.rs` · depends: T17, T18
+- [x] V1e1c.T17b: Fix — `lend` lends a use that reads no name only under the blanket key (D615; checkpoint M2).
+  `Policy::anyway_all(case)` (the key `true`) beside `anyway_any`; `lend` skips a name-less use unless it holds. RED:
+  unit `lend_literal_only` (literal-only VD5 use with `as_seen`: lent under `unseen-include-match = ".*"` before the
+  fix). E2e `e_literal_only_token_is_an_ordinary_pin` (`anyway_de.rs`): the M2 shape is not reachable through
+  gitlab-ci (`pipeline/uses.rs` keeps only scalars holding `$`, so `image: <reg>/plain:1.0` behind the unread include is
+  a per-file pin, never VD5, under the regex and the blanket key alike, no `resolved anyway` suffix); it locks that shape.
+  files: crates/pin-core/src/{policy/decide.rs,run/pass/unseen.rs}, crates/pin-toolkit/tests/anyway_de.rs · verify: TC lend_ && `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn lend_literal_only' crates/pin-core/src/run/pass/unseen.rs` · depends: T17a
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).
@@ -626,6 +633,7 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | D612 | With D off and A or B enabled for a name defined in a followed file, the row is row 45b's skip (the first outcome not enabled, now a case) instead of the A/B outcome; a conflict's `unresolved` (exit 1) becomes `skipped` (exit 0) | V §5.9 demands it: "the row names the first outcome that is not enabled" (VD64, S58) and D is a case (cases table); a §D and README behaviour change (plan review M2 c); keys off unchanged | keep `None` for D off (contradicts VD64 once D is a case; S58's C analogue already behaves so) |
 | D613 | No group row when every member is a restored lent use and the row is the group's `Outcome::Unseen` skip | with E off no such group forms (VD5 uses are `Err`), so only the uses' VD5 rows show; no second VD5 text at the definition (plan review L4) | the row at the definition (duplicate, misleading) |
 | D614 | Step 7 (`post::check`) compares a use that `settle` keeps lent (`unseen::settle` returns them; `Reads.lent`) by the second model's `as_seen` composition (`post.rs` `seen`) | the second model is the plugin's: the include is still unread, so it fails the use again (VD5) and every case E pin was blocked `internal: edit changes another reference` (S60 red, T15a) | lend the second model (`unseen::lend` needs `ctx`, and lending a use `settle` gave its failure back would fail it the other way); compare only failures (would accept a pin whose composition changed) |
+| D615 | `unseen::lend` lends a use that reads no name (a literal-only composition) only when E's key is `true` (`Policy::anyway_all`); a regex key never lends it | D489 says "every name … enabled": for an empty name set that is vacuous, and no name of the use was matched (checkpoint M2) | lend it under any E setting (`all` over no names; the row would say `resolved anyway: unseen-include` with no name matched) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1c)")
 

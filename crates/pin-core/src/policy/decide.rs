@@ -61,6 +61,12 @@ impl Policy {
         all || !re.is_empty()
     }
 
+    /// `case` is on for every name: its key is `true` (the blanket key;
+    /// D615: only it enables a use that reads no name).
+    pub fn anyway_all(&self, case: AnywayCase) -> bool {
+        self.anyway.setting(case).0
+    }
+
     pub fn base(&self) -> &BaseSettings {
         &self.base
     }

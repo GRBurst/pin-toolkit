@@ -237,3 +237,38 @@ async fn guard_s59b_no_request() {
     assert_eq!(rows_of(out), [row.as_str()], "{out}");
     assert_eq!(run.files[".gitlab-ci.yml"], D_CI);
 }
+
+/// D615 (V1e1c.T17b, checkpoint M2): gitlab-ci makes no use of a `$`-less
+/// image (`uses.rs` keeps scalars holding `$`), so a literal-only token
+/// behind the unread include is never VD5 and never lent: under a regex
+/// key and under the blanket key alike it is an ordinary per-file pin with
+/// no `resolved anyway` suffix. The name-less loan D615 guards
+/// (`unseen::lend_literal_only`) is reachable only through a plugin that
+/// fails such a use; this locks the gitlab-ci shape.
+#[tokio::test]
+async fn e_literal_only_token_is_an_ordinary_pin() {
+    let ci = format!("{UNSEEN_CI}plain:\n  image: {H}/plain:1.0\n");
+    let d = digest_of(&format!("{H}/plain:1.0"));
+    let pinned = format!(
+        ".gitlab-ci.yml:15  gitlab-ci:image  pinned  {H}/plain:1.0 -> {H}/plain:1.0@{d}  # {H}/plain:1.0"
+    );
+    let blanket = "version = 1\n[pin.resolve-anyway]\nunseen-include = true\n";
+    for (name, repo) in [("e-literal-regex", UNSEEN_REPO), ("e-literal-all", blanket)] {
+        let files = [(".gitlab-ci.yml", ci.as_str()), (".pin-toolkit.toml", repo)];
+        let opts = StubOpts {
+            global: Some(UNSEEN_GLOBAL),
+            ..StubOpts::default()
+        };
+        let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
+        let run = run_stub_with(name, &files, &[], &NONE, &argv, &opts).await;
+        assert_no_marker(&run);
+        let out = &run.out.stdout;
+        let rows = rows_of(out);
+        assert_eq!(rows.len(), 4, "{name}: {out}");
+        assert!(
+            rows[2].contains("$REG/lit:1.0 -> $REG/lit:1.0@"),
+            "{name}: {out}"
+        );
+        assert_eq!(rows[3], pinned, "{name}: {out}");
+    }
+}
