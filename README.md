@@ -196,6 +196,12 @@ holds the file, see [Projects](#projects)), wherever you
 run pin-toolkit; `ignore` patterns match references, not paths, so they do
 not depend on where you run it either.
 
+**Group folders.** A `.pin-toolkit.toml` in a folder above the repository
+(below your home folder, outside any repository) can configure it too, but
+only when that folder is listed in the global `trusted-groups`. Nothing
+from such a folder applies in CI unless you opt in; see
+[Group config](#group-config).
+
 ## CI image
 
 The image `ghcr.io/grburst/pin-toolkit` runs on GitLab CI. It contains the
@@ -909,6 +915,46 @@ working as before:
   `config show` lines for the mode, the entries, the state file and the notice
   about remembered answers. JSON `schema_version` stays `1`.
 
+**Behaviour changes (M-G).** Group configs, and the global file in CI.
+
+1. CI no longer reads the default global config file
+   (`$XDG_CONFIG_HOME/pin-toolkit/config.toml`). Name it with
+   `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`; a `-v` note says that
+   the default exists and was not read. Without a named file in CI there is
+   no `[hosts]`, `trusted-groups`, `[repo-remote-reads]`, trust key, or
+   verbosity, json, summary or concurrency setting from the global file.
+2. Group configs: a `.pin-toolkit.toml` in a folder above a repository,
+   below `$HOME`, outside any repository, listed in (or below an entry of)
+   `trusted-groups`, configures that repository. Inner groups beat outer ones,
+   rules included, and the repository beats the groups. An untrusted one gives
+   one warning per file and run. In CI it is ignored unless
+   `group-config-in-ci` is on and a global file is named (see
+   [Group config](#group-config)).
+3. List keys between files: the nearest file that sets `ignore`,
+   `image-paths` or `trusted-registries` replaces the list (`[]` clears);
+   the environment and the command line still add. A group's
+   `trusted-registries` replaces the global list.
+4. Refusal texts: `trusted-registries` and `trust-gitlab-registry` in a
+   repository file, `[repo-remote-reads]` in any `.pin-toolkit.toml`, and a
+   global-only key in a group file each get a class text (see
+   [Trust](#trust)).
+5. A `.pin-toolkit.toml` outside a git repository (a group file, a loose
+   folder's own file, or a folder whose `.git` another user owns) that
+   another user owns, that is a symbolic link, or that is not a regular file
+   is a config error. It exits `2` for each project that would load it; the
+   other projects run. Before, a foreign loose file was ignored with a
+   warning, and a symbolic link was followed. A non-regular file at a git
+   root is a config error too (no hang on a FIFO). `--config FILE` still
+   reads a file someone else owns. Home Manager `home.file` links are refused:
+   write group files with `home.activation` (see [Group config](#group-config)).
+6. `config show`: `# ci = true` comes first in CI; `config.global-file` shows
+   its origin (`default`, `cli`, `env`) and states; `config.group-files`
+   lists the group files read. `--json` fills `group_files`, and a `-v` note
+   names the group files.
+7. `config check --global` checks `trusted-groups` entries by form only
+   (absolute or `~/…`). Whether an entry lies below `$HOME` is checked when a
+   run reads the file. `HOME=/` counts as no home for groups.
+
 **Behaviour changes (V1d).** Ignore files: an in-repo `.gitignore`, `.ignore`
 or `.git/info/exclude` that is a symlink, a FIFO or device, unreadable, or
 larger than 1 MiB is not read. It counts as absent, and the run prints
@@ -1151,9 +1197,11 @@ The global file has a `[plugins]` table, which takes only
 
 ## Configuration
 
-Settings come from five layers, each overriding the one before:
-**defaults < global config file < repo `.pin-toolkit.toml` < env
-`PIN_TOOLKIT_*` < CLI**. The [global config file](#global-config-file)
+Settings come from these layers, each overriding the one before:
+**defaults < global config file < group `.pin-toolkit.toml` files < repo
+`.pin-toolkit.toml` < env `PIN_TOOLKIT_*` < CLI** (the group files are
+explained in [Group config](#group-config)).
+ The [global config file](#global-config-file)
 (`$XDG_CONFIG_HOME/pin-toolkit/config.toml`, else
 `$HOME/.config/pin-toolkit/config.toml`) is the per-user layer, shared by
 all of the user's repositories (the HM module generates it).
@@ -1196,7 +1244,7 @@ rules = [{ match = '^docker\.io/library/', action = "quiet" }]   # first match w
 run = true                                    # false: not run in all-plugins mode
 files = [".gitlab-ci.yml", "**/*.gitlab-ci.yml", ".gitlab/ci/**/*.yml"]   # replaces the defaults
 ignore = ["registry.example.com/legacy/*"]    # references never touched
-image-paths = ["spec.inputs.image.default"]   # more image-valued keys to pin (repo file only, see Pinning image inputs)
+image-paths = ["spec.inputs.image.default"]   # more image-valued keys to pin (repository or group file, see Pinning image inputs)
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
 [walk]
 gitignore = true                              # false: also walk git-ignored files (= --no-gitignore)
@@ -1221,8 +1269,11 @@ entry that is not a plain host (see [GitLab hosts and auth](#gitlab-hosts-and-au
 a helm `aliases` URL with credentials
 (`plugins.helm.aliases.<name>: a repository URL must not contain credentials`);
 and the **global-only** keys `hosts`, `concurrency`, `json`, `gitlab-host`, `limits`,
-`trusted-registries` and `trust-gitlab-registry`
+`trusted-groups` and `group-config-in-ci`
 (`` `hosts` is a global-only key; it is not allowed in a repository config ``).
+`trusted-registries` and `trust-gitlab-registry` are refused in a repository
+file too (`` `trusted-registries` is not allowed in a repository config ``);
+a group file may set them.
 A repository cannot set the primary GitLab host or the output format:
 `gitlab-host` and `json` are global-only (exit `2`); `--dry-run`, `--check`,
 `--only` and `--skip` have no file key.
@@ -1257,7 +1308,7 @@ layer. A missing file is simply no
 layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
-The file may set only `version`, `json`, `concurrency`, `gitlab-host`, `trusted-registries`, `trust-gitlab-registry` and `own-path-api`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
+The file may set only `version`, `json`, `concurrency`, `gitlab-host`, `trusted-registries`, `trust-gitlab-registry` and `own-path-api`, `trusted-groups` and `group-config-in-ci`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
 
 ```toml
 version = 1              # required, must be 1
@@ -1267,6 +1318,9 @@ json = true              # = --json
 trusted-registries = ["registry.example.com/shared"]   # = --trusted-registry, see Trust
 trust-gitlab-registry = false                          # see Trust
 own-path-api = false     # = --own-path-api, see Remote reads
+
+trusted-groups = ["~/projects"]      # folders whose group .pin-toolkit.toml files apply, see Group config
+group-config-in-ci = false            # CI only with a named global file, see Group config
 
 [walk]
 gitignore = false        # = --no-gitignore
@@ -1324,6 +1378,117 @@ looks like a token, or names a job-scoped CI secret (`CI_JOB_TOKEN`,
 `CI_DEPLOY_PASSWORD`; for every kind);
 and a host key that is not a plain host
 (``{file}: invalid host in hosts at line L, column C (expected name[:port])``).
+
+In CI the default global file is not read: name the file with
+`--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG` (`-v` says the default
+exists and was not read). `config show` prints `# ci = true` first in CI
+and the `config.global-file` origin: `default`, `cli`, `env`, or
+`not read in CI (PD44)`.
+
+### Group config
+
+A `.pin-toolkit.toml` in a folder above a repository configures every
+repository below it, when the folder is listed in the global `trusted-groups`.
+Such a file is a **group file**. Layers, lowest first:
+
+```
+defaults < global < group files (outermost first) < repository < env < CLI
+```
+
+- **Which folders.** A folder is a group folder when it is strictly below
+  your home folder (`$HOME`), no folder from it up to `$HOME` holds a `.git`,
+  it is listed in `trusted-groups` or lies below a listed folder, and it
+  holds a `.pin-toolkit.toml`. `$HOME/.pin-toolkit.toml` is never read.
+  Where you start inside the repository makes no difference. `HOME=/` counts
+  as no home, so no group files are read.
+- **Trust.** An untrusted folder's file is skipped with one warning per run:
+  `warning: {file}: group config ignored: {dir} is not in trusted-groups ({global config path})`.
+  In `trusted-groups` (global file only) list folders as absolute paths or
+  `~/…`, each strictly below `$HOME`. A relative entry is a form error
+  (`config check --global` checks the form); whether an entry lies below
+  `$HOME` is checked when a run reads the file, so a folder that is missing
+  is fine.
+- **Schema.** A group file has the repository schema plus the two trust keys,
+  `trusted-registries` and `trust-gitlab-registry`. It may not set
+  `[repo-remote-reads]` (a personal setting) or a global-only key such as
+  `[hosts]`; each is refused with a class text (see [Trust](#trust)).
+- **Lists.** The nearest file that sets `ignore`, `image-paths` or
+  `trusted-registries` replaces the farther files' values; `[]` clears them.
+  The environment and the command line still add. A repository that sets
+  `ignore = []` therefore un-ignores what a group ignores:
+
+  ```toml
+  # ~/projects/.pin-toolkit.toml (group file, in trusted-groups)
+  [plugins.gitlab-ci]
+  ignore = ["registry.example.com/legacy/*"]
+
+  # ~/projects/app/.pin-toolkit.toml (repository)
+  [plugins.gitlab-ci]
+  ignore = []                       # clears the group's list here
+  ```
+
+- **Rules and inner groups.** Each group layer has its own rank: an inner
+  group beats an outer one, `[[pin.rules]]` included, and the repository
+  beats every group. Settings of the repository override a group's `[pin]`.
+- **Owner and symlinks.** A group file must be a regular file that you or
+  root own, not a symbolic link (the owner rule of
+  [Who may configure a project](#projects)). A file that fails is a config
+  error of every project that would load it (exit `2` for those projects;
+  the others run).
+- **Trusted folders trust their files.** A trusted folder trusts every
+  non-repository `.pin-toolkit.toml` below it, unpacked archives included,
+  and their trust keys apply: a file in an archive can add
+  `trusted-registries`. Trust only folders whose contents you trust.
+- **Loose trees.** In a folder with no `.git` (an unpacked archive, a jj, hg
+  or svn checkout) below a trusted folder, the files strictly below the
+  innermost trusted folder are treated like that project's own file: group
+  schema, `sources` in the repository slot (a local path there is a config
+  error), and their remote-read switches are gated like a repository's (see
+  [Remote reads](#remote-reads)). The result is the same whether you run
+  from `x` or `x/sub`. Files in the trusted folder itself, and in git
+  repositories, are unchanged.
+- **CI.** In CI nothing here applies unless the global file is named
+  (`--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`) and the run opts in,
+  with `group-config-in-ci = true` in that file, `PIN_TOOLKIT_GROUP_CONFIG_IN_CI=true`
+  or `--group-config-in-ci`. Without a named file the run notes that group
+  configs need one. A loose root's own file is not read in CI by default,
+  as for group files.
+
+> **Warning:** enable `group-config-in-ci` only on runners whose folders above
+> the checkout you control. Anyone who can write a `.pin-toolkit.toml` there
+> configures your CI runs, trusted registries included.
+
+A recipe for a CI job (the global file is only the user's own settings
+for the job, `[hosts]` included):
+
+```yaml
+variables:
+  PIN_TOOLKIT_GLOBAL_CONFIG: $CI_PROJECT_DIR/ci/pin-global.toml
+```
+
+A file named this way in the checkout is the fully trusted global layer
+(`[hosts]` token bindings): in GitLab it is as trusted as the job script.
+Prefer a protected File-type CI variable that holds the file.
+
+**Home Manager.** `home.file` makes links into `/nix/store`, which are
+refused (a symbolic link). Write a group file with `home.activation`:
+
+```nix
+home.activation.pinToolkitGroup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  install -m 0644 ${groupFile} "$HOME/projects/.pin-toolkit.toml"
+'';
+```
+
+**Residual risks.** (1) The owner check opens the file after it canonicalises
+the path; a race between the two steps is possible (the `open_canonical`
+fallback, documented). (2) A `.git` planted in a group folder ends the chain
+silently; the chain has no owner check on `.git` entries. (3) A `trusted-groups`
+entry that is a symbolic link out of `$HOME` (`~/work -> /data/work`) is a
+fatal config error.
+
+`config show` lists the group files read for the project in
+`config.group-files`, outermost first; `--origin` labels their values `group`,
+and `-v` names them.
 
 ### Pinning policy
 
@@ -1443,18 +1608,21 @@ style = "off"                       # never touch project includes
 
 `pin-toolkit config show` prints the effective configuration of the current
 directory's [project](#projects) without walking the repository: the two
-config-file paths (or `none`; a repo file the owner rule ignores is named by
-the same warning a run prints), the
+config-file paths (`config.global-file` with its origin, `config.group-files`,
+`config.repo-file`; `none` when there is no file; a repo file the owner rule
+refuses is named by the same error a run prints; in CI the first line is
+`# ci = true`), the
 scalar settings, every plugin's settings (defaults included for
 compiled-in plugins; only set keys for plugins not in this build) and
 the `[hosts]` bindings. It prints environment-variable *names* from
 `[hosts]`, never their values.
 
 `--origin` appends the layer each value comes from — `default`,
-`global`, `repo`, `env` or `cli`; for `ignore` — the only key whose
-layers concatenate — it lists all contributing layers in layer order,
-joined by `+` (today only the repo layer can set it, so in practice
-`# repo`). `gitlab-host` shows `# env` when the primary host
+`global`, `group` (any number of group files is one `group`), `repo`, `env`
+or `cli`. For a list that the nearest file replaces (`ignore`,
+`image-paths`, `trusted-registries`) it names that file's layer and the
+environment or command-line layers that add to it, joined by `+` (for
+example `repo+cli`). `gitlab-host` shows `# env` when the primary host
 comes from `GITLAB_URI` or `CI_SERVER_HOST`. Invalid
 `CI_SERVER_HOST`/`GITLAB_URI` values still exit `2`, and
 `--only`/`--skip` cannot be combined with `config show` (exit `2`).
@@ -1718,10 +1886,11 @@ later layer is the higher one.
 - **Per project**: `plugins.gitlab-ci.sources` entries merge per project
   key; a repository entry and a global entry of the same project are both
   kept (the repository's serves only the repository's own files).
-- **Concatenate**: `plugins.<id>.ignore` lists all add up;
-  `plugins.gitlab-ci.image-paths` concatenates and drops duplicates;
-  `trusted-registries` of the global file, the environment and the command
-  line add up.
+- **Nearest file list**: `plugins.<id>.ignore`, `plugins.gitlab-ci.image-paths`
+  and `trusted-registries`. The nearest file layer that sets the key (the
+  repository, then the group files innermost first, then the global file)
+  replaces every farther value; `[]` clears. The environment and the command
+  line add to the result (`image-paths` drops duplicates).
 - **Rules**: `pin.rules` entries of every layer apply together, ordered by
   layer and specificity, not replaced (see [Pinning policy](#pinning-policy)).
 
@@ -1813,6 +1982,10 @@ Every supported `PIN_TOOLKIT_*` variable is listed in the Env column of the
 - `PIN_TOOLKIT_ONLY`/`PIN_TOOLKIT_SKIP` are **ignored** with a plugin
   subcommand or alias, so a CI-wide value cannot break `pin-ci`. In
   all-plugins mode an unknown id exits `2`, as on the CLI.
+
+`PIN_TOOLKIT_GLOBAL_CONFIG` names the global file in CI, and
+`PIN_TOOLKIT_GROUP_CONFIG_IN_CI` turns group files on there (see
+[Group config](#group-config)).
 
 Credentials are read from the environment too, see
 [GitLab hosts and auth](#gitlab-hosts-and-auth) and
@@ -2000,8 +2173,9 @@ with a short version of this section.
   `gitlab-hosts` adds never counts). It is **own** when it is ours or under
   a `pin.own` entry. Everything else is third-party. In this build these
   inputs decide `whose` and nothing else.
-- **`trusted-registries`** (global file, `PIN_TOOLKIT_TRUSTED_REGISTRIES`
-  as a comma list, `--trusted-registry` repeatable; the layers add up; never
+- **`trusted-registries`** (global file or a group file, `PIN_TOOLKIT_TRUSTED_REGISTRIES`
+  as a comma list, `--trusted-registry` repeatable; the nearest file's list
+  replaces the farther ones, the environment and command line add; never
   in a repository file, which exits `2`) lists registry prefixes that are
   ours. An entry is `host[:port][/path]`: the host is case-insensitive, a
   `:443` is dropped and Docker Hub's aliases count as `docker.io`; the path
@@ -2059,7 +2233,7 @@ with a short version of this section.
   `pin-toolkit: note: own registry path of .: registry.example.com:5050/acme/app (from [hosts] registry)`.
   `{from}` is `gitlab.com`, `CI_REGISTRY_IMAGE`, `[hosts] registry` or
   `projects API`.
-- **`trust-gitlab-registry`** (global file or
+- **`trust-gitlab-registry`** (global file, a group file, or
   `PIN_TOOLKIT_TRUST_GITLAB_REGISTRY`; no flag, never in a repository file)
   makes every path on the registry host of the derived own path ours, other
   groups' images included. It never adds a public registry, and it
@@ -2091,6 +2265,21 @@ with a short version of this section.
   design (the repository owns its pipeline); the rule that a repository
   file cannot set `trusted-registries` or `trust-gitlab-registry` is about
   the committed config file.
+
+**Refusals in group files.** A group file may set the two trust keys. Its
+`[repo-remote-reads]` is refused: `` `repo-remote-reads` is a personal setting;
+it is not allowed in a group config (a repository cannot loosen its own gate;
+see README "Remote reads") ``. A global-only key such as `hosts` is refused
+with `` `hosts` is a global-only key; it is not allowed in a group config ``.
+A group file that another user owns, or that is a symbolic link or not a
+regular file, is a config error of every project below it:
+`pin-toolkit: {file}: not owned by you or root (a group config file must be;
+fix its owner or remove the folder from trusted-groups)`. A `trusted-groups`
+entry that is not a folder below `$HOME` is named by its index, never by its
+value: `{global config path}: trusted-groups[<i>] must be a folder below $HOME`.
+`--config` and `PIN_TOOLKIT_CONFIG` drop the group files, and a run says so
+with the names only: `--config bypasses 2 group config files: <names>`.
+`--no-config` reads no global file at all, so it names no group files.
 
 ### Remote reads
 
@@ -2185,6 +2374,15 @@ limits where they may go.
   setting for any remote read to a shared host.)
 
 #### Remote reads a repository turns on
+
+**Loose trees below a trusted folder.** A file of a loose project below the
+innermost `trusted-groups` folder (an unpacked archive, a jj, hg or svn
+checkout) is gated like a repository's own file, whichever folder you run
+from: its line or prompt names the files (for example
+`../.pin-toolkit.toml, .pin-toolkit.toml`), and a remembered answer is keyed
+by the folder you run from. Listing that folder itself in `trusted-groups`
+makes its own file an ordinary group layer, which is not gated. See
+[Group config](#group-config).
 
 A repository's own `.pin-toolkit.toml` can switch a remote read on (`own-path-api`,
 `api-includes` and `api-sources`). Whether that applies is your decision, made in the
@@ -2379,8 +2577,8 @@ into the global file, which is never written by pin-toolkit:
 used in CI`) and never touch the global file. A state file that does not parse
 is an error for both; it is not changed.
 
-Until the group files arrive (M-G), CI still reads the default global config
-file; the rule that a CI job reads it only when named comes with M-G.
+In CI the default global config file is not read unless it is named (see
+[Global config file](#global-config-file)).
 
 ### Guards, and what weakens them
 
@@ -3497,7 +3695,7 @@ helm (`sudo`, `env`, `timeout`, `xargs`, `bash -c`) is not recognized.
 
 pin-toolkit does not look for image-valued inputs by their names: a name like
 `image_name: myapp` is not an image. Name the keys to pin in
-`[plugins.gitlab-ci] image-paths` (repo file only) or with `--image-path`.
+`[plugins.gitlab-ci] image-paths` (repository or group file) or with `--image-path`.
 
 A component author pins the default of its image input in the component project:
 

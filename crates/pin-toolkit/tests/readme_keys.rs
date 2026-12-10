@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use pin_core::keys::{Class, Dflt, KEYS, Key, Kind, Layers, Merge};
+use pin_core::keys::{Class, Dflt, Key, Kind, Layers, Merge, KEYS};
 
 const README: &str = "../../README.md";
 const HEADER: &str = "| Key | Values | Default | Layers | Env | Flags | Merge | Class |";
@@ -717,10 +717,7 @@ fn readme_behaviour_mg_mentions_global_config_in_ci() {
         "config show",
         "config.group-files",
     ] {
-        assert!(
-            entry.contains(name),
-            "the M-G entry does not name `{name}`"
-        );
+        assert!(entry.contains(name), "the M-G entry does not name `{name}`");
     }
 }
 
@@ -736,11 +733,9 @@ fn readme_headings(text: &str) -> BTreeSet<String> {
         if fenced {
             continue;
         }
-        let title = line.trim_start_matches('#');
-        if title.len() < line.len() {
-            if let Some(t) = title.strip_prefix(' ') {
-                out.insert(t.trim().to_string());
-            }
+        let title = line.strip_prefix('#').map(|r| r.trim_start_matches('#'));
+        if let Some(t) = title.and_then(|r| r.strip_prefix(' ')) {
+            out.insert(t.trim().to_string());
         }
     }
     out
