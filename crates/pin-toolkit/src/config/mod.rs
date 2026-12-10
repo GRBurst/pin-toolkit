@@ -1862,8 +1862,9 @@ struct Groups {
     /// The canonical root (D595); none with `--no-config`.
     canonical: Option<PathBuf>,
     /// The root's own file is the chain's (PD46, D523): read as the
-    /// innermost group layer or skipped; either way not the repository
-    /// layer.
+    /// innermost group layer (gated, or trusted where `trusted-groups`
+    /// lists the root itself, T35c) or skipped; either way not the
+    /// repository layer.
     root_taken: bool,
     /// How many of the last `layers` are the loose project's own files
     /// (the chain's `inner` and `loose`, D601).
@@ -1956,7 +1957,9 @@ fn group_layers(
         out.own += 1;
     }
     let at_root = |f: &PathBuf| f.parent() == Some(canonical.as_path());
-    out.root_taken = loose.is_some() || chain.skipped.iter().any(|(f, _)| at_root(f));
+    out.root_taken = loose.is_some()
+        || chain.files.iter().any(at_root)
+        || chain.skipped.iter().any(|(f, _)| at_root(f));
     out.skips = (chain.skipped.iter())
         .map(|(file, why)| GroupSkip {
             file: shown(file),

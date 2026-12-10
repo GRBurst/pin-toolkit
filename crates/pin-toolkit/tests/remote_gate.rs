@@ -1710,6 +1710,36 @@ async fn gate_loose_subfolder_boundaries() {
     not_gated(&r, "repository below").await;
 }
 
+/// T35c (D605, D523 amended): listing the loose root `x` itself in
+/// `trusted-groups` trusts its file: an ordinary group layer (not gated,
+/// `sources` in the trusted slot), whichever folder the run starts in —
+/// `x`, `x/sub` or the explicit path `../x` from a sibling.
+#[tokio::test]
+async fn gate_loose_root_listed() {
+    let (_dir, home) = home_tree("gate-loose-listed");
+    let (x, _) = loose_tree(&home, DENY, LOOSE_X);
+    let both = "trusted-groups = [\"~/projects\", \"~/projects/x\"]\n";
+    global_toml(&home, &format!("{GLOBAL}{both}{DENY}"));
+    let y = home.join("projects/y");
+    std::fs::create_dir_all(&y).unwrap();
+    for (cwd, args) in [(&x, &[][..]), (&x.join("sub"), &[]), (&y, &["../x"])] {
+        let argv = [&["--check"][..], args].concat();
+        let (out, hits) = run_home(cwd, &argv, &home).await;
+        assert!(out.code <= 1, "{cwd:?}: {}", out.stderr);
+        let none = Vec::<String>::new();
+        assert_eq!(gate_lines(&out.stderr), none, "{cwd:?}: {}", out.stderr);
+        assert_eq!(hits, 0, "{cwd:?}: {}", out.stderr);
+    }
+    let show = ["config", "show", "--origin"];
+    let (from_x, _) = run_home(&x, &show, &home).await;
+    let (from_sub, _) = run_home(&x.join("sub"), &show, &home).await;
+    assert_eq!(from_x.code, 0, "{}", from_x.stderr);
+    let keys = probe_keys(&from_x.stdout);
+    assert_eq!(keys, probe_keys(&from_sub.stdout), "{}", from_x.stdout);
+    let group = r#"plugins.gitlab-ci.sources."x/y" = "https://gitlab.example.com/x/y"  # group"#;
+    assert!(keys.iter().any(|k| k == group), "{}", from_x.stdout);
+}
+
 /// The `-v` D233 notes of `stderr` (`project {display}: group …; repo …`).
 fn project_notes(stderr: &str) -> Vec<String> {
     (stderr.lines())

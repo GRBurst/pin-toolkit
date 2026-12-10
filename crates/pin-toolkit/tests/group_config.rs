@@ -150,9 +150,11 @@ const TRUST_OFF: &str =
 /// the repository `G/a` both get G's file as `# group`, its trust key
 /// applied, no error. In CI with a named global listing G but no opt-in
 /// it is ignored for both; in CI unnamed it is G's repository layer (the
-/// trust key is G's config error) and `a` runs without a group. A local
-/// `sources` path in it is S27's config error for G only; `a` runs with
-/// it as a group entry (noted, not read, D480).
+/// trust key is G's config error) and `a` runs without a group. G itself
+/// is listed, so its file is trusted for G too (T35c, D605): a local
+/// `sources` path in it is a group entry for G and `a` (noted, not read,
+/// D480). The file of the loose `G/l`, not listed, is gated: a local path
+/// there is S27's config error for `l` only (D593).
 #[tokio::test]
 async fn loose_project_in_trusted_group() {
     let (_dir, home) = home_tree("loose-in-group");
@@ -194,10 +196,19 @@ async fn loose_project_in_trusted_group() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(!out.stdout.contains("# group"), "{}", out.stdout);
 
-    // S27: a local path is G's config error only.
+    // S27: G listed, its local path is a group entry (T35c); in the
+    // gated file of the loose `G/l` it is `l`'s config error only.
     let local = "[plugins.gitlab-ci.sources]\n\"x/y\" = \"../../.config/glab-cli\"\n";
     write(&g, ".pin-toolkit.toml", &format!("{}{local}", style("off")));
-    let out = run(&g, &[], &home, &[]).await;
+    for cwd in [&g, &a] {
+        let out = run(cwd, &show, &home, &[]).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stdout.contains(off), "{}", out.stdout);
+    }
+    let l = g.join("l");
+    write(&l, ".pin-toolkit.toml", &format!("{}{local}", style("off")));
+    write(&l, ".gitlab-ci.yml", "image: alpine:3.19\n");
+    let out = run(&l, &[], &home, &[]).await;
     let s27 = ".pin-toolkit.toml: plugins.gitlab-ci.sources.\"x/y\": local paths in \
                [plugins.gitlab-ci.sources] are allowed only";
     assert!(out.stderr.contains(s27), "{}", out.stderr);
@@ -207,15 +218,14 @@ async fn loose_project_in_trusted_group() {
         "{}",
         out.stderr
     );
-    let out = run(&a, &show, &home, &[]).await;
-    assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(out.stdout.contains(off), "{}", out.stdout);
 
-    // D592: a URL there is G's repository entry, `a`'s group entry.
+    // D592: a URL in G's file is a group entry for G (listed, T35c) and
+    // `a`; in `l`'s file it is `l`'s repository entry.
     let url = "[plugins.gitlab-ci.sources]\n\"x/y\" = \"https://gitlab.example.com/x/y\"\n";
     write(&g, ".pin-toolkit.toml", &format!("{}{url}", style("off")));
+    write(&l, ".pin-toolkit.toml", &format!("{}{url}", style("off")));
     let entry = "plugins.gitlab-ci.sources.\"x/y\" = \"https://gitlab.example.com/x/y\"";
-    for (cwd, label) in [(&g, "repo"), (&a, "group")] {
+    for (cwd, label) in [(&g, "group"), (&a, "group"), (&l, "repo")] {
         let out = run(cwd, &show, &home, &[]).await;
         assert_eq!(out.code, 0, "{}", out.stderr);
         let want = format!("{entry}  # {label}\n");

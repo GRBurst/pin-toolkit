@@ -49,7 +49,9 @@ pub struct Chain {
     /// innermost `trusted-groups` entry, outermost first (taken from
     /// `files`): the loose project's own files, like `loose`.
     pub inner: Vec<PathBuf>,
-    /// PD46: `root/FILE` as the innermost group layer of a loose root.
+    /// PD46: `root/FILE` as the innermost group layer of a loose root,
+    /// unless `trusted-groups` lists the root itself: then that file is
+    /// the last of `files` (T35c, D605).
     pub loose: Option<PathBuf>,
     /// The files not applied, for the run's messages.
     pub skipped: Vec<(PathBuf, Skip)>,
@@ -110,6 +112,9 @@ pub fn chain(input: &ChainInput<'_>, probe: &impl Probe) -> Chain {
     }
     if loose && probe.file(root) {
         match reason(input, root) {
+            // T35c (D605): the root itself listed: its file is trusted,
+            // an ordinary group layer, as seen from a folder below it.
+            None if innermost.is_some_and(|t| t == root) => chain.files.push(root.join(FILE)),
             None => chain.loose = Some(root.join(FILE)),
             Some(Skip::Ci) if input.named_global => chain.skipped.push((root.join(FILE), Skip::Ci)),
             Some(_) => {}
@@ -429,6 +434,8 @@ mod tests {
                 // could have trusted it; else its repository layer.
                 match reason {
                     _ if !file[k] => {}
+                    // T35c (D605): the root itself listed: a trusted layer.
+                    None if trusted == 4 => want.files.push(dir.join(FILE)),
                     None => want.loose = Some(dir.join(FILE)),
                     Some(Skip::Ci) if named => want.skipped.push((dir.join(FILE), Skip::Ci)),
                     Some(_) => {}
@@ -517,7 +524,11 @@ mod tests {
         let loose = |trusted: &[&str], flags| run(&fs, "/h/G/x", trusted, flags).loose;
         let file = Some(Path::new("/h/G/x").join(FILE));
         assert_eq!(loose(&["/h/G"], LOCAL), file);
-        assert_eq!(loose(&["/h/G/x"], LOCAL), file, "the root itself listed");
+        // T35c (D605, D523 amended): the root itself listed trusts its
+        // file: a group layer, not the loose one.
+        let listed = run(&fs, "/h/G/x", &["/h/G/x"], LOCAL);
+        let want = (None, files(&["/h/G/x"]));
+        assert_eq!((listed.loose, listed.files), want, "the root itself listed");
         let only = |s: &[(&str, Skip)]| Chain {
             skipped: skipped(s),
             ..Chain::default()
@@ -589,8 +600,14 @@ mod tests {
         assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "innermost");
         let got = run(&fs, root, &["/h/G/x", "/h/G"], LOCAL);
         assert_eq!(got, want(&["/h/G", "/h/G/x"], &["/h/G/x/s"]), "any order");
+        // T35c (D605): the root itself listed: every file trusted.
         let got = run(&fs, root, &["/h/G", "/h/G/x/s/r"], LOCAL);
-        assert_eq!(got, want(&all[..3], &[]), "the root itself listed");
+        let listed = Chain {
+            dirs: paths(&all[..3]),
+            files: files(&all),
+            ..Chain::default()
+        };
+        assert_eq!(got, listed, "the root itself listed");
         let ci = run(&fs, root, &["/h/G"], (true, true, true));
         assert_eq!(ci, want(&["/h/G"], &["/h/G/x", "/h/G/x/s"]), "CI opt-in");
         // A repository root, or a root inside one: no inner file.

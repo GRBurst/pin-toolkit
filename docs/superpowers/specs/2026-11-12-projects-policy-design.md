@@ -648,7 +648,9 @@ the loose files in `G` (PT-P12, PT-G16). (rev. 8.1, review r8 M2) One exception:
 remote-read gate (§9.10) treats the file as the loose project's **repository file** for the
 loose project's own files, so a `true` it adds for them is gated; for the repositories below
 `G` it stays a group layer and is not gated. Identity without git: (canonical `G`, no
-origin).
+origin). (Changed 2026-12-09 (T35c, D605).) When `trusted-groups` lists `G` itself, the user
+listed the folder: the file is an ordinary trusted group layer for the loose project too
+(not gated, `sources` in the trusted slot), whichever folder the run starts in.
 
 (Changed 2026-12-09 (owner, M-G checkpoint H1).) **A loose project's chain files below the
 innermost trusted folder.** For a loose project (no `.git` on its root or on any folder
@@ -1598,7 +1600,8 @@ the repository repeats while v₋(K) is already `true`; a file named by
 project's discovered `.pin-toolkit.toml`, also a loose project's root file: outside a trusted
 folder it is the loose project's repository layer (PT-P12); (rev. 8.1, review r8 M2) inside
 one it is the loose project's innermost group layer (PD46), and the gate still treats it as
-**that loose project's repository file**: v₋(K) is folded without it for the loose project's
+**that loose project's repository file** (unless `trusted-groups` lists the root itself: then
+it is a trusted group file, not gated; changed 2026-12-09, T35c): v₋(K) is folded without it for the loose project's
 own files, so an unpacked archive or a "Download source" tree (no `.git`) below a trusted
 folder cannot turn reads on past `ask` or `deny`. For the repositories below that folder the
 file stays an ordinary trusted group layer and is not gated. (Changed 2026-12-09 (owner, M-G
