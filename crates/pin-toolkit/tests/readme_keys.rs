@@ -686,3 +686,113 @@ fn readme_behaviour_changes_v1e1b() {
         );
     }
 }
+
+/// The "Behaviour changes (M-G)" entry: from its bold lead to the next `## `.
+fn mg_entry(text: &str) -> &str {
+    let start = text
+        .find("**Behaviour changes (M-G).**")
+        .expect("M-G entry");
+    let entry = &text[start..];
+    &entry[..entry.find("\n## ").unwrap_or(entry.len())]
+}
+
+/// T37 (P §18, D263, R3; §D items 1, 2, 5, 6): the M-G entry says that CI no
+/// longer reads the default global config, that it is named with
+/// `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`, and that group configs in
+/// CI need `group-config-in-ci` with a named global file (planted: drop one of
+/// them from the README → red).
+#[test]
+fn readme_behaviour_mg_mentions_global_config_in_ci() {
+    let text = readme();
+    let flat = mg_entry(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let entry = flat.as_str();
+    for name in [
+        "--global-config",
+        "PIN_TOOLKIT_GLOBAL_CONFIG",
+        "group-config-in-ci",
+        "trusted-groups",
+        "config show",
+        "config.group-files",
+    ] {
+        assert!(
+            entry.contains(name),
+            "the M-G entry does not name `{name}`"
+        );
+    }
+}
+
+/// The headings of README.md (outside fenced code): every `#`-level title.
+fn readme_headings(text: &str) -> BTreeSet<String> {
+    let mut fenced = false;
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let title = line.trim_start_matches('#');
+        if title.len() < line.len() {
+            if let Some(t) = title.strip_prefix(' ') {
+                out.insert(t.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Every `README "X"` named in a `.rs` file under `dir` (the quoted form
+/// `README \"X\"` in string literals too), with the file it is in.
+fn readme_citations(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            readme_citations(&path, out);
+            continue;
+        }
+        if path.extension().is_none_or(|x| x != "rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("source");
+        for marker in ["README \\\"", "README \""] {
+            let mut rest = src.as_str();
+            while let Some(at) = rest.find(marker) {
+                let after = &rest[at + marker.len()..];
+                let name = after.split('"').next().unwrap_or("");
+                let name = name.strip_suffix('\\').unwrap_or(name);
+                out.push((name.to_string(), path.display().to_string()));
+                rest = after;
+            }
+        }
+    }
+}
+
+/// D541, T37: every `see README "X"` (any README citation) in
+/// `crates/pin-core/src` and `crates/pin-toolkit/src` names a README heading
+/// `X` (planted: cite a missing section → red; before `### Group config`
+/// exists, T3's help texts already cite it → red).
+#[test]
+fn readme_cited_sections_exist() {
+    let text = readme();
+    let headings = readme_headings(&text);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../");
+    let mut cited = Vec::new();
+    readme_citations(&root.join("pin-core/src"), &mut cited);
+    readme_citations(&root.join("pin-toolkit/src"), &mut cited);
+    assert!(!cited.is_empty(), "no README citations found");
+    let missing: Vec<String> = cited
+        .iter()
+        .filter(|(name, _)| !headings.contains(name))
+        .map(|(name, file)| format!("{file}: README \"{name}\""))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "cited README sections missing:\n{}",
+        missing.join("\n")
+    );
+}
