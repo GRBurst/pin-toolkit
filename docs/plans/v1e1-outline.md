@@ -16,7 +16,8 @@ each keeps "a default run reads no external file" (V §15.1: true until V1e-2).
 |---|---|---|---|---|
 | V1e-1a | `v1e1` (this worktree) | the read path and the leak guard: `follow`, `api-includes`, `send-followed-text`; `Plugin::externals`, `ProjectFile.external`, the follow phase (step 2b), `Ctx::gitlab_file` (Files API, redirects off, `ProjectPath`, host test, budget, memo, hints), the GitLab model merging followed `project:`/`component:` files (labels, nested includes, file host for the run's server, VD55, VD54), the leak guard's followed half (VD47) on every lookup path (stale-pin lookups included), report rule (VD62) for every printer, row 45b's skip of a followed definition (never case C), `"external": true` (VD56), L5 warning | following over the API works end to end, opt-in, guarded | D441–D470, overflow D501–D513 |
 | V1e-1b | `v1e1b` (from `v1e1` after merge) | `[plugins.gitlab-ci.sources]` (URL entries; S27's repository-layer local-path config error; a global or group local path ignored with a `verbose` note until V1e-2), `api-sources` (switch row, gate, host test on the URL host), VD44, VD74, source order (1) then (4), URL host as file host, repository-layer URL only for wants without `in_followed_file` (VD59, row 73); PT-C22's `api-sources` switch | sources URLs, opt-in | D471–D485 |
-| V1e-1c | `v1e1c` (from `v1e1b` after merge) | resolve-anyway cases D and E (V §5.9; case D pins the followed definitions that 1a skips with row 45b's text; `Failed.as_seen` reserved for case E; `tail_check`'s `as_seen` fixed), E as one more outcome of the use's group, `<local>` reasons (L2), S59, S60, S61 (c); V1d-3 close-out residuals N3, spot N2, X1 | cases D, E built; D410's inert keys become live | D486–D500 |
+| V1e-1c | `v1e1c` (from `v1e1b` after merge) | resolve-anyway cases D and E (V §5.9; case D pins the followed definitions that 1a skips with row 45b's text; `Failed.as_seen` reserved for case E; `tail_check`'s `as_seen` fixed), E as one more outcome of the use's group, `<local>` reasons (L2), S59, S60, S61 (c); V1d-3 close-out residuals N3, spot N2, X1 | cases D, E built; D410's inert keys become live | D486–D500, overflow D610–D619 |
+| V1e-1d | `v1e1d` (from `v1e1c` after merge) | moved from V1e-1c by main (2026-12-10, plan `docs/plans/v1e1c-cases-de.md` §L L1, L2, D499): the performance carry-overs — drop the yaml tree once the `Value` is built, a compact `Value` (D565 "design change"; ≈ 300 lines across `occur.rs`, `uses.rs`, `pipeline/mod.rs`); several images with different tags on one line, one comment naming each tag by position (`# 3.12, 3.13`; owner 2026-12-09), replacing D439's refusal, with per-position reading in step 7 (`reads_record`, `recorded_tag`, `record_differs`; its own security review). D439 stays strict until then. The per-file tab-retry charge stays in V1e-1c (D498) | memory and wall time within D565; multi-tag lines pinned | from D620 (main confirms) |
 
 **[x] V1e-1a built** (T45 close-out: plan `docs/plans/v1e1a-follow-api.md`; main spec §14.1 "V1e-1a close-out"; V §15.1 row 11). **[x] V1e-1b built** (T36 close-out: plan `docs/plans/v1e1b-sources-urls.md`; main spec §14.1 "V1e-1b close-out"; V §15.1 row 11). V1e-1c remains open.
 
@@ -95,7 +96,9 @@ outcomes (S60 script-reader variant); `Failed.as_seen` property (only case E set
 | V1d-3 close-out: X1 aliased include `ref` without a row (D426); N3; spot N2 | V1e-1c |
 | V1d-3 close-out: RSS margin measurement ("measure before V1e-1"), `budget_memory`/`pass_peak_memory_dense_services_file` `#[ignore]` | V1e-1a (T0 base, T42 after, plus a follow-heavy case) |
 | V1d-3 close-out: T40 quadratic `dissolve::sites` plant (wall time), `#[ignore]` ScanCut tests | not planned (no change; T44 records) |
-| Owner 2026-12-09 (on D439): allow several images with different tags on one line, one comment naming each tag (e.g. by position, `# 3.12, 3.13`), instead of D439's refusal; keep D439 strict until built | V1e-1c if small (estimate in its plan), else a later follow-up |
+| Owner 2026-12-09 (on D439): allow several images with different tags on one line, one comment naming each tag (e.g. by position, `# 3.12, 3.13`), instead of D439's refusal; keep D439 strict until built | V1e-1d (main, 2026-12-10; V1e-1c plan §L L2) |
+| Owner 2026-12-09 performance carry-overs: drop the yaml tree after the `Value`, a compact `Value`, a per-file tab-retry limit | V1e-1d (tree drop, compact `Value`); V1e-1c (tab-retry charge, D498) (main, 2026-12-10; V1e-1c plan §L L1) |
+| V1e-1b N1 widening (a global `sources` entry host bound via global `[hosts]`; amends VD44/D40) | decided with V1e-2 (main, 2026-12-10; V1e-1c plan §L L4) |
 | D365 downstream `forwarded to downstream <project> (not followed in this version)` | V1f (unchanged) |
 | group-layer half of PT-C21 | M-G (unchanged) |
 
@@ -103,7 +106,8 @@ outcomes (S60 script-reader variant); `Failed.as_seen` property (only case E set
 
 V1e-1a D441–D470, V1e-1b D471–D485, V1e-1c D486–D500. A part that runs out asks main for the next
 block; numbers are never reused. (Plan review, 2026-12-08) V1e-1a ran out: its plan-review decisions
-are D501–D513, the block after V1e-1c's; the next free number is D566 (D514–D543 are M-G's; D544–D565 are V1e-1a's).
+are D501–D513, the block after V1e-1c's; the next free number is D566 (D514–D543 are M-G's; D544–D565 are V1e-1a's). (2026-12-10) M-G also used D590–D609;
+V1e-1c's overflow is D610–D619 (main, V1e-1c plan §L L5); V1e-1d starts at D620 once main confirms.
 
 
 The V1e-1a plan is `docs/plans/v1e1a-follow-api.md`.
