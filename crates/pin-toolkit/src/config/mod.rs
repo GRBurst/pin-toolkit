@@ -1771,7 +1771,7 @@ fn owner_checked(p: &Process, root: &Path) -> Option<Role> {
 }
 
 /// Whether `git` (a folder's `.git` path) is a `.git` entry: the one
-/// predicate of the walk's projects, [`owner_checked`] and the group chain
+/// predicate of the walk's projects, `owner_checked` and the group chain
 /// (P §5.1, §6.1; T35b, D604), so all three agree on what a repository
 /// is. The entry itself is looked at, not followed (`symlink_metadata`):
 /// a folder, a file (a submodule, a worktree), any symlink, a dangling
