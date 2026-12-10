@@ -654,6 +654,27 @@ impl<'f> Model<'f> {
         self.push_use(kind, at, context, Err(failed))
     }
 
+    /// Case E: a use whose include was not read (`reason`, VD5) but
+    /// composes to `parts` from the files that were (`Failed.as_seen`).
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e1c.T3
+    pub(crate) fn use_unseen(
+        &mut self,
+        kind: &'static str,
+        at: Site,
+        context: &str,
+        reason: Skip,
+        parts: Vec<Part>,
+    ) -> usize {
+        let seen = Composed { parts };
+        let failed = Failed {
+            reason,
+            defs: seen.defs(),
+            as_seen: Some(seen),
+            refused: None,
+        };
+        self.push_use(kind, at, context, Err(failed))
+    }
+
     fn push_use(
         &mut self,
         kind: &'static str,
@@ -735,6 +756,27 @@ mod tests {
         let at = m.site("ci.yml", "$GO_IMAGE");
         m.use_ok("image", at, "a", vec![var(d, vec![lit])]);
         m.build()
+    }
+
+    /// Case E (T3): `use_unseen` builds an `Err` that carries its
+    /// composition (`as_seen`) and the definitions it reads.
+    #[test]
+    fn use_unseen_carries_as_seen() {
+        let files = MemFiles::new().run("ci.yml", CI);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "golang:1.22");
+        let lit = m.lit(&def_at);
+        let d = m.def("GO_IMAGE", def_at, "global");
+        let at = m.site("ci.yml", "$GO_IMAGE");
+        let why = Skip::new(ReasonClass::Follow, "include x is not read");
+        let parts = vec![var(d, vec![lit])];
+        let u = m.use_unseen("image", at, "a", why.clone(), parts.clone());
+        let p = m.build();
+        let f = p.uses[u].value.as_ref().unwrap_err();
+        assert_eq!(f.reason, why);
+        assert_eq!(f.as_seen, Some(Composed { parts }));
+        assert_eq!(f.defs, std::collections::BTreeSet::from([d]));
+        assert!(f.refused.is_none());
     }
 
     /// Guard (M3): `project()` returns the models in order, the last one

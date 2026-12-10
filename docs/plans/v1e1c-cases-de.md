@@ -139,7 +139,7 @@ Acceptance:
   helper (l.321) reads `f.refused.clone().expect("a refused value")` (plan review L1: it panics otherwise). RED: the
   changed `settle_applies_tail_check`. Planted: `stale::failed` reads `as_seen` → D438's `stale` tests red. Size ≈ 15.
   files: crates/pin-gitlab-ci/src/{vars.rs,project.rs,pipeline/mod.rs}, crates/pin-core/src/run/pass/{stale.rs,notes.rs} · verify: TG settle_ && TG no_position && TC stale && TC notes && OPT0 · check: `grep -q 'refused: Some(c)' crates/pin-gitlab-ci/src/vars.rs` · depends: T1
-- [ ] V1e1c.T3: Core scaffold (D488, D490; §F.3). `share.rs`: `Seen.unseen: Option<Skip>` (per use: the VD5 reason of a lent
+- [x] V1e1c.T3: Core scaffold (D488, D490; §F.3). `share.rs`: `Seen.unseen: Option<Skip>` (per use: the VD5 reason of a lent
   use; plan review M3; every `Seen {` literal, T0), `Outcome::Unseen(Skip)` with its `skip()` arm (doc: "case E: a use whose include was not read"); new
   `run/pass/unseen.rs` (`mod unseen;` in `run/pass.rs`): `Lent`, `lend` (typed wrong stub: lends nothing), `settle`
   (stub: no-op), `names` (stub: empty); `over()` (l.280–311) calls `lend` after `rebuild`, before `decide::uses`; right

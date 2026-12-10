@@ -41,6 +41,7 @@ mod route;
 mod rows;
 mod site_edit;
 mod stale;
+mod unseen;
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -286,10 +287,15 @@ async fn over<'a, P: Plugin>(
         }
         None => env,
     };
-    let (states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
+    let lent = unseen::lend(ctx, &mut project); // D488
+    let (mut states, parsed) = decide::uses(p, ctx, &project, &env, i.sel, i.files).await;
+    for (u, skip) in lent.reasons() {
+        states[u].seen.unseen = Some(skip.clone()); // D490
+    }
     let groups = decide::check(&project, &states, i.files);
     let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
-    let groups = guard::check(p, ctx, &project, &states, &parsed, groups, i.files).await;
+    let mut groups = guard::check(p, ctx, &project, &states, &parsed, groups, i.files).await;
+    unseen::settle(&mut project, &mut groups, lent); // D488
     let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
     follow::unread_notes(p, ctx, i.env, &followed, &notes); // D563
     let scans = scans(p, ctx, &i, &project.claimed);

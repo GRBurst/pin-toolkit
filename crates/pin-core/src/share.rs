@@ -37,6 +37,9 @@ pub struct Seen {
     pub style: Option<String>,
     /// D502: what the reasons may show of the use (`guard::shown`).
     pub shown: Shown,
+    /// Case E (D490): the VD5 reason of a use lent its `as_seen`
+    /// composition (`run::pass::unseen`); set per use by the pass.
+    pub unseen: Option<Skip>,
 }
 
 /// D502 (§F.7): what a printer may show of one use; only
@@ -276,6 +279,8 @@ pub enum Outcome {
     AlsoUsed(Skip),
     /// VD35: the uses are pinned in different styles.
     Styles(Skip),
+    /// Case E: a use whose include was not read (its VD5 reason).
+    Unseen(Skip),
 }
 
 impl Outcome {
@@ -287,7 +292,8 @@ impl Outcome {
             | Outcome::Marked(s)
             | Outcome::Unresolvable(s)
             | Outcome::AlsoUsed(s)
-            | Outcome::Styles(s) => s,
+            | Outcome::Styles(s)
+            | Outcome::Unseen(s) => s,
         }
     }
 }
@@ -1677,6 +1683,14 @@ mod tests {
 
     type Tags = Vec<(&'static str, Option<AnywayCase>)>;
 
+    /// Case E (D490): `Outcome::Unseen` carries its use's VD5 reason.
+    #[test]
+    fn outcome_unseen_skip() {
+        let skip = Skip::new(ReasonClass::Follow, "include x is not read");
+        assert_eq!(Outcome::Unseen(skip.clone()).skip(), &skip);
+        assert_eq!(Seen::default().unseen, None);
+    }
+
     /// The outcome kinds of every group with their cases, in group order.
     fn tags(f: &Fx) -> Tags {
         let scene = scene(f);
@@ -1689,6 +1703,7 @@ mod tests {
             Outcome::Unresolvable(_) => "unresolvable",
             Outcome::AlsoUsed(_) => "also-used",
             Outcome::Styles(_) => "styles",
+            Outcome::Unseen(_) => "unseen",
         };
         groups(&f.p, &f.seen)
             .iter()
