@@ -395,3 +395,57 @@ fn key_path(text: &str, line: usize) -> Vec<String> {
     path.reverse();
     path
 }
+
+#[cfg(test)]
+mod tests {
+    use pin_core::oci::ImageRef;
+    use pin_core::origin::{Composed, FileId, Part, Site};
+
+    use super::*;
+
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// The image use of `value` as one literal part (as `scan` makes it).
+    fn image_use(value: &str) -> Use<PinTarget> {
+        let at = Site::new(FileId(0), value, 0, 0..value.len(), value, true);
+        let part = Part::Literal {
+            at: at.clone(),
+            range: 0..value.len(),
+            text: value.into(),
+        };
+        Use {
+            kind: IMAGE,
+            at,
+            context: String::new(),
+            value: Ok(Composed { parts: vec![part] }),
+            explicit: false,
+            target: PinTarget::Image {
+                kind: IMAGE,
+                line: 0,
+                start: 0,
+                end: value.len(),
+                value: value.into(),
+            },
+        }
+    }
+
+    /// `record_differs` of the image `value` against the `recorded` tag.
+    fn differs(value: &str, recorded: &str) -> bool {
+        let u = image_use(value);
+        let p = project::Parsed::Image(ImageRef::parse(value).expect("an image"));
+        GitlabCi.record_differs(&u, &p, recorded)
+    }
+
+    /// D437 (P22): a digest-pinned image records a tag differing from its
+    /// composed one (`latest` when untagged); no digest never differs.
+    #[test]
+    fn record_differs_digest_and_other_tag() {
+        let pinned = format!("a:1.1@{DIGEST}");
+        assert!(differs(&pinned, "1.0"), "recorded 1.0, composed 1.1");
+        assert!(!differs(&pinned, "1.1"), "recorded is the composed tag");
+        assert!(!differs("a:1.1", "1.0"), "no digest");
+        let untagged = format!("a@{DIGEST}");
+        assert!(differs(&untagged, "1.0"), "recorded 1.0, composed latest");
+        assert!(!differs(&untagged, "latest"), "recorded is latest");
+    }
+}
