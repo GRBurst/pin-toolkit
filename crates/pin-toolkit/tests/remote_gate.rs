@@ -1750,6 +1750,113 @@ async fn gate_loose_subfolder_prompt() {
     assert_eq!(snapshot(&global), before);
 }
 
+/// `pin-toolkit -v --check` in `cwd` with `home`'s env and `term` (M-G.T34),
+/// the fakes' GitLab request count.
+async fn run_prompted(
+    cwd: &Path,
+    home: &Path,
+    term: Option<&Arc<ScriptedTerminal>>,
+) -> (Output, usize) {
+    let fakes = Fakes::start().await;
+    let p = pin_toolkit::Process {
+        args: ["pin-toolkit", "-v", "--check"].map(Into::into).to_vec(),
+        env: home_env(home, "").into_iter().collect(),
+        cwd: cwd.to_path_buf(),
+        git_ceiling: Some(support::ceiling()),
+        owner_check: None,
+        terminal: term.map(|t| t.clone() as Arc<dyn pin_toolkit::terminal::Terminal>),
+        store_dir: None,
+    };
+    let out = pin_toolkit::execute(p, fakes.tune()).await;
+    (out, fakes.hits().await)
+}
+
+/// PT-C26 loose ask-once (M-G.T34; D523, D590; P §9.10 Prompt, Write; review
+/// M6): a trusted loose root's own file is gated like a repository file, so
+/// under `ask-once` the project is asked as `(root, no origin)`; `a` is
+/// written to the state file under `$XDG_STATE_HOME` as an entry for the
+/// canonical loose root with `origin = ""`, never to the global file.
+#[tokio::test]
+async fn gate_loose_trusted_prompt() {
+    let (_dir, home) = home_tree("gate-loose-prompt");
+    let on = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n";
+    let (x, global) = loose_tree(&home, &mode("ask-once"), on);
+    let before = snapshot(&global);
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, _) = run_prompted(&x, &home, Some(&term)).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let root = std::fs::canonicalize(&x).unwrap();
+    let asked = format!(
+        "repository . ({}, no origin) turns on remote reads in .pin-toolkit.toml:",
+        root.display()
+    );
+    assert!(term.transcript().contains(&asked), "{}", term.transcript());
+    assert!(term.transcript().contains(ONCE), "{}", term.transcript());
+    assert_eq!(term.unread(), 0);
+    let line = "pin-toolkit: note: project .: .pin-toolkit.toml turns on api-includes for \
+                gitlab.example.com; applied (answered yes)";
+    assert_eq!(gate_lines(&out.stderr), [line], "{}", out.stderr);
+    let state = home.join(".local/state/pin-toolkit/remote-reads.toml");
+    let text = std::fs::read_to_string(&state).unwrap_or_default();
+    let key = format!("root = \"{}\"", root.display());
+    for want in [
+        key.as_str(),
+        "origin = \"\"",
+        "answer = \"always\"",
+        "api-includes",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert_eq!(snapshot(&global), before, "the global file is unchanged");
+}
+
+/// M-G.T34 (T22f subfolder variant of `gate_loose_trusted_prompt`): the
+/// answer `a` given from `x/sub` is remembered for the canonical `x/sub`
+/// (origin `""`); a second run from there without a terminal is not asked
+/// and applies the remembered answer; the same run from `x` (another root,
+/// no entry) is not covered and, with no terminal, is not applied.
+#[tokio::test]
+async fn gate_loose_trusted_prompt_remembered() {
+    let (_dir, home) = home_tree("gate-loose-prompt-sub");
+    let on = "version = 1\n[plugins.gitlab-ci]\napi-includes = true\n";
+    let (x, global) = loose_tree(&home, &mode("ask-once"), on);
+    let sub = x.join("sub");
+    let before = snapshot(&global);
+    let term = ScriptedTerminal::tty(&["a"]);
+    let (out, _) = run_prompted(&sub, &home, Some(&term)).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    assert!(
+        term.transcript().contains("no origin"),
+        "{}",
+        term.transcript()
+    );
+    let state = home.join(".local/state/pin-toolkit/remote-reads.toml");
+    let text = std::fs::read_to_string(&state).unwrap_or_default();
+    let key = format!(
+        "root = \"{}\"",
+        std::fs::canonicalize(&sub).unwrap().display()
+    );
+    assert!(text.contains(&key), "{key}: {text}");
+    assert!(text.contains("origin = \"\""), "{text}");
+    let remembered = snapshot(&state);
+
+    let (out, _) = run_prompted(&sub, &home, None).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    let allowed = format!("applied (allowed in {})", state.display());
+    assert!(lines[0].ends_with(&allowed), "{}", lines[0]);
+    assert_eq!(snapshot(&state), remembered, "state file not rewritten");
+
+    let (out, hits) = run_prompted(&x, &home, None).await;
+    assert!(out.code <= 1, "{}", out.stderr);
+    let lines = gate_lines(&out.stderr);
+    assert_eq!(lines.len(), 1, "{}", out.stderr);
+    assert!(lines[0].contains("not applied"), "{}", lines[0]);
+    assert_eq!(hits, 0, "{}", out.stderr);
+    assert_eq!(snapshot(&global), before, "the global file is unchanged");
+}
+
 /// A trusted group `~/projects` (global config: [`GLOBAL`], `trusted-groups`,
 /// `extra`) holding `group_file`, and the repository `app` below it with
 /// origin [`ORIGIN`], a CI file and `repo_file` (M-G).

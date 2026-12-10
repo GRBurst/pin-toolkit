@@ -1583,6 +1583,101 @@ mod tests {
         assert_eq!(cases, 81);
     }
 
+    /// P §13.3 gated-layer property (M-G.T34; D523, D601, D602): over every
+    /// `Loaded` shape of {named file?} × {root file: none / repository /
+    /// loose trusted} × {0–2 trusted group layers} × {0–2 own group layers
+    /// below the innermost trusted folder} and every `own-path-api` setting
+    /// of its layers: a request implies a non-empty `gated`; `gated` is
+    /// exactly the innermost file layers (none for a named file); and v₋
+    /// is the last setting among the layers outside `gated`, this test's
+    /// own rule. The request widens iff v ∧ ¬v₋.
+    #[test]
+    fn gated_layer_property() {
+        #[derive(Clone, Copy, Debug)]
+        enum Root {
+            None,
+            Repo,
+            Loose,
+        }
+        let ctx = ctx("", ORIGIN, PRIMARY);
+        let values = [None, Some(false), Some(true)];
+        let (mut shapes, mut requests) = (0, 0);
+        for named in [false, true] {
+            for root in [Root::None, Root::Repo, Root::Loose] {
+                for trusted in 0..=2usize {
+                    for own in 0..=2usize {
+                        // Layers outermost first: the loose root's file is the
+                        // innermost own group layer (D601).
+                        let mut shape = vec![Origin::Global];
+                        shape.extend((0..trusted).map(|_| Origin::Group));
+                        shape.extend((0..own).map(|_| Origin::Group));
+                        match root {
+                            Root::None => {}
+                            Root::Repo => shape.push(Origin::Repo),
+                            Root::Loose => shape.push(Origin::Group),
+                        }
+                        shape.push(Origin::Env);
+                        shape.push(Origin::Cli);
+                        let first = 1 + trusted;
+                        let last = shape.len() - 2;
+                        let want_gated: Vec<usize> = if named {
+                            Vec::new()
+                        } else {
+                            (first..last).collect()
+                        };
+                        shapes += 1;
+                        for code in 0..values.len().pow(shape.len() as u32) {
+                            let set: Vec<Option<bool>> = (0..shape.len())
+                                .map(|i| values[code / 3usize.pow(i as u32) % 3])
+                                .collect();
+                            let layers: Vec<(Origin, Layer)> =
+                                shape.iter().zip(&set).map(|(o, v)| layer(*o, *v)).collect();
+                            let mut l = loaded(layers);
+                            l.repo_file = (!named && matches!(root, Root::Repo))
+                                .then(|| ".pin-toolkit.toml".into());
+                            l.gated = if named { first..first } else { first..last };
+                            l.eff = Effective::fold_at(
+                                &(l.layers.iter().map(|(_, x)| x.clone()).collect::<Vec<_>>()),
+                                l.gated.clone(),
+                            );
+                            let gated: Vec<usize> = l.gated.clone().collect();
+                            assert_eq!(gated, want_gated, "{named} {root:?} {trusted} {own}");
+                            // The gated layers are the project's file layers.
+                            for i in l.gated.clone() {
+                                assert!(matches!(l.layers[i].0, Origin::Group | Origin::Repo));
+                            }
+                            let last_of = |skip: &dyn Fn(usize) -> bool| {
+                                (set.iter().enumerate().rev())
+                                    .filter(|(i, _)| !skip(*i))
+                                    .find_map(|(_, v)| *v)
+                                    .unwrap_or(false)
+                            };
+                            let v = last_of(&|_| false);
+                            let v_minus_want = last_of(&|i| l.gated.contains(&i));
+                            let ctxt = format!("{named} {root:?} t{trusted} o{own} {set:?}");
+                            assert_eq!(v_minus(&l).own_path_api, v_minus_want, "{ctxt}");
+                            let got = request(&l, &ctx, FIXED);
+                            if got.is_some() {
+                                assert!(!l.gated.is_empty(), "{ctxt}: request without gated");
+                                requests += 1;
+                            }
+                            let want = (!l.gated.is_empty() && v && !v_minus_want).then(|| {
+                                let req = Request {
+                                    reads: vec![name::OWN_PATH_API],
+                                    hosts: [PRIMARY.to_string()].into(),
+                                };
+                                (vec![&REMOTE_READ_SWITCHES[0]], req)
+                            });
+                            assert_eq!(got, want, "{ctxt}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(shapes, 54);
+        assert!(requests > 0);
+    }
+
     /// V1e1a.T7c (N4, main spec §14.1): over generated settings of the
     /// switch table, a switch whose gate derives `Ask` names at least one
     /// host (a `None` host key counts as gated, so it is never dropped).
