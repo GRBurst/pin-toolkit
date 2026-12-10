@@ -42,6 +42,7 @@ pub(crate) fn build(
         api_sources: eff.api_sources,
         sources: core_sources(&eff.sources),
         group_dirs: group_dirs.to_vec(),
+        unseen_include: false,
     }
 }
 

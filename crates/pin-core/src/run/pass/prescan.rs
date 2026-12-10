@@ -5,12 +5,14 @@
 use crate::files::{names_registry_vars, names_registry_vars_in};
 use crate::origin::FileId;
 use crate::plugin::{ProjectEnv, ProjectFiles};
+use crate::policy::anyway::AnywayCase;
 use crate::run::Ctx;
 
 /// The env the first model is built with (D320, VD60): with the own
 /// registry path when a run file names the registry; no request otherwise.
 pub(crate) async fn env(ctx: &Ctx, files: &dyn ProjectFiles, env: &ProjectEnv) -> ProjectEnv {
     let mut env = env.clone();
+    env.unseen_include = ctx.policy().anyway_any(AnywayCase::UnseenInclude); // D610
     if names_registry_vars(files) {
         env.registry_image = Some(ctx.own_registry_path().await);
     }
@@ -75,6 +77,42 @@ mod tests {
             ..ProjectSettings::for_tests(UpdatePolicy::for_tests())
         };
         Ctx::for_run(s, 0, ResolverEnv::default())
+    }
+
+    /// D610: `unseen_include` is on when case E can enable some name (its
+    /// key `true` or a regex), never otherwise.
+    #[tokio::test]
+    async fn env_unseen_include_follows_policy() {
+        use crate::policy::anyway::{AnywayCase, AnywaySettings};
+        use crate::policy::{BaseSettings, Policy, Style, Trust};
+        let with = |case: Option<(AnywayCase, bool, &str)>| {
+            let mut spec = [(false, ""); 5];
+            if let Some((c, all, re)) = case {
+                spec[c as usize] = (all, re);
+            }
+            let base = BaseSettings {
+                style: Style::Digest,
+                update: UpdatePolicy::for_tests(),
+            };
+            let policy = Policy::new(base, vec![], Arc::new(Trust::default()))
+                .with_anyway(AnywaySettings::new(spec).unwrap());
+            Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default()).with_policy(policy)
+        };
+        let files = MemFiles::new().run("a.yml", "image: app:1\n");
+        let e = AnywayCase::UnseenInclude;
+        let cases = [
+            (Some((e, true, "")), true),
+            (Some((e, false, "X")), true),
+            (None, false),
+            (Some((AnywayCase::DifferentArtifacts, true, "")), false),
+            (Some((AnywayCase::OtherReaders, false, "X")), false),
+            (Some((AnywayCase::OutsideRun, true, "")), false),
+            (Some((AnywayCase::FollowedDefinition, true, "")), false),
+        ];
+        for (case, want) in cases {
+            let got = env(&with(case), &files, &ProjectEnv::default()).await;
+            assert_eq!(got.unseen_include, want, "{case:?}");
+        }
     }
 
     fn fetches(ctx: &Ctx) -> usize {

@@ -55,6 +55,12 @@ impl Policy {
         self.anyway.enabled(case, name)
     }
 
+    /// `case` is on for some name: its key is `true` or it has a regex.
+    pub fn anyway_any(&self, case: AnywayCase) -> bool {
+        let (all, re) = self.anyway.setting(case);
+        all || !re.is_empty()
+    }
+
     pub fn base(&self) -> &BaseSettings {
         &self.base
     }
@@ -173,6 +179,21 @@ mod tests {
         assert!(!p.anyway(AnywayCase::OtherReaders, "TAGS"));
         assert!(!p.anyway(AnywayCase::DifferentArtifacts, "TAG"));
         assert!(!policy(vec![]).anyway(AnywayCase::OtherReaders, "TAG"));
+    }
+
+    /// `anyway_any`: the key `true` or a regex set; off without settings.
+    #[test]
+    fn policy_anyway_any_is_key_or_regex() {
+        let on = |all: bool, re: &str| {
+            let mut spec = [(false, ""); 5];
+            spec[AnywayCase::UnseenInclude as usize] = (all, re);
+            policy(vec![]).with_anyway(AnywaySettings::new(spec).unwrap())
+        };
+        assert!(on(true, "").anyway_any(AnywayCase::UnseenInclude));
+        assert!(on(false, "X").anyway_any(AnywayCase::UnseenInclude));
+        assert!(!on(false, "").anyway_any(AnywayCase::UnseenInclude));
+        assert!(!on(true, "").anyway_any(AnywayCase::FollowedDefinition));
+        assert!(!policy(vec![]).anyway_any(AnywayCase::UnseenInclude));
     }
 
     fn subject<'a>(plugin: &'a str, kind: &'a str, whose: Option<Whose>) -> Subject<'a> {

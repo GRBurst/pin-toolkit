@@ -148,7 +148,7 @@ Acceptance:
   `fake.rs`: `Model::use_unseen(kind, at, ctx, reason, parts)` (an `Err` with `as_seen: Some`). Doc test none (all
   `pub(super)`). Build-up markers on unused items. Size ≈ 45.
   files: crates/pin-core/src/{share.rs,run/pass.rs,run/pass/unseen.rs,run/pass/decide.rs,run/pass/fake.rs} · verify: TC share && TC pass && OPT0 · check: `grep -q 'Unseen(Skip)' crates/pin-core/src/share.rs` · depends: T2
-- [ ] V1e1c.T3b: `ProjectEnv.unseen_include` (D610; plan review M2 a). `plugin.rs` `ProjectEnv` (l.343–375) gains
+- [x] V1e1c.T3b: `ProjectEnv.unseen_include` (D610; plan review M2 a). `plugin.rs` `ProjectEnv` (l.343–375) gains
   `unseen_include: bool` (doc: "case E can enable some name: the plugin computes `Failed.as_seen`"), `false` in
   `Default` (l.376); `policy/decide.rs` `Policy::anyway_any(case) -> bool` (`AnywaySettings::setting(case)`: the key
   `true` or a regex set); `run/pass/prescan.rs` `env` (l.12–18) sets `env.unseen_include =

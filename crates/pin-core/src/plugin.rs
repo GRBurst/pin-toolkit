@@ -371,6 +371,9 @@ pub struct ProjectEnv {
     /// archive's folders) is never listed here, and no other field lists
     /// one.
     pub group_dirs: Vec<PathBuf>,
+    /// Case E can enable some name: the plugin computes `Failed.as_seen`
+    /// (D610; `prescan::env` sets it from the policy).
+    pub unseen_include: bool,
 }
 
 impl Default for ProjectEnv {
@@ -389,6 +392,7 @@ impl Default for ProjectEnv {
             api_sources: false,
             sources: crate::follow::Sources::default(),
             group_dirs: Vec::new(),
+            unseen_include: false,
         }
     }
 }
