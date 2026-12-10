@@ -103,8 +103,11 @@ fn fate<'a>(gp: &'a GroupPlan, routed: Option<&'a Routed>) -> Option<Fate<'a>> {
         return Some(Fate::Routed(r));
     }
     let why = gp.row.as_ref()?;
-    // VD38: a conflict is the first outcome, and `unresolved` (V §5.6).
-    let conflict = matches!(gp.outcomes.first(), Some(Outcome::Conflict(c)) if c == why);
+    // VD38: a conflict is the first outcome, and `unresolved` (V §5.6),
+    // unless the row is a later outcome's (S58, VD64; D612). A row that is
+    // none of the outcomes (N3's site text, D495) keeps the status.
+    let first = matches!(gp.outcomes.first(), Some(Outcome::Conflict(_)));
+    let conflict = first && !gp.outcomes.iter().skip(1).any(|o| o.skip() == why);
     Some(Fate::Stopped(why, conflict))
 }
 

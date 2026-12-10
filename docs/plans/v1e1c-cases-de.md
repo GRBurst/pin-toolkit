@@ -276,7 +276,7 @@ Acceptance:
   `group_row_at_definition_not_at_restored_use` red; `first` over `Ok` members only →
   `all_restored_definition_group_keeps_row` red. Size ≈ 28.
   files: crates/pin-core/src/run/pass/{rows.rs,notes.rs} · verify: TC rows && TC notes && OPT0 · check: `grep -q 'fn restored_e_use_keeps_vd5_row' crates/pin-core/src/run/pass/rows.rs` · depends: T11
-- [ ] V1e1c.T13: N3 — a group cleared by the site fixpoint names the site (D495; security-review-3 l.77). `dissolve.rs`
+- [x] V1e1c.T13: N3 — a group cleared by the site fixpoint names the site (D495; security-review-3 l.77). `dissolve.rs`
   `sites` (l.143–186) also returns, per group whose flag it clears, the first failed site and whether a definition's
   value is there; `step4a` (l.24–74) gives that group §F.5's text with the step-4 row's class instead of the step-4
   text, which named an enabled case; `rows.rs` `fate` (l.100–108) keeps its status: a conflict first outcome stays

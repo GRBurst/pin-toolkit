@@ -11,7 +11,7 @@ use crate::policy::Where;
 use crate::policy::anyway::AnywayCase;
 use crate::report::Skip;
 use crate::run::Ctx;
-use crate::share::{self, Group};
+use crate::share::{self, Group, TEXT_MAX, clip};
 
 #[cfg(test)]
 use super::steps;
@@ -42,7 +42,23 @@ pub(crate) async fn step4a<P: Plugin>(
     if !dissolved.contains(&true) {
         return groups;
     }
-    let drafts = sites(project, &groups, &mut dissolved, &in_run);
+    let (drafts, cleared) = sites(project, &groups, &mut dissolved, &in_run);
+    for (g, (at, def)) in cleared {
+        // D495 (N3): the row names the site that stopped the group, with
+        // the step-4 row's class (its status is rows.rs `fate`'s).
+        let class = groups[g].row.as_ref().map(|r| r.class);
+        let first = groups[g].outcomes.first().map(|o| o.skip().class);
+        let Some(class) = class.or(first) else {
+            continue;
+        };
+        let label = files.file(at.file).map_or("", |f| f.display.as_str());
+        let place = format!("{}:{}", clip(label, TEXT_MAX), at.line + 1);
+        let text = match def {
+            true => format!("resolved anyway needs {place} to hold no definition's value"),
+            false => format!("resolved anyway needs every use at {place} to be resolved anyway"),
+        };
+        groups[g].row = Some(Skip::new(class, text));
+    }
     for (gp, _) in groups.iter_mut().zip(&dissolved).filter(|(_, d)| **d) {
         (gp.dissolved, gp.row, gp.rep) = (true, None, None);
     }
@@ -142,7 +158,7 @@ fn sites<T>(
     groups: &[GroupPlan],
     dissolved: &mut [bool],
     in_run: &dyn Fn(FileId) -> bool,
-) -> Vec<SiteDraft> {
+) -> (Vec<SiteDraft>, Cleared) {
     let uses = &project.uses;
     let mut at_site: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
     for (u, x) in uses.iter().enumerate().filter(|(_, x)| in_run(x.at.file)) {
@@ -160,9 +176,15 @@ fn sites<T>(
         .filter(|(s, us)| def_at.contains(s) || !us.iter().all(|u| live(u, dissolved)))
         .map(|(s, _)| *s)
         .collect();
+    let was = dissolved.to_vec();
+    let mut cleared = Cleared::new();
     let mut work: Vec<_> = failed.iter().copied().collect();
     while let Some(s) = work.pop() {
         for g in at_site[&s].iter().filter_map(|&u| group_of[u]) {
+            // D495: the first failed site (site order) that reaches `g`.
+            if was[g] && cleared.get(&g).is_none_or(|(at, _)| s < key(at)) {
+                cleared.insert(g, (uses[at_site[&s][0]].at.clone(), def_at.contains(&s)));
+            }
             if std::mem::take(&mut dissolved[g]) {
                 for k in groups[g].group.uses.iter().map(|&v| key(&uses[v].at)) {
                     if at_site.contains_key(&k) && failed.insert(k) {
@@ -172,15 +194,20 @@ fn sites<T>(
             }
         }
     }
-    (at_site.into_iter())
+    let drafts = (at_site.into_iter())
         .filter(|(_, us)| us.iter().all(|u| live(u, dissolved)))
         .map(|(_, us)| SiteDraft {
             site: uses[us[0]].at.clone(),
             groups: us.iter().filter_map(|&u| group_of[u]).collect(),
             uses: us,
         })
-        .collect()
+        .collect();
+    (drafts, cleared)
 }
+
+/// D495 (N3): per group the fixpoint cleared, the failed site that stopped
+/// it and whether a definition's value is there.
+type Cleared = BTreeMap<usize, (Site, bool)>;
 
 /// D416 (V §5.6 rule 6, §5.9; §F.4): the site groups of `drafts`,
 /// checked as literal groups. Every use is re-decided in its `literal`
@@ -561,7 +588,7 @@ mod tests {
         let d = decided(&fake, &ctx(OFF), project, files).await;
         assert_eq!(d.groups.len(), dissolved.len(), "{:?}", d.groups);
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
-        sites(&d.project, &d.groups, dissolved, &in_run)
+        sites(&d.project, &d.groups, dissolved, &in_run).0
     }
 
     /// S61 (e)/(f): `.base` with `image: reg/app:$TAG`, extended by jobs
@@ -681,7 +708,7 @@ mod tests {
         d.groups[0].group.uses = vec![0];
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
         let mut dissolved = [true];
-        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run).0;
         assert_eq!((got, dissolved), (Vec::new(), [false]));
     }
 
@@ -759,7 +786,7 @@ mod tests {
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
         let mut dissolved = [true];
         steps::budget(n);
-        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        let got = sites(&d.project, &d.groups, &mut dissolved, &in_run).0;
         steps::budget(usize::MAX);
         assert_eq!(got.len(), n);
     }
@@ -792,7 +819,7 @@ mod tests {
         let d = decided(fake, ctx, project, files).await;
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
         let mut dissolved = vec![true; d.groups.len()];
-        let drafts = sites(&d.project, &d.groups, &mut dissolved, &in_run);
+        let drafts = sites(&d.project, &d.groups, &mut dissolved, &in_run).0;
         let (p, states, parsed) = (&d.project, &d.states, &d.parsed);
         let plans = site_groups(fake, ctx, p, states, parsed, &drafts, files).await;
         (d, plans)
@@ -948,7 +975,7 @@ mod tests {
         let ctx = ctx(OFF);
         let d = decided(&fake, &ctx, p, &files).await;
         let in_run = |id| files.file(id).is_some_and(|f| f.in_run);
-        let drafts = sites(&d.project, &d.groups, &mut [true], &in_run);
+        let drafts = sites(&d.project, &d.groups, &mut [true], &in_run).0;
         let (p, states, parsed) = (&d.project, &d.states, &d.parsed);
         steps::budget(2 * n);
         let plans = site_groups(&fake, &ctx, p, states, parsed, &drafts, &files).await;
@@ -970,6 +997,121 @@ mod tests {
         let groups = d.groups.clone();
         let out = step4a(&fake, &ctx, p, states, parsed, groups, files).await;
         (d, out)
+    }
+
+    /// N3 (D495): `TAG` (in `ci.yml`) read by `reg/api:$TAG` and
+    /// `reg/worker:$TAG`; with `shared`, a use that cannot be resolved
+    /// reads `reg/api:$TAG`'s scalar too (an alias: one site, a use outside
+    /// the group), else a definition `X` has its value at that scalar.
+    fn n3_model(files: &MemFiles, shared: bool) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let def_at = m.site("ci.yml", "\"1.0\"");
+        let lit = m.lit(&def_at);
+        let tag = m.def("TAG", def_at, "global");
+        for pfx in ["reg/api:", "reg/worker:"] {
+            let at = m.site("ci.yml", &format!("{pfx}$TAG"));
+            let parts = vec![prefix(&at, pfx), var(tag, vec![lit.clone()])];
+            m.use_ok("image", at, "job", parts);
+        }
+        let at = m.site("ci.yml", "reg/api:$TAG");
+        if shared {
+            let failed = Skip::new(ReasonClass::Error, "unresolved");
+            m.use_err("image", at, "job c", failed, &[]);
+        } else {
+            m.def("X", at, "global");
+        }
+        m.build()
+    }
+
+    const N3_CI: &str =
+        "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\nb:\n  image: reg/worker:$TAG\n";
+
+    /// The statuses of the rows the groups of `out` give (`assemble`).
+    fn statuses(d: &Decided, out: &[GroupPlan], files: &MemFiles) -> Vec<crate::report::Status> {
+        let merged = super::super::Merged {
+            routed: Vec::new(),
+            per_file: BTreeMap::new(),
+        };
+        let none = BTreeMap::new();
+        let all = super::super::rows::assemble(&d.project, &d.states, out, merged, files, &none);
+        let rows = all.files.into_values().flat_map(|r| r.unwrap_or_default());
+        rows.filter(|r| r.finding.line == 1)
+            .map(|r| r.finding.status)
+            .collect()
+    }
+
+    /// N3 (D495, security-review-3 l.77; shape built here, `f1x2` is not
+    /// recorded): `$TAG` for two artifacts with A on, one site shared with
+    /// a use outside the group. The site fixpoint clears the group, and
+    /// its row names the site, not the enabled case; its class and status
+    /// are the step-4 row's (`unresolved`, a conflict, M6).
+    #[tokio::test]
+    async fn n3_cleared_group_row_names_site() {
+        let files = MemFiles::new().run("ci.yml", N3_CI);
+        let (d, out) = step4a_of(n3_model(&files, true), &files, on(&[A])).await;
+        assert!(!out[0].dissolved);
+        let row = out[0].row.as_ref().expect("a row");
+        let text = "resolved anyway needs every use at ci.yml:4 to be resolved anyway";
+        assert_eq!((row.class, row.text.as_ref()), (ReasonClass::Shared, text));
+        assert_eq!(
+            statuses(&d, &out, &files),
+            [crate::report::Status::Unresolved]
+        );
+    }
+
+    /// N3 (D495): a definition's value at the site gives the other text.
+    #[tokio::test]
+    async fn n3_definition_at_site_row() {
+        let files = MemFiles::new().run("ci.yml", N3_CI);
+        let (d, out) = step4a_of(n3_model(&files, false), &files, on(&[A])).await;
+        let row = out[0].row.as_ref().expect("a row");
+        let text = "resolved anyway needs ci.yml:4 to hold no definition's value";
+        assert_eq!((row.class, row.text.as_ref()), (ReasonClass::Shared, text));
+        assert_eq!(
+            statuses(&d, &out, &files),
+            [crate::report::Status::Unresolved]
+        );
+    }
+
+    /// N3 (M6): a group whose first outcome is not a conflict (rule 2,
+    /// case B) gets the site text and stays `skipped`.
+    #[tokio::test]
+    async fn n3_rule2_first_group_stays_skipped() {
+        let ci = "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\n  script: [x]\n\
+                  b:\n  image: reg/api:$TAG\n";
+        let files = MemFiles::new().run("ci.yml", ci);
+        let mut m = Model::over(&files);
+        let def_at = m.site("ci.yml", "\"1.0\"");
+        let lit = m.lit(&def_at);
+        let tag = m.def("TAG", def_at, "global");
+        for n in 0..2 {
+            let at = m.site_nth("ci.yml", "reg/api:$TAG", n);
+            let parts = vec![prefix(&at, "reg/api:"), var(tag, vec![lit.clone()])];
+            m.use_ok("image", at, "job", parts);
+        }
+        let shared = m.site("ci.yml", "reg/api:$TAG");
+        let failed = Skip::new(ReasonClass::Error, "unresolved");
+        m.use_err("image", shared, "job c", failed, &[]);
+        let mut p = m.build();
+        let at = Model::over(&files).site("ci.yml", "script");
+        p.occurrences.push(crate::origin::Occurrence {
+            def: p.defs[0].id,
+            at,
+            what: "pushed by script:".to_string(),
+            opaque: false,
+        });
+        let (d, out) = step4a_of(p, &files, on(&[B])).await;
+        assert!(matches!(
+            d.groups[0].outcomes[0],
+            crate::share::Outcome::AlsoUsed(_)
+        ));
+        let row = out[0].row.as_ref().expect("a row");
+        assert!(
+            row.text
+                .starts_with("resolved anyway needs every use at ci.yml:"),
+            "{row:?}"
+        );
+        assert_eq!(statuses(&d, &out, &files), [crate::report::Status::Skipped]);
     }
 
     /// §F.2: site groups come after the step-4 groups in the order of
