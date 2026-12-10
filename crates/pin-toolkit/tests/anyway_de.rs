@@ -165,3 +165,75 @@ async fn s60_template() {
     };
     check_s60("s60-template", &want).await;
 }
+
+const D_CI: &str = include_str!("fixtures/anyway-followed-d/.gitlab-ci.yml");
+const D_REPO: &str = include_str!("fixtures/anyway-followed-d/.pin-toolkit.toml");
+const D_GLOBAL: &str = include_str!("fixtures/anyway-followed-d/global-config.toml");
+const D_TAG: &str = include_str!("fixtures/anyway-followed-d/gitlab/teama/ci-lib/tag.yml");
+static D_SERVED: [Served; 1] = [("teama/ci-lib", "tag.yml", D_TAG)];
+
+/// One S59 run (`--api-includes`, `-v`): D on for `TAG`, the global config
+/// `global` (`None`: no `trusted-registries`).
+async fn run_d(name: &str, global: Option<&str>) -> Run {
+    let files = [(".gitlab-ci.yml", D_CI), (".pin-toolkit.toml", D_REPO)];
+    let opts = StubOpts {
+        global,
+        ..StubOpts::default()
+    };
+    let argv = [
+        "pin-toolkit",
+        "-v",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let run = run_stub_with(name, &files, &[], &D_SERVED, &argv, &opts).await;
+    assert_no_marker(&run);
+    run
+}
+
+/// The registry requests of a run (the stub serves registries under `/h/`).
+fn registry_requests(run: &Run) -> Vec<&String> {
+    run.requests.iter().filter(|r| r.contains(" /h/")).collect()
+}
+
+/// S59 (a), row 79 (D491): `followed-definition-match = "TAG"` and a trusted
+/// registry pin the app at its use site; the followed `tag.yml` is not
+/// written; one registry lookup.
+#[tokio::test]
+async fn s59a_followed_definition_pinned_at_use_site() {
+    let run = run_d("s59a", Some(D_GLOBAL)).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let d = digest_of(&format!("{H}/app:1.0"));
+    let row = format!(
+        ".gitlab-ci.yml:5  gitlab-ci:image  pinned  {H}/app:$TAG -> {H}/app:$TAG@{d}  # {H}/app:1.0  (resolved anyway: followed-definition; $TAG)"
+    );
+    assert_eq!(rows_of(out), [row.as_str()], "{out}");
+    let pinned = D_CI.replace("app:$TAG", &format!("app:$TAG@{d}  # 1.0"));
+    assert_eq!(run.files[".gitlab-ci.yml"], pinned);
+    assert!(
+        run.files.keys().all(|k| !k.ends_with("tag.yml")),
+        "{:?}",
+        run.files.keys()
+    );
+    let lookup =
+        "HEAD /h/registry.example.com/v2/teama-docker-dev-local/app/manifests/1.0".to_string();
+    assert_eq!(registry_requests(&run), [&lookup], "{:?}", run.requests);
+}
+
+/// S59 (b): without `trusted-registries` the leak guard refuses before any
+/// lookup (row 61); the registry stub receives no request.
+#[tokio::test]
+async fn guard_s59b_no_request() {
+    let run = run_d("s59b", None).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    assert!(registry_requests(&run).is_empty(), "{:?}", run.requests);
+    let why = "text from teama/ci-lib:tag.yml would be sent to registry.example.com, which is not a trusted registry (leak guard; allow with trusted-registries, or send-followed-text to send anyway)";
+    let row = format!(
+        ".gitlab-ci.yml:5  gitlab-ci:image  skipped ({why})  {H}/app:$TAG -> -  # {H}/app:$TAG"
+    );
+    assert_eq!(rows_of(out), [row.as_str()], "{out}");
+    assert_eq!(run.files[".gitlab-ci.yml"], D_CI);
+}

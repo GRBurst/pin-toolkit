@@ -322,7 +322,7 @@ branches and targets.
   said `  # 1.0`). Open: `post::updated` (D568) compares the same way without the loan (an include update in an E run
   would call a lent use stale); not covered here.
   files: crates/pin-core/src/run/{pass.rs,pass/post.rs,pass/unseen.rs}, crates/pin-toolkit/tests/anyway_de.rs · verify: TC lent_ && `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn lent_use_compares_as_seen' crates/pin-core/src/run/pass/post.rs` · depends: T15
-- [ ] V1e1c.T16: S59 end to end (row 79; D491). Fixture `anyway-followed-d` (§G.1, T0b's; a copy of `anyway-followed` with
+- [x] V1e1c.T16: S59 end to end (row 79; D491). Fixture `anyway-followed-d` (§G.1, T0b's; a copy of `anyway-followed` with
   `followed-definition-match = "TAG"`; `anyway-followed` itself is unchanged, row 45b's test reads it). In
   `tests/anyway_de.rs`: `s59a_followed_definition_pinned_at_use_site` (`--api-includes`, wiremock; global
   `trusted-registries`: `…/app:$TAG@sha256:<d>  # 1.0` at the use site; the followed `tag.yml` is not written; one
@@ -644,8 +644,8 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 
 | Scenario/row | Check (task) | Planted violation → red | Seen |
 |---|---|---|---|
-| S59 (a), row 79 | `s59a_followed_definition_pinned_at_use_site` (T16) | D's tag dropped (context case `None` again) → row 45b | [ ] |
-| S59 (b) | `guard_s59b_no_request` (T16) | `step4a` after `guard::check` → a registry request | [ ] |
+| S59 (a), row 79 | `s59a_followed_definition_pinned_at_use_site` (T16) | D's tag dropped (context case `None` again) → row 45b | [x] |
+| S59 (b) | `guard_s59b_no_request` (T16) | `step4a` after `guard::check` → a registry request | [x] |
 | S60 main, row 80 | `s60_unseen_include_pinned_at_use_site` (T15) | `check_cases` omits `Outcome::Unseen` → settle's internal row | [x] |
 | S60 `follow = false`, template | `s60_follow_false`, `s60_template` (T15) | `unseen_only` false for `FollowOff`/`NotFollowed` → not pinned | [x] |
 | S60 script-reader variant | `s60_script_reader_variant` (T19) | `settle` keeps every lent use; `check_cases` → `[Unseen]` alone → pins | [ ] |
