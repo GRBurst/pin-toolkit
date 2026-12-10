@@ -83,3 +83,110 @@ async fn n2_follower_row() {
         "the line is byte-identical"
     );
 }
+
+/// The row of an alias at an include position (X1, D497): constant text,
+/// the alias token as its reference, never the anchored value (S8).
+fn alias_row(line: usize, kind: &str, token: &str) -> String {
+    format!(
+        ".gitlab-ci.yml:{line}  gitlab-ci:{kind}  skipped (no editable position: the value comes from an anchor or !reference)  {token} -> -  # {token}"
+    )
+}
+
+/// The run file after an X1 run differs from the input only by the
+/// pinned image on its last line.
+fn assert_only_image_pinned(before: &str, after: &str) {
+    let (b, a): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    assert_eq!(a.len(), b.len(), "{after}");
+    let last = b.len() - 1;
+    assert_eq!(a[..last], b[..last], "{after}");
+    assert!(
+        a[last].starts_with(&format!("{}@sha256:", b[last])),
+        "{after}"
+    );
+}
+
+const IMAGE: &str = "app:\n  image: reg.example.com/app:1.0\n";
+
+/// X1 (D497; P1's shapes): every alias at an include entry — `ref: *v`
+/// (anchor in `variables:`), two entries aliasing one `ref`, `- *e` twice,
+/// `<<: *e` inside an entry, `component: *c` — has its own row on its
+/// alias line, nothing at the include is written, and no row carries the
+/// anchored value. An anchor that a row of BA's already reports keeps it.
+#[tokio::test]
+async fn x1_aliased_ref_has_row() {
+    let cases: [(&str, String, Vec<String>); 5] = [
+        (
+            "ref: *v",
+            "variables:\n  v: &v x1-anchored-ref\ninclude:\n  - project: g/p\n    file: a.yml\n    ref: *v\n".into(),
+            vec![alias_row(6, "include", "*v")],
+        ),
+        (
+            "two entries aliasing one ref",
+            "include:\n  - project: g/p\n    file: a.yml\n    ref: &r x1-anchored-ref\n  - project: g/q\n    file: b.yml\n    ref: *r\n  - project: g/s\n    file: c.yml\n    ref: *r\n".into(),
+            vec![
+                ".gitlab-ci.yml:4  gitlab-ci:include  skipped (the reference is also read through an alias at .gitlab-ci.yml:7)  x1-anchored-ref -> -  # x1-anchored-ref".into(),
+                alias_row(7, "include", "*r"),
+                alias_row(10, "include", "*r"),
+            ],
+        ),
+        (
+            "- *e twice",
+            "include:\n  - &e {project: g/p, file: a.yml}\n  - *e\n  - *e\n".into(),
+            vec![alias_row(3, "include", "*e"), alias_row(4, "include", "*e")],
+        ),
+        (
+            "<<: *e",
+            "include:\n  - &e {project: g/p, file: a.yml}\n  - <<: *e\n    ref: dev\n".into(),
+            vec![alias_row(3, "include", "*e")],
+        ),
+        (
+            "component: *c",
+            "variables:\n  c: &c gitlab.com/g/p/c@x1-anchored\ninclude:\n  - component: *c\n".into(),
+            vec![alias_row(4, "component", "*c")],
+        ),
+    ];
+    for (what, head, want) in cases {
+        let ci = format!("{head}{IMAGE}");
+        let run = run_with("res-x1", &ci, "", &[]).await;
+        let out = &run.out.stdout;
+        assert_eq!(run.out.code, 0, "{what}\n{out}{}", run.out.stderr);
+        let rows = rows_of(out);
+        let (image, includes) = rows.split_last().expect("rows");
+        assert!(image.contains("gitlab-ci:image  pinned"), "{what}\n{out}");
+        assert_eq!(includes, want, "{what}\n{out}");
+        assert!(
+            (includes.iter())
+                .all(|r| !r.contains("x1-anchored") || r.contains("also read through")),
+            "{what}: the anchored value is in a row\n{out}"
+        );
+        assert_only_image_pinned(&ci, &run.files[".gitlab-ci.yml"]);
+    }
+}
+
+/// X1's `$` variant (`&v $REF`, `ref: *v`): the alias row, and BA's row of
+/// the Borrowed use at the anchor (kept, D497), plus its note.
+#[tokio::test]
+async fn x1_dollar_anchor_keeps_both_rows() {
+    let ci = format!(
+        "variables:\n  v: &v $REF\ninclude:\n  - project: g/p\n    file: a.yml\n    ref: *v\n{IMAGE}"
+    );
+    let run = run_with("res-x1-dollar", &ci, "", &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let rows = rows_of(out);
+    let anchor = ".gitlab-ci.yml:2  gitlab-ci:include  skipped (no editable position: the value comes from an anchor or !reference)  $REF -> -  # $REF";
+    assert_eq!(
+        rows[..2],
+        [anchor.to_string(), alias_row(6, "include", "*v")],
+        "{out}"
+    );
+    assert!(rows[2].contains("gitlab-ci:image  pinned"), "{out}");
+    assert!(
+        run.out.stderr.contains(
+            "note: .gitlab-ci.yml:2: $REF not resolved (no editable position: the value comes from an anchor or !reference)"
+        ),
+        "{}",
+        run.out.stderr
+    );
+    assert_only_image_pinned(&ci, &run.files[".gitlab-ci.yml"]);
+}

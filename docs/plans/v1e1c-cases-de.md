@@ -462,7 +462,7 @@ open A3.
   for different artifacts`; status `unresolved`, exit 1, `--check` exit 1, as P2 at BA; plan review M6); `n2_follower_row` (P3's line: python's row `not written: another image on this line is
   refused (edit site has escapes)`; the line byte-identical). Planted: T13 and T14 reverted one at a time → red.
   files: crates/pin-toolkit/tests/anyway_residuals.rs, crates/pin-toolkit/tests/fixtures/anyway_residuals-*/** · verify: `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn n3_row_names_site' crates/pin-toolkit/tests/anyway_residuals.rs` · depends: Join A1/A2
-- [ ] V1e1c.T28: X1 end to end. P1's shapes: each aliased include `ref` has a row at its alias line (`skipped (no
+- [x] V1e1c.T28: X1 end to end. P1's shapes: each aliased include `ref` has a row at its alias line (`skipped (no
   editable position: the value comes from an anchor or !reference)`), nothing written, no text of the anchored value in
   the row. The `$` variant (`&v $REF`): the alias row and BA's anchor row. Planted: T7's loop matches nothing → red (no row).
   files: crates/pin-toolkit/tests/anyway_residuals.rs, crates/pin-toolkit/tests/fixtures/anyway_residuals-*/** · verify: `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn x1_aliased_ref_has_row' crates/pin-toolkit/tests/anyway_residuals.rs` · depends: T27
