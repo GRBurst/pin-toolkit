@@ -711,28 +711,28 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | S59 (b) | `guard_s59b_no_request` (T16) | `step4a` after `guard::check` → a registry request | [x] |
 | S60 main, row 80 | `s60_unseen_include_pinned_at_use_site` (T15) | `check_cases` omits `Outcome::Unseen` → settle's internal row | [x] |
 | S60 `follow = false`, template | `s60_follow_false`, `s60_template` (T15) | `unseen_only` false for `FollowOff`/`NotFollowed` → not pinned | [x] |
-| S60 script-reader variant | `s60_script_reader_variant` (T19) | `settle` keeps every lent use; `check_cases` → `[Unseen]` alone → pins | [ ] |
-| S60 artifacts variant | `s60_artifacts_variant` (T20) | E pushed before the conflict → the digest variant's row and exit code | [ ] |
-| S60 tail (outline plant 2) | `s60_tail_variant` (T20), `lend_needs_every_name` (T9) | `names` = tail def, or `lend` on any name → pinned | [ ] |
+| S60 script-reader variant | `s60_script_reader_variant` (T19) | `settle` keeps every lent use; `check_cases` → `[Unseen]` alone → pins | [x] |
+| S60 artifacts variant | `s60_artifacts_variant` (T20) | E pushed before the conflict → the digest variant's row and exit code | [x] |
+| S60 tail (outline plant 2) | `s60_tail_variant` (T20), `lend_needs_every_name` (T9) | `names` = tail def, or `lend` on any name → pinned | [x] |
 | S61 (c) | `s61c_followed_use_only` (T25) | `dissolvable` without its run-file check → a write | [ ] |
-| S61 not-cases for E | `s61_e_never_joins` (T25), `as_seen_set_for_unread_external_only` (T5) | frozen check dropped → pinned | [ ] |
-| `Failed.as_seen` only case E | `as_seen_only_case_e` (T6) | `tail_check` sets `as_seen` | [ ] |
-| D438 after D486 | `stale` tests (T2) | `stale::failed` reads `as_seen` | [ ] |
-| E opt-in; keys off byte-identical | `e_off_changes_nothing` (T22), `keys_off_goldens` (T0b, GOLD2), GOLD1, `spend_counts_as_seen_only_with_e` (T5) | `lend` ignores `enabled` → (ii) pins; E on for every name → GOLD2 red | [ ] |
-| E env flag (D610) | `env_unseen_include_follows_policy` (T3b), `unseen_only_false_with_e_off` (T4) | flag always `true` / ignored → red | [ ] |
-| D612 (D off, A on, followed conflict) | `d_off_a_on_names_followed_definition` (T23), `case_d_off_a_on_row_is_followed_skip` (T10) | context case `None` again → `unresolved` | [ ] |
-| E rerun (S62 shape) | `e_rerun_maintains_pin` (T21) | D492 reverted → rerun skips | [ ] |
+| S61 not-cases for E | `s61_e_never_joins` (T25), `as_seen_set_for_unread_external_only` (T5) | frozen check dropped → pinned | [x] |
+| `Failed.as_seen` only case E | `as_seen_only_case_e` (T6) | `tail_check` sets `as_seen` | [x] |
+| D438 after D486 | `stale` tests (T2) | `stale::failed` reads `as_seen` | [x] |
+| E opt-in; keys off byte-identical | `e_off_changes_nothing` (T22), `keys_off_goldens` (T0b, GOLD2), GOLD1, `spend_counts_as_seen_only_with_e` (T5) | `lend` ignores `enabled` → (ii) pins; E on for every name → GOLD2 red | [x] |
+| E env flag (D610) | `env_unseen_include_follows_policy` (T3b), `unseen_only_false_with_e_off` (T4) | flag always `true` / ignored → red | [x] |
+| D612 (D off, A on, followed conflict) | `d_off_a_on_names_followed_definition` (T23), `case_d_off_a_on_row_is_followed_skip` (T10) | context case `None` again → `unresolved` | [x] |
+| E rerun (S62 shape) | `e_rerun_maintains_pin` (T21) | D492 reverted → rerun skips | [x] |
 | D upstream change | `d_upstream_change_repins` (T24) | `record_differs` → `false` | [ ] |
-| D two uses, D vs C | `d_two_uses_pinned` (T23) | context case `C` for followed sites | [ ] |
-| Rows/notes of restored uses | `restored_e_use_keeps_vd5_row`, `notes_keep_vd5_for_restored` (T12) | no `Err` filter | [ ] |
-| All-restored groups (L4, D613) | `all_restored_definition_group_keeps_row`, `unseen_only_row_not_repeated_at_definition` (T12) | `first` over `Ok` members only → no row | [ ] |
-| N3 (status kept) | `n3_cleared_group_row_names_site` (T13), `n3_row_names_site` (T27) | step-4 row kept; `fate` without the later-outcome rule → `skipped`, exit 0 | [ ] |
-| spot N2 | `n2_follower_row_names_unit` (T14), `n2_follower_row` (T27) | followers copy the first's row | [ ] |
-| X1 | `x1_alias_at_include_ref_is_unsupported` (T7), `x1_aliased_ref_has_row` (T28) | whole-entry/`<<` arms dropped; the loop matches nothing | [ ] |
+| D two uses, D vs C | `d_two_uses_pinned` (T23) | context case `C` for followed sites | [x] |
+| Rows/notes of restored uses | `restored_e_use_keeps_vd5_row`, `notes_keep_vd5_for_restored` (T12) | no `Err` filter | [x] |
+| All-restored groups (L4, D613) | `all_restored_definition_group_keeps_row`, `unseen_only_row_not_repeated_at_definition` (T12) | `first` over `Ok` members only → no row | [x] |
+| N3 (status kept) | `n3_cleared_group_row_names_site` (T13), `n3_row_names_site` (T27) | step-4 row kept; `fate` without the later-outcome rule → `skipped`, exit 0 | [x] |
+| spot N2 | `n2_follower_row_names_unit` (T14), `n2_follower_row` (T27) | followers copy the first's row | [x] |
+| X1 | `x1_alias_at_include_ref_is_unsupported` (T7), `x1_aliased_ref_has_row` (T28) | whole-entry/`<<` arms dropped; the loop matches nothing | [x] |
 | Tab retries | `tree_within_failed_walk_charges_parsed_text`, `tree_within_charge_clamped_to_left` (T8), `tab_retries_share_the_budget` (T29) | charge `built` only; no clamp → panic | [ ] |
-| E and the leak guard | `guard_e_no_request` (T26) | `guard::check` skips groups holding lent uses → a request | [ ] |
-| `<local>` L2 | `local_reason_is_no_local_copy` (T30) | `not_allowed` drops `no local copy; ` | [ ] |
-| Memo: E names | `lend_names_memo_bounded` (T9) | memo removed → steps > bound | [ ] |
+| E and the leak guard | `guard_e_no_request` (T26) | `guard::check` skips groups holding lent uses → a request | [x] |
+| `<local>` L2 | `local_reason_is_no_local_copy` (T30) | `not_allowed` drops `no local copy; ` | [x] |
+| Memo: E names | `lend_names_memo_bounded` (T9) | memo removed → steps > bound | [x] |
 | Budget: E on a bomb | `e_alias_bomb_bounded` (T22), `x1_alias_bomb_linear` (T7) | lend in an exceeded model | [ ] |
 
 ### §F Snippets
@@ -894,19 +894,19 @@ Err((err, marker, built)) => {
 
 | Invariant | Check | Plant | Seen |
 |---|---|---|---|
-| S1 the leak guard runs on D/E site groups before any lookup | `guard_s59b_no_request` (T16), `guard_e_no_request` (T26, M5) | step4a after the guard; `guard::check` skips groups holding lent uses | [ ] |
-| S2 a lent use of a definition group is looked up only via a dissolved site group | `guard_settle_no_rep_for_case_e_definition_group` (T11) | remove settle's `rep = None` | [ ] |
-| S3 no write outside the run file; the followed file byte-identical | T16 a, T23 | route writes at the definition | [ ] |
-| S4 suffix names ⊆ names read; no followed value in rows/notes/JSON/`--debug` | T26 | names = every def of the file | [ ] |
-| S5 keys off byte-identical; D/E off changes only D612 | GOLD1, GOLD2 (T0b), `e_off_changes_nothing` (T22), T5's spend test | `lend` ignores `enabled`; E on for every name | [ ] |
-| S6 frozen, matrix, `rules:variables`, run-time never join | T5, T25 | frozen check dropped | [ ] |
-| S7 bounded walks (names memo, alias bombs) | T7, T9, T22 | memo removed | [ ] |
-| S8 X1 row text constant | T28 | the anchored value in the row | [ ] |
+| S1 the leak guard runs on D/E site groups before any lookup | `guard_s59b_no_request` (T16), `guard_e_no_request` (T26, M5) | step4a after the guard; `guard::check` skips groups holding lent uses | [x] |
+| S2 a lent use of a definition group is looked up only via a dissolved site group | `guard_settle_no_rep_for_case_e_definition_group` (T11) | remove settle's `rep = None` | [x] |
+| S3 no write outside the run file; the followed file byte-identical | T16 a, T23 | route writes at the definition | [x] |
+| S4 suffix names ⊆ names read; no followed value in rows/notes/JSON/`--debug` | T26 | names = every def of the file | [x] |
+| S5 keys off byte-identical; D/E off changes only D612 | GOLD1, GOLD2 (T0b), `e_off_changes_nothing` (T22), T5's spend test | `lend` ignores `enabled`; E on for every name | [x] |
+| S6 frozen, matrix, `rules:variables`, run-time never join | T5, T25 | frozen check dropped | [x] |
+| S7 bounded walks (names memo, alias bombs) | T7, T9, T22 | memo removed | [x] |
+| S8 X1 row text constant | T28 | the anchored value in the row | [x] |
 | S9 tab retries bounded per pass; `spent ≤ path_max` | T8 (incl. `tree_within_charge_clamped_to_left`), T29 | charge `built`; no clamp | [ ] |
-| S10 `as_seen` only for case E | T6 | `tail_check` sets it | [ ] |
-| S11 E off again: VD5 row, no request | T21 | lend ignores `enabled` | [ ] |
-| S12 every restored use has exactly one row (no duplicate at a definition-less group site, none at an Unseen-only definition, D613); a D492 group refused by the guard keeps only its VD5 row (row 61 dropped: every member restored; plan review N2, accepted) | T12, T26 | drop the no-row rule | [ ] |
-| S13 N3 never lowers an exit code | T13, T27 | `fate` without the later-outcome rule | [ ] |
+| S10 `as_seen` only for case E | T6 | `tail_check` sets it | [x] |
+| S11 E off again: VD5 row, no request | T21 | lend ignores `enabled` | [x] |
+| S12 every restored use has exactly one row (no duplicate at a definition-less group site, none at an Unseen-only definition, D613); a D492 group refused by the guard keeps only its VD5 row (row 61 dropped: every member restored; plan review N2, accepted) | T12, T26 | drop the no-row rule | [x] |
+| S13 N3 never lowers an exit code | T13, T27 | `fate` without the later-outcome rule | [x] |
 
 **G.3 Lane controls.** Each lane ends with TC ''/TG ''/TT '' for its crates and OPT0; test-only lanes change no
 `src/` (`git diff --quiet <fork> -- 'crates/*/src'`).
