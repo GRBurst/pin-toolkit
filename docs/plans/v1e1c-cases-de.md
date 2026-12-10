@@ -215,7 +215,7 @@ Acceptance:
   → `x1_alias_at_include_ref_is_unsupported` red. Permitted changes: T0's list (discover snapshots of fixtures with an
   alias at an include entry). Size ≈ 20.
   files: crates/pin-gitlab-ci/src/{discover.rs,project.rs} · verify: TG x1_ && TG discover && OPT0 · check: `grep -q 'fn x1_alias_at_include_ref_is_unsupported' crates/pin-gitlab-ci/src/discover.rs` · depends: T6
-- [ ] V1e1c.T8: Tab retries charge the text they parse (D498; V1e-1a close-out carry-over, T46i F1). `yaml.rs`
+- [x] V1e1c.T8: Tab retries charge the text they parse (D498; V1e-1a close-out carry-over, T46i F1). `yaml.rs`
   `parse()` (l.1068–1105): a failed walk adds `max(built, c2b[marker.index()])` to `spent` (the marker counts chars,
   `c2b` l.1077 maps them to bytes; `left` counts path bytes, `yaml.rs` l.30–37, and a parsed text byte is charged as
   one), clamped: `*s = (*s + charge).min(path_max)`, `max = path_max.saturating_sub(spent)` (l.1082), and

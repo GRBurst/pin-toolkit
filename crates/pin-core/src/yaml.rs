@@ -1079,13 +1079,16 @@ fn parse(
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
     loop {
-        let max = path_max - spent.as_deref().map_or(0, |s| *s);
+        let max = path_max.saturating_sub(spent.as_deref().map_or(0, |s| *s));
         let (err, marker) = match walk(text, &src, &c2b, lines, mask, max) {
             Ok(nodes) => return Ok((nodes, src)),
             Err((err, marker, built)) => {
-                // built <= max unless cut: `spent` stays within `path_max`
+                // D498: a failed walk pays the text it parsed (chars to
+                // bytes) when that is more than the paths it built; clamped
+                // so `spent` stays within `path_max`.
+                let parsed = marker.map_or(0, |m| c2b[m.min(c2b.len() - 1)]);
                 if let Some(s) = spent.as_deref_mut().filter(|_| err.msg != PATHS_TOO_LARGE) {
-                    *s += built;
+                    *s = (*s + built.max(parsed)).min(path_max);
                 }
                 (err, marker)
             }

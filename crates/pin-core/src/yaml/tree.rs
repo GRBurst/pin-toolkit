@@ -173,7 +173,7 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
         *left,
         Some(&mut spent),
     );
-    *left -= spent;
+    *left = left.saturating_sub(spent);
     let (_, src) = parsed?;
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
     c2b.push(src.len());
@@ -618,6 +618,67 @@ mod tests {
         let err = tree_within(&text, &mut left).unwrap_err();
         assert!(err.msg.starts_with("invalid YAML"), "{}", err.msg);
         assert!(MAX_PATH_BYTES - left >= 41 * one, "walks paid");
+    }
+
+    /// A 1 MiB quoted scalar, then `tabs` lines with a tab after the colon:
+    /// each tab makes one failed walk that parses the scalar again.
+    fn slow_tab_file(tabs: usize) -> String {
+        let lines: String = (0..tabs).map(|i| format!("k{i}:\tx\n")).collect();
+        format!("v: \"{}\"\n{lines}", "a".repeat(1 << 20))
+    }
+
+    /// V1e1c.T8 (D498): a failed walk takes the text it parsed from the
+    /// shared budget, not only the path bytes it built (a scalar holds none).
+    #[test]
+    fn tree_within_failed_walk_charges_parsed_text() {
+        for tabs in [1, 3] {
+            let mut left = MAX_PATH_BYTES;
+            tree_within(&slow_tab_file(tabs), &mut left).unwrap();
+            let spent = MAX_PATH_BYTES - left;
+            assert!(spent >= tabs << 20, "{tabs} walks paid {spent} bytes");
+        }
+    }
+
+    /// V1e1c.T8 (D498, T46i F1): the retries of many files draw from one
+    /// `left`: the bytes they re-parse in all stay within it plus the
+    /// files' own text, so 150 files do not each parse their text over and
+    /// over.
+    #[test]
+    fn tree_within_retries_shared_across_files() {
+        let (initial, tabs) = (64 << 20, 3);
+        let text = slow_tab_file(tabs);
+        let (mut left, mut reparsed, mut own, mut ended) = (initial, 0, 0, false);
+        for _ in 0..150 {
+            match tree_within(&text, &mut left) {
+                Ok(_) => {
+                    reparsed += tabs << 20;
+                    own += text.len();
+                }
+                Err(e) => {
+                    assert_eq!(e.msg, PATHS_TOO_LARGE);
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        assert!(ended, "the shared budget ended the run");
+        assert!(reparsed <= initial + own, "{reparsed} re-parsed bytes");
+    }
+
+    /// V1e1c.T8 (plan review M4): the charge never exceeds what is left: a
+    /// failed walk at byte 1 000 with 500 bytes left empties it (no
+    /// underflow: debug panics, release wraps), and every later file is too
+    /// large.
+    #[test]
+    fn tree_within_charge_clamped_to_left() {
+        let text = format!("{}\nk:\tx\n", "#".repeat(1000));
+        let mut left = 500;
+        let err = tree_within(&text, &mut left).unwrap_err();
+        assert_eq!(err.msg, PATHS_TOO_LARGE);
+        assert_eq!(left, 0);
+        let err = tree_within("a: 1\n", &mut left).unwrap_err();
+        assert_eq!(err.msg, PATHS_TOO_LARGE);
+        assert_eq!(left, 0);
     }
 
     /// V1e1a.T29w (D565): a closed collection holds its nodes and no spare
