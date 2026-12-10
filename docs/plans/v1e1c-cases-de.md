@@ -388,7 +388,7 @@ Each lane owns one new test file and its fixtures (prefix = lane file stem).
 
 ### Lane A1 — case E variants (`.worktrees/v1e1c-a1`; `tests/anyway_e.rs`; T19–T22)
 
-- [ ] V1e1c.T19: S60 script-reader variant (V rev. 7 M2). S5's shape (`APP_VERSION` read by `script: docker push
+- [x] V1e1c.T19: S60 script-reader variant (V rev. 7 M2). S5's shape (`APP_VERSION` read by `script: docker push
   …:$APP_VERSION-$CI_COMMIT_TAG`) plus an unread include: `unseen-include-match = "APP_VERSION"` only → definition row
   `skipped ($APP_VERSION is also used at <f>:<l> (script))`, the use keeps its VD5 row, nothing written; with
   `other-readers-match = "APP_VERSION"` too → pinned at the use site (`resolved anyway: other-readers, unseen-include`).
