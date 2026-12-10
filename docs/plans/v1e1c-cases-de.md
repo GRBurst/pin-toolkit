@@ -364,6 +364,14 @@ branches and targets.
   blanket loan: no keys before, `resolved anyway: unseen-include` after) and `settle_keeps_use_site_group` (`unseen` set
   for the ordinary group only; `site_group_names_include_e_names`: not for a site group).
   files: crates/pin-core/src/run/{pass.rs,pass/rows.rs,pass/unseen.rs,pass/fake.rs} · verify: TC rows && TC settle_ && OPT0 · check: `grep -q 'pub unseen: bool' crates/pin-core/src/run/pass.rs` · depends: T17c
+- [x] V1e1c.T18b: Fix — restored lent uses never reach a stale-pin lookup (security review L). `stale::context_rows`
+  takes only `Ok` uses; `guard::may_look_up` judges a failed use by `f.seen()` (fail closed on followed text). Both are
+  behaviour-neutral today: `recorded_tag` already returns `None` for an `Err` value and `stale::failed` lends `Ok`.
+  RED (unit models, no e2e reaches it): `may_look_up_failed_followed_text_refused` (`true` before the fix);
+  `stale_restored_lent_use_no_lookup` (a use parsed and decided while lent, then VD5 with `as_seen` holding followed
+  `$T`, untrusted host): green on the unfixed code because `recorded_tag` drops it; with the plant `recorded_tag` reads
+  `f.seen()` for `Err` it is red (`(0, 1)`: one `resolve_use`), and the filter turns it green with the plant in place.
+  files: crates/pin-core/src/run/pass/{stale.rs,guard.rs} · verify: TC stale && TC guard && OPT0 · check: `grep -q 'fn may_look_up_failed_followed_text_refused' crates/pin-core/src/run/pass/stale.rs` · depends: T17d
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).

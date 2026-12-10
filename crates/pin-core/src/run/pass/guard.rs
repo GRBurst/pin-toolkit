@@ -128,12 +128,18 @@ async fn sendable(ctx: &Ctx, loc: Option<&Location>) -> bool {
 /// D501 (S5, S12): whether a stale-pin lookup of `u` (D437, D438) at
 /// `loc` may go out, by the group rule: never for a use sited in a
 /// followed file (it gets no row either); for a value holding followed
-/// text only where it may be sent ([`sendable`]); else always.
+/// text only where it may be sent ([`sendable`]); else always. A failed
+/// use is judged by the composition it was seen or refused as (`seen()`,
+/// T18b): fail closed.
 pub(super) async fn may_look_up<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>) -> bool {
     if u.at.file.is_external() {
         return false;
     }
-    let holds = u.value.as_ref().ok().and_then(followed).is_some();
+    let c = match &u.value {
+        Ok(c) => Some(c),
+        Err(f) => f.seen(),
+    };
+    let holds = c.and_then(followed).is_some();
     !holds || sendable(ctx, loc).await
 }
 

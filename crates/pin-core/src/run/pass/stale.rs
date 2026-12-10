@@ -100,6 +100,9 @@ pub(super) async fn context_rows<P: Plugin>(
     sem: &Semaphore,
 ) -> Vec<(String, Planned)> {
     let candidates = project.uses.iter().enumerate().filter_map(|(i, u)| {
+        // T18b: a failed use (one `settle` gave its failure back keeps the
+        // loan's `parsed` and `decision`) is `failed`'s, never looked up here.
+        u.value.as_ref().ok()?;
         let file = files.file(u.at.file).filter(|f| !f.in_run)?;
         let s = states.get(i)?;
         if s.seen.dropped.is_some() || s.seen.off.is_some() {
@@ -318,7 +321,7 @@ mod tests {
     fn repin(project: &Project<FakeTarget>) -> Plan {
         let c = match &project.uses[0].value {
             Ok(c) => c.clone(),
-            Err(f) => f.refused.clone().expect("a refused value"),
+            Err(f) => f.seen().cloned().expect("a refused or unseen value"),
         };
         let at = c.text().find("sha256:").expect("a held digest");
         let edit = TextEdit {
@@ -405,6 +408,58 @@ mod tests {
         let ctx = ctx(&[], &[], false);
         let (rows, lookups) = context(&project, &ctx, &files).await;
         assert_eq!((rows.len(), lookups), (0, 0));
+    }
+
+    /// `stale_use` at `ctx.yml` (followed `$T`) as `settle` leaves a lent
+    /// use it gives back (T18b): parsed and decided while lent (`Ok`), then
+    /// `Err` again (VD5) with the composition as `as_seen`.
+    async fn restored_lent(
+        files: &dyn ProjectFiles,
+        ext: FileId,
+    ) -> (Project<FakeTarget>, Vec<UseState>, Vec<Option<FakeParsed>>) {
+        let mut project = stale_use(files, "ctx.yml", Some(ext));
+        let plugin = Stale(FakeModel::new(vec![]));
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let ctx = ctx(&[], &[], false);
+        let (states, parsed) = decide::uses(&plugin, &ctx, &project, &env, &sel, files).await;
+        let Ok(c) = project.uses[0].value.clone() else {
+            unreachable!()
+        };
+        project.uses[0].value = Err(Failed {
+            reason: Skip::new(ReasonClass::Follow, "include x is not read"),
+            defs: c.defs(),
+            as_seen: Some(c),
+            refused: None,
+        });
+        (project, states, parsed)
+    }
+
+    /// T18b (security review L): a restored lent use keeps the `parsed`
+    /// and `decision` of its loan; `context_rows` takes no `Err` use, so
+    /// its followed text is never looked up (red: a `resolve_use` call).
+    #[tokio::test]
+    async fn stale_restored_lent_use_no_lookup() {
+        let base = ctx_file();
+        let (files, ext) = with_followed(&base, VARS);
+        let (project, states, parsed) = restored_lent(&files, ext).await;
+        let plugin = Stale(FakeModel::new(vec![]).plan(0, repin(&project)));
+        let ctx = ctx(&[], &[], false);
+        let sem = Semaphore::new(4);
+        let rows = context_rows(&plugin, &ctx, &project, &states, &parsed, &files, &sem).await;
+        let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
+        assert_eq!((rows.len(), lookups), (0, 0));
+    }
+
+    /// T18b: the leak guard fails closed for a failed use whose `seen()`
+    /// composition holds followed text (red: `true`, the `Err` read as
+    /// holding none).
+    #[tokio::test]
+    async fn may_look_up_failed_followed_text_refused() {
+        let base = ctx_file();
+        let (files, ext) = with_followed(&base, VARS);
+        let (project, _, _) = restored_lent(&files, ext).await;
+        let ctx = ctx(&[], &[], false);
+        assert!(!guard::may_look_up(&ctx, &project.uses[0], None).await);
     }
 
     /// D438 over `exfil-stale`'s failed run-file use (its value refused for
