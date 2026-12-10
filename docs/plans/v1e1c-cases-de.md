@@ -353,6 +353,10 @@ branches and targets.
   gitlab-ci (`pipeline/uses.rs` keeps only scalars holding `$`, so `image: <reg>/plain:1.0` behind the unread include is
   a per-file pin, never VD5, under the regex and the blanket key alike, no `resolved anyway` suffix); it locks that shape.
   files: crates/pin-core/src/{policy/decide.rs,run/pass/unseen.rs}, crates/pin-toolkit/tests/anyway_de.rs · verify: TC lend_ && `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn lend_literal_only' crates/pin-core/src/run/pass/unseen.rs` · depends: T17a
+- [x] V1e1c.T17c: Test — D614's mutation gap (checkpoint L1). `lent_use_changed_as_seen_is_blocked` (`post.rs`): a held
+  lent use whose second-model `as_seen` is not the planned text blocks the pin (`lent_check_seen`). Test-only; the red
+  is the plant: `changed` skips lent uses (`|| read.lent.contains(&k)`) → this test red, D614's two tests still green.
+  files: crates/pin-core/src/run/pass/post.rs · verify: TC lent_ && OPT0 · check: `grep -q 'fn lent_use_changed_as_seen_is_blocked' crates/pin-core/src/run/pass/post.rs` · depends: T17b
 
 **Fork B** (orchestrator; disk rule: A1 ∥ A2, then A3): test-only lanes; the planted violation is each task's red.
 Each lane owns one new test file and its fixtures (prefix = lane file stem).

@@ -1008,14 +1008,20 @@ mod tests {
     /// The post-check of a case E pin with the first use lent (`held`), the
     /// second model failing it again (VD5).
     fn lent_check(held: BTreeSet<usize>) -> (Merged, Merged) {
+        let token = "reg.example.com/lit:1.0";
+        lent_check_seen(held, &format!("{token}@{}", fake_digest(token)))
+    }
+
+    /// [`lent_check`] with the second model's use composed (`as_seen`) as
+    /// `now`, a token of the edited text.
+    fn lent_check_seen(held: BTreeSet<usize>, now: &str) -> (Merged, Merged) {
         let files = MemFiles::new().run("ci.yml", LENT);
         let token = "reg.example.com/lit:1.0";
         let (text, s) = pinned(LENT, token);
         let edited = MemFiles::new().run("ci.yml", &text);
-        let now = format!("{token}@{}", fake_digest(token));
         let fake = FakeModel::new(vec![
             lent_model(&files, token, true),
-            lent_model(&edited, &now, false),
+            lent_model(&edited, now, false),
         ]);
         let first = first_of(&fake, &files);
         let m = merged(
@@ -1048,6 +1054,15 @@ mod tests {
     fn lent_use_compares_as_seen() {
         let (m, out) = lent_check(BTreeSet::from([0]));
         assert_eq!(out, m);
+    }
+
+    /// T17c (checkpoint L1): a held lent use whose second-model `as_seen`
+    /// is not the planned text (its composition changed) blocks the pin;
+    /// skipping lent uses in `changed` would keep it.
+    #[test]
+    fn lent_use_changed_as_seen_is_blocked() {
+        let (_, out) = lent_check_seen(BTreeSet::from([0]), "reg.example.com/lit");
+        assert_blocked(&out.routed[0]);
     }
 
     /// D614: without the loan the same second model fails the use.
