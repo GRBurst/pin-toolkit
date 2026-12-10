@@ -466,7 +466,7 @@ open A3.
   editable position: the value comes from an anchor or !reference)`), nothing written, no text of the anchored value in
   the row. The `$` variant (`&v $REF`): the alias row and BA's anchor row. Planted: T7's loop matches nothing → red (no row).
   files: crates/pin-toolkit/tests/anyway_residuals.rs, crates/pin-toolkit/tests/fixtures/anyway_residuals-*/** · verify: `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn x1_aliased_ref_has_row' crates/pin-toolkit/tests/anyway_residuals.rs` · depends: T27
-- [ ] V1e1c.T29: Tab retries across followed files (D498). 40 followed files (wiremock, `--api-includes`), each under
+- [x] V1e1c.T29: Tab retries across followed files (D498). 40 followed files (wiremock, `--api-includes`), each under
   the 1 MiB followed-file cap (`merge.rs` l.378 `TooLarge` refuses a larger file before any walk; plan review M1): a
   960 KiB quoted scalar plus K = 20 `kN:\tx` lines (K × file size < `RETRY_BUDGET` 64 MiB, so each file alone parses).
   The files past the shared budget get P7's `PATHS_TOO_LARGE` row; the count is derived (n = ⌊(`left` after the run

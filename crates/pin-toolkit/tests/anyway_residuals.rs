@@ -190,3 +190,94 @@ async fn x1_dollar_anchor_keeps_both_rows() {
     );
     assert_only_image_pinned(&ci, &run.files[".gitlab-ci.yml"]);
 }
+
+/// T29 (G.1): 40 followed files, each a 960 KiB quoted scalar (under the
+/// 1 MiB cap of a followed file) and `TABS` `kN:<tab>x` lines.
+const FILES: usize = 40;
+const SCALAR: usize = 960 << 10;
+const TABS: usize = 20;
+
+fn tabbed_body() -> String {
+    let mut text = format!("v: \"{}\"\n", "a".repeat(SCALAR));
+    for k in 1..=TABS {
+        text.push_str(&format!("k{k}:\tx\n"));
+    }
+    text
+}
+
+/// The followed files `teama/ci-lib:f0.yml` … (one leaked body, shared).
+fn served_files(body: String) -> &'static [Served] {
+    let body: &'static str = Box::leak(body.into_boxed_str());
+    let served: Vec<Served> = (0..FILES)
+        .map(|n| {
+            let file: &'static str = Box::leak(format!("f{n}.yml").into_boxed_str());
+            ("teama/ci-lib", file, body)
+        })
+        .collect();
+    Box::leak(served.into_boxed_slice())
+}
+
+/// Tab retries across followed files (D498; S9): each failed walk of a
+/// file pays the text it parsed, from the budget the project's files share
+/// (D567, D574), so the files past it are `too large` — their count is
+/// derived: n = ⌊(budget left after the run file) / c⌋, `c` the charge of
+/// one such file measured with `yaml::tree_within`, not a literal. Each
+/// file is read once (one Files API request); the wall time is §J's.
+#[tokio::test]
+async fn tab_retries_share_the_budget() {
+    use pin_core::yaml::{MAX_PATH_BYTES, tree_within};
+    let body = tabbed_body();
+    let mut ci = String::from("include:\n");
+    for n in 0..FILES {
+        ci.push_str(&format!("  - project: teama/ci-lib\n    file: f{n}.yml\n"));
+    }
+    ci.push_str("app:\n  image: reg.example.com/app:$TAG\n");
+    let image_line = ci.lines().count();
+
+    let mut one = MAX_PATH_BYTES;
+    tree_within(&body, &mut one).expect("a file alone parses");
+    let charge = MAX_PATH_BYTES - one;
+    let mut after_run = MAX_PATH_BYTES;
+    tree_within(&ci, &mut after_run).expect("the run file parses");
+    let n = after_run / charge;
+    // the retries pay the text they parse: every failed walk stops at a
+    // tab, past the scalar (BA: 6 040 path bytes per file, T0 P7)
+    assert!(charge >= TABS * SCALAR, "charge {charge} per file");
+    assert!((1..FILES).contains(&n), "n = {n}: the budget must bite");
+
+    let files = [(".gitlab-ci.yml", ci.as_str())];
+    let argv = [
+        "pin-toolkit",
+        "-v",
+        "--gitlab-host",
+        "gitlab.example.com",
+        "--api-includes",
+    ];
+    let served = served_files(body);
+    let run = run_stub_with("res-tab", &files, &[], served, &argv, &StubOpts::default()).await;
+    assert_no_marker(&run);
+    let (out, err) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(run.out.code, 0, "{out}{err}");
+    let too_large =
+        |k: usize| format!("include teama/ci-lib:f{k}.yml could not be read (too large)");
+    let row = format!(
+        ".gitlab-ci.yml:{image_line}  gitlab-ci:image  skipped ({})  reg.example.com/app:$TAG -> -  # reg.example.com/app:$TAG",
+        too_large(n)
+    );
+    assert_eq!(rows_of(out), [row.as_str()], "n = {n}\n{out}");
+    for k in 0..FILES {
+        let warned = err.contains(&format!("warning: {}", too_large(k)));
+        assert_eq!(warned, k >= n, "f{k}.yml (n = {n})\n{err}");
+    }
+    assert!(
+        err.contains(&format!("{} warnings", FILES - n)),
+        "n = {n}\n{err}"
+    );
+    let mut once = run.files_api.clone();
+    once.dedup();
+    assert_eq!(
+        (once.len(), run.files_api.len()),
+        (FILES, FILES),
+        "each file once"
+    );
+}
