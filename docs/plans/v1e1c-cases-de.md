@@ -396,7 +396,7 @@ Each lane owns one new test file and its fixtures (prefix = lane file stem).
   half's use row red (no VD5 row). Second plant (the outline's plant 3; plan review M1): `check_cases` returns
   `[Unseen]` alone for a group with a lent use → the first half pins → red.
   files: crates/pin-toolkit/tests/anyway_e.rs, crates/pin-toolkit/tests/fixtures/anyway_e-*/** · verify: `cargo test -p pin-toolkit --test anyway_e` && OPT0 · check: `grep -q 'fn s60_script_reader_variant' crates/pin-toolkit/tests/anyway_e.rs` · depends: Fork B
-- [ ] V1e1c.T20: S60 artifacts and tail variants. `TAG` for two artifacts + unread include, E on: `unresolved ($TAG is
+- [x] V1e1c.T20: S60 artifacts and tail variants. `TAG` for two artifacts + unread include, E on: `unresolved ($TAG is
   used for different artifacts: …)`; with A on too: both pinned at their sites. Digest variant
   (`TAG: "1.0@sha256:…"`, A and E on: every outcome enabled, not dissolvable, `pin_tag` `None`) → the step-4 row
   `unresolved ($TAG is used for different artifacts: …)`, exit 1. Tail variant (§O O2): `image: $T2/lib:$TAG` with `T2`

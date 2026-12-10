@@ -14,7 +14,8 @@ static NONE: [support::Served; 0] = [];
 /// `script:` line (`docker push`), behind an unread include.
 const SCRIPT_CI: &str = "include:\n  - project: teama/ci-lib\n    file: lib.yml\nvariables:\n  APP_VERSION: \"2.4.1\"\napp:\n  image: registry.example.com/teama-docker-dev-local/app:$APP_VERSION\n  script:\n    - docker push registry.example.com/teama-docker-dev-local/app:$APP_VERSION-$CI_COMMIT_TAG\n";
 /// The E key only: the script reader stays a conflict (`other-readers` off).
-const SCRIPT_E: &str = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"APP_VERSION\"\n";
+const SCRIPT_E: &str =
+    "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"APP_VERSION\"\n";
 /// The E key and `other-readers-match` for the same name.
 const SCRIPT_E_OTHER: &str = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"APP_VERSION\"\nother-readers-match = \"APP_VERSION\"\n";
 
@@ -80,4 +81,117 @@ async fn s60_script_reader_variant() {
         &format!("app:$APP_VERSION@{d}  # 2.4.1\n"),
     );
     assert_eq!(run.files[".gitlab-ci.yml"], want, "{out}");
+}
+
+/// S60's different-artifacts shape: `TAG` for two artifacts, an unread include.
+const ARTIFACTS_CI: &str = "include:\n  - project: teama/ci-lib\n    file: lib.yml\nvariables:\n  REG: registry.example.com/teama-docker-dev-local\n  TAG: \"1.0\"\napp:\n  image: $REG/app:$TAG\ntool:\n  image: $REG/tool:$TAG\n";
+/// The E key only (its names: `REG`, `TAG`).
+const ARTIFACTS_E: &str = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"REG|TAG\"\n";
+/// The A and E keys.
+const ARTIFACTS_AE: &str = "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts-match = \"TAG\"\nunseen-include-match = \"REG|TAG\"\n";
+/// The E key for `TAG` alone: `T2` is not enabled.
+const TAIL_E: &str = "version = 1\n[pin.resolve-anyway]\nunseen-include-match = \"TAG\"\n";
+
+/// S60 different-artifacts variant (V §5.9): `TAG` names two artifacts behind
+/// an unread include. E alone keeps the conflict (`unresolved`, exit 1; the
+/// uses keep their VD5 rows); with `different-artifacts` on too both uses are
+/// pinned at their sites.
+#[tokio::test]
+async fn s60_artifacts_variant() {
+    let run = run_with("s60-art-e", ARTIFACTS_CI, ARTIFACTS_E, &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 1, "{out}{}", run.out.stderr);
+    let conflict = ".gitlab-ci.yml:6  gitlab-ci:image  unresolved ($TAG is used for different artifacts: $REG/app:$TAG (.gitlab-ci.yml:8), $REG/tool:$TAG (.gitlab-ci.yml:10))  1.0 -> -  # 1.0  ($TAG used at .gitlab-ci.yml:8, .gitlab-ci.yml:10)";
+    let vd5 = |line: usize, img: &str| {
+        format!(
+            ".gitlab-ci.yml:{line}  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  {img} -> -  # {img}"
+        )
+    };
+    let rows = [
+        conflict.to_string(),
+        vd5(8, "$REG/app:$TAG"),
+        vd5(10, "$REG/tool:$TAG"),
+    ];
+    assert_eq!(
+        rows_of(out),
+        rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert!(
+        out.contains("pinned: 0, ok: 0, updated: 0, skipped: 2, unresolved: 1"),
+        "{out}"
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], ARTIFACTS_CI, "nothing written");
+
+    let run = run_with("s60-art-ae", ARTIFACTS_CI, ARTIFACTS_AE, &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let (d_a, d_t) = (
+        digest_of(&format!("{H}/app:1.0")),
+        digest_of(&format!("{H}/tool:1.0")),
+    );
+    let pinned = |line: usize, art: &str, d: &str| {
+        format!(
+            ".gitlab-ci.yml:{line}  gitlab-ci:image  pinned  {art} -> {art}@{d}  # {H}/{}:1.0  (resolved anyway: different-artifacts, unseen-include; $REG, $TAG)",
+            art.split('/').nth(1).unwrap().split(':').next().unwrap()
+        )
+    };
+    let rows = [
+        pinned(8, "$REG/app:$TAG", &d_a),
+        pinned(10, "$REG/tool:$TAG", &d_t),
+    ];
+    assert_eq!(
+        rows_of(out),
+        rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert!(
+        out.contains("pinned: 2, ok: 0, updated: 0, skipped: 0, unresolved: 0"),
+        "{out}"
+    );
+    let want = ARTIFACTS_CI
+        .replace("app:$TAG\n", &format!("app:$TAG@{d_a}  # 1.0\n"))
+        .replace("tool:$TAG\n", &format!("tool:$TAG@{d_t}  # 1.0\n"));
+    assert_eq!(run.files[".gitlab-ci.yml"], want, "{out}");
+}
+
+/// S60 digest variant (T20): `TAG` holds a digest (`pin_tag` `None`) and
+/// every outcome is on: the conflict stays the step-4 row, exit 1, nothing
+/// written.
+#[tokio::test]
+async fn s60_artifacts_digest_variant() {
+    let d = digest_of(&format!("{H}/app:1.0"));
+    let held = ARTIFACTS_CI.replace("TAG: \"1.0\"", &format!("TAG: \"1.0@{d}\""));
+    let all = "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts = true\nother-readers = true\noutside-run = true\nunseen-include = true\n";
+    let run = run_with("s60-art-digest", &held, all, &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 1, "{out}{}", run.out.stderr);
+    let row = format!(
+        ".gitlab-ci.yml:6  gitlab-ci:image  unresolved ($TAG is used for different artifacts: $REG/app:$TAG (.gitlab-ci.yml:8), $REG/tool:$TAG (.gitlab-ci.yml:10))  1.0@{d} -> -  # 1.0@{d}  ($TAG used at .gitlab-ci.yml:8, .gitlab-ci.yml:10)"
+    );
+    assert_eq!(rows_of(out)[0], row, "{out}");
+    assert_eq!(run.files[".gitlab-ci.yml"], held, "nothing written");
+}
+
+/// S60 tail variant (§O O2; plan review L7): `$T2/lib:$TAG` with `T2` at the
+/// registry stub's host and path. `TAG` is the only enabled name, `T2` is
+/// not, so the use stays VD5 and no registry request is made.
+#[tokio::test]
+async fn s60_tail_variant() {
+    let ci = format!(
+        "include:\n  - project: teama/ci-lib\n    file: lib.yml\nvariables:\n  T2: \"{H}\"\n  TAG: \"1.0\"\nlib:\n  image: $T2/lib:$TAG\n"
+    );
+    let run = run_with("s60-tail", &ci, TAIL_E, &[]).await;
+    let out = &run.out.stdout;
+    assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
+    let row = format!(
+        ".gitlab-ci.yml:8  gitlab-ci:image  skipped (include teama/ci-lib:lib.yml is not read (no local copy; api-includes = false))  $T2/lib:$TAG -> -  # $T2/lib:$TAG"
+    );
+    assert_eq!(rows_of(out), [row.as_str()], "{out}");
+    assert!(
+        run.requests.iter().all(|r| !r.contains(" /h/")),
+        "{:?}",
+        run.requests
+    );
+    assert_eq!(run.files[".gitlab-ci.yml"], ci, "nothing written");
 }
