@@ -295,7 +295,7 @@ async fn over<'a, P: Plugin>(
     let groups = decide::check(&project, &states, i.files);
     let groups = dissolve::step4a(p, ctx, &project, &states, &parsed, groups, i.files).await;
     let mut groups = guard::check(p, ctx, &project, &states, &parsed, groups, i.files).await;
-    unseen::settle(&mut project, &mut groups, lent); // D488
+    let held = unseen::settle(&mut project, &mut groups, lent); // D488
     let notes = notes::notes(p, &project, &states, &groups, i.files); // VD68
     follow::unread_notes(p, ctx, i.env, &followed, &notes); // D563
     let scans = scans(p, ctx, &i, &project.claimed);
@@ -324,7 +324,7 @@ async fn over<'a, P: Plugin>(
     let member = |k: usize, g: usize| {
         (groups.get(g)).is_some_and(|p| !p.dissolved && p.group.uses.contains(&k))
     };
-    let m = post::check(p, &i, &env, &project, m, &member, &drop_pins);
+    let m = post::check(p, &i, &env, &project, m, (&member, &held), &drop_pins); // D614
     let out = rows::assemble(&project, &states, &groups, m, i.files, &failed.run);
     Some(PassOut {
         notes,

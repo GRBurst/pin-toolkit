@@ -64,7 +64,12 @@ const NO_GROUP: &str = "internal: case E use without its group";
 /// maintained as a use-site literal). A site group's `names` gain the
 /// names its lent uses read; so does an ordinary group's, which has no
 /// `anyway` (it is routed as an ordinary group, not as a site group).
-pub(super) fn settle<T>(project: &mut Project<T>, groups: &mut [GroupPlan], lent: Lent) {
+/// The uses that stay lent (step 7 compares them by `as_seen`, D614).
+pub(super) fn settle<T>(
+    project: &mut Project<T>,
+    groups: &mut [GroupPlan],
+    lent: Lent,
+) -> BTreeSet<usize> {
     let mut keep = BTreeSet::new();
     for g in groups.iter_mut() {
         let mine: Vec<usize> = (g.group.uses.iter().copied())
@@ -101,6 +106,7 @@ pub(super) fn settle<T>(project: &mut Project<T>, groups: &mut [GroupPlan], lent
             project.uses[u].value = Err(failed);
         }
     }
+    keep
 }
 
 /// The names of every variable `c` reads, at any depth (D489): each

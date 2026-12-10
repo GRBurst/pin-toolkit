@@ -10,7 +10,9 @@ use crate::files::{Overlay, ProjectFiles};
 use crate::follow::{External, Scope, Want};
 use crate::git::is_commit_sha;
 use crate::moved::short_id;
-use crate::origin::{DefId, Definition, FileId, Leaf, Plan, Project, Site, TextEdit, Use};
+use crate::origin::{
+    Composed, DefId, Definition, FileId, Leaf, Plan, Project, Site, TextEdit, Use,
+};
 use crate::plugin::{Plugin, ProjectEnv};
 use crate::report::{ReasonClass, Skip, Status};
 use crate::run::apply_edits;
@@ -28,13 +30,16 @@ pub(crate) type Member<'a> = dyn Fn(usize, usize) -> bool + 'a;
 /// the files a use reads, with a second round after `drop_pins` (bound to
 /// `merge::def_pins` by the driver). A use must compose to its group's
 /// planned text only when `member` says it is one of the group's uses.
+/// `lent`: the uses of `first` that hold a case E loan after `settle`
+/// (D614): the second model fails them again (VD5), so they compare by
+/// the composition the plugin saw.
 pub(crate) fn check<P: Plugin>(
     p: &P,
     i: &PassIn<'_>,
     env: &ProjectEnv,
     first: &Project<P::Target>,
     mut m: Merged,
-    member: &Member<'_>,
+    (member, lent): (&Member<'_>, &BTreeSet<usize>),
     drop_pins: &dyn Fn(&mut Merged, &BTreeSet<usize>),
 ) -> Merged {
     // An exceeded first model has no `Ok` use and so no group; its literal
@@ -47,7 +52,8 @@ pub(crate) fn check<P: Plugin>(
     if !stale.is_empty() {
         drop_pins(&mut m, &BTreeSet::new());
     }
-    let read = Reads { files, stale };
+    let lent = lent.clone();
+    let read = Reads { files, stale, lent };
     let Err(blamed) = round(p, i, env, first, &mut m, &read, member) else {
         return m;
     };
@@ -68,6 +74,8 @@ struct Reads {
     /// The uses of the first model that read a file an include update
     /// replaces with one this run did not read.
     stale: BTreeSet<usize>,
+    /// The uses of the first model holding a case E loan (D614).
+    lent: BTreeSet<usize>,
 }
 
 /// The files of `read` with an edit, each with its text as written.
@@ -185,7 +193,7 @@ fn round<P: Plugin>(
         return Ok(());
     }
     let blocked = match second {
-        Some(second) => blocked(first, &second, m, &splices, &e, (member, &read.stale)),
+        Some(second) => blocked(first, &second, m, &splices, &e, (member, read)),
         None => Some(e),
     };
     blocked.map_or(Ok(()), Err)
@@ -381,9 +389,9 @@ fn blocked<T>(
     m: &Merged,
     sp: &Splices,
     e: &BTreeSet<FileId>,
-    (member, stale): (&Member<'_>, &BTreeSet<usize>),
+    (member, read): (&Member<'_>, &Reads),
 ) -> Option<BTreeSet<FileId>> {
-    let failing = changed(first, second, m, sp, member, stale);
+    let failing = changed(first, second, m, sp, member, read);
     let mut out = BTreeSet::new();
     for c in &failing {
         match blame(*c, first, second, sp) {
@@ -426,14 +434,15 @@ enum Changed {
 /// The uses that fail (V §5.4 step 7): (a) a use of an edited group that
 /// does not compose to its planned text; (b) any other use whose key, shifted
 /// through the splices, composes differently, is missing, or is new. A
-/// `stale` use is left out (D568).
+/// `stale` use is left out (D568); a `lent` one compares by the second
+/// model's `as_seen` (D614).
 fn changed<T>(
     first: &Project<T>,
     second: &Project<T>,
     m: &Merged,
     sp: &Splices,
     member: &Member<'_>,
-    stale: &BTreeSet<usize>,
+    read: &Reads,
 ) -> Vec<Changed> {
     let mut by_key: BTreeMap<(FileId, usize), VecDeque<usize>> = BTreeMap::new();
     for (j, u) in second.uses.iter().enumerate() {
@@ -446,10 +455,11 @@ fn changed<T>(
         tick();
         let key = (u.at.file, sp.shift(u.at.file, u.at.span.start));
         let got = by_key.get_mut(&key).and_then(|q| q.pop_front());
-        if stale.contains(&k) {
+        if read.stale.contains(&k) {
             continue;
         }
-        let got = got.map(|j| (&second.uses[j].context, composed(&second.uses[j])));
+        let lent = read.lent.contains(&k);
+        let got = got.map(|j| (&second.uses[j].context, seen(&second.uses[j], lent)));
         let want = expected(k, u, m, sp, member).map(|w| (&u.context, w));
         if want.is_none() || got != want {
             out.push(Changed::First(k));
@@ -494,6 +504,16 @@ fn expected<T>(
 /// the per-file pins at the definitions it reads.
 fn composed<T>(u: &Use<T>) -> Result<String, ()> {
     u.value.as_ref().map(|c| c.text()).map_err(|_| ())
+}
+
+/// A second-model use as compared with use `k` of the first: a use lent
+/// in the first (case E, D614) by the composition the plugin saw, as
+/// `unseen::lend` gave it; else [`composed`].
+fn seen<T>(u: &Use<T>, lent: bool) -> Result<String, ()> {
+    match &u.value {
+        Err(f) if lent => f.as_seen.as_ref().map(Composed::text).ok_or(()),
+        _ => composed(u),
+    }
 }
 
 /// `text` with `edits` applied (ranges of `text`, not overlapping).
@@ -751,7 +771,15 @@ mod tests {
             sel: &sel,
             concurrency: 1,
         };
-        check(fake, &i, &env, first, m, &|_, _| true, drop_pins)
+        check(
+            fake,
+            &i,
+            &env,
+            first,
+            m,
+            (&|_, _| true, &BTreeSet::new()),
+            drop_pins,
+        )
     }
 
     fn run(
@@ -884,7 +912,7 @@ mod tests {
             &env,
             &first,
             merged(vec![group], vec![]),
-            &only_a,
+            (&only_a, &BTreeSet::new()),
             &|_, _| {},
         );
         assert_blocked(&m.routed[0]);
@@ -946,6 +974,75 @@ mod tests {
         assert_eq!(fake.seen.lock().unwrap()[1][&FileId(0)], written);
         assert_blocked(&out.routed[0]);
         assert_pin_blocked(&out, FileId(0));
+    }
+
+    const LENT: &str = "lit:\n  image: reg.example.com/lit:1.0\n";
+
+    /// `lit: <token>` over `files`: lent (`Ok`, as after `unseen::settle`)
+    /// or as the plugin builds it (VD5 with `as_seen`, case E).
+    fn lent_model(files: &MemFiles, token: &str, lent: bool) -> Project<FakeTarget> {
+        let mut m = Model::over(files);
+        let at = m.site("ci.yml", token);
+        let parts = vec![m.lit(&at)];
+        if lent {
+            m.use_ok("image", at, "lit", parts);
+        } else {
+            let vd5 = Skip::new(ReasonClass::Follow, "include x is not read");
+            m.use_unseen("image", at, "lit", vd5, parts);
+        }
+        m.build()
+    }
+
+    /// The post-check of a case E pin with the first use lent (`held`), the
+    /// second model failing it again (VD5).
+    fn lent_check(held: BTreeSet<usize>) -> (Merged, Merged) {
+        let files = MemFiles::new().run("ci.yml", LENT);
+        let token = "reg.example.com/lit:1.0";
+        let (text, s) = pinned(LENT, token);
+        let edited = MemFiles::new().run("ci.yml", &text);
+        let now = format!("{token}@{}", fake_digest(token));
+        let fake = FakeModel::new(vec![
+            lent_model(&files, token, true),
+            lent_model(&edited, &now, false),
+        ]);
+        let first = first_of(&fake, &files);
+        let m = merged(
+            vec![routed(0, pin_plan(token), vec![(FileId(0), s)])],
+            Vec::new(),
+        );
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 1,
+        };
+        let out = check(
+            &fake,
+            &i,
+            &env,
+            &first,
+            m.clone(),
+            (&|_, _| true, &held),
+            &|_, _| {},
+        );
+        (m, out)
+    }
+
+    /// D614 (V1e1c.T15a): a use lent by case E and held by its pin is
+    /// failed again by the second model (the include is still unread); it
+    /// compares by the composition the plugin saw, so the pin is kept.
+    #[test]
+    fn lent_use_compares_as_seen() {
+        let (m, out) = lent_check(BTreeSet::from([0]));
+        assert_eq!(out, m);
+    }
+
+    /// D614: without the loan the same second model fails the use.
+    #[test]
+    fn unlent_use_failing_again_is_blocked() {
+        let (_, out) = lent_check(BTreeSet::new());
+        assert_blocked(&out.routed[0]);
     }
 
     /// The edited group's use composes to its planned text; the other use

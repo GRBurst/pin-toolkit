@@ -313,6 +313,15 @@ branches and targets.
   enabled leaves no trace here — the tool's group [E] is not enabled for `T2` and prints no row, D613 — so that plant
   is T9's and T20's.)
   files: crates/pin-toolkit/tests/anyway_de.rs · verify: `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn s60_unseen_include_pinned_at_use_site' crates/pin-toolkit/tests/anyway_de.rs` · depends: Join A
+- [x] V1e1c.T15a: Fix — step 7 blocks every case E pin (D614; found by T15's tests). The post-check's second model fails a
+  lent use again (VD5: the include stays unread) while the first holds it `Ok`, so app and `lit` got `unresolved (internal:
+  edit changes another reference)`. `unseen::settle` returns the uses it keeps lent; `post::check` takes them with
+  `member` and `changed` compares them by the second use's `as_seen` (`seen`). RED: `anyway_de.rs` (3 tests, committed
+  first); unit `lent_use_compares_as_seen` (planted: `seen` ignores `lent` → red), `unlent_use_failing_again_is_blocked`.
+  Test fix: `lit`'s write is `$REG/lit:1.0@<d>` with no tag comment (BA's use-site pin of a literal tag; T15's draft
+  said `  # 1.0`). Open: `post::updated` (D568) compares the same way without the loan (an include update in an E run
+  would call a lent use stale); not covered here.
+  files: crates/pin-core/src/run/{pass.rs,pass/post.rs,pass/unseen.rs}, crates/pin-toolkit/tests/anyway_de.rs · verify: TC lent_ && `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn lent_use_compares_as_seen' crates/pin-core/src/run/pass/post.rs` · depends: T15
 - [ ] V1e1c.T16: S59 end to end (row 79; D491). Fixture `anyway-followed-d` (§G.1, T0b's; a copy of `anyway-followed` with
   `followed-definition-match = "TAG"`; `anyway-followed` itself is unchanged, row 45b's test reads it). In
   `tests/anyway_de.rs`: `s59a_followed_definition_pinned_at_use_site` (`--api-includes`, wiremock; global
@@ -608,6 +617,7 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | D611 | `with_target` reads `f.refused`, not `f.seen()` | a use with no target is never case E; its `Unsupported.value` is its `ignore_key`, which stays BA's (plan review M2 b) | `seen()` (an `ignore` pattern could then drop a VD5 row with E on) |
 | D612 | With D off and A or B enabled for a name defined in a followed file, the row is row 45b's skip (the first outcome not enabled, now a case) instead of the A/B outcome; a conflict's `unresolved` (exit 1) becomes `skipped` (exit 0) | V §5.9 demands it: "the row names the first outcome that is not enabled" (VD64, S58) and D is a case (cases table); a §D and README behaviour change (plan review M2 c); keys off unchanged | keep `None` for D off (contradicts VD64 once D is a case; S58's C analogue already behaves so) |
 | D613 | No group row when every member is a restored lent use and the row is the group's `Outcome::Unseen` skip | with E off no such group forms (VD5 uses are `Err`), so only the uses' VD5 rows show; no second VD5 text at the definition (plan review L4) | the row at the definition (duplicate, misleading) |
+| D614 | Step 7 (`post::check`) compares a use that `settle` keeps lent (`unseen::settle` returns them; `Reads.lent`) by the second model's `as_seen` composition (`post.rs` `seen`) | the second model is the plugin's: the include is still unread, so it fails the use again (VD5) and every case E pin was blocked `internal: edit changes another reference` (S60 red, T15a) | lend the second model (`unseen::lend` needs `ctx`, and lending a use `settle` gave its failure back would fail it the other way); compare only failures (would accept a pin whose composition changed) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1c)")
 

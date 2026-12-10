@@ -3,7 +3,7 @@
 
 mod support;
 
-use support::{Served, StubOpts, assert_no_marker, digest_of, run_stub_with, Run};
+use support::{Run, Served, StubOpts, assert_no_marker, digest_of, run_stub_with};
 
 const H: &str = "registry.example.com/teama-docker-dev-local";
 const UNSEEN_CI: &str = include_str!("fixtures/anyway-unseen/.gitlab-ci.yml");
@@ -48,10 +48,13 @@ async fn check_s60(name: &str, want: &Want) {
     let run = run_e(name, want.ci, want.flags, false).await;
     let out = &run.out.stdout;
     assert_eq!(run.out.code, 0, "{out}{}", run.out.stderr);
-    let (dA, dL) = (digest_of(&format!("{H}/app:1.0")), digest_of(&format!("{H}/lit:1.0")));
+    let (d_a, d_l) = (
+        digest_of(&format!("{H}/app:1.0")),
+        digest_of(&format!("{H}/lit:1.0")),
+    );
     let rows = [
         format!(
-            ".gitlab-ci.yml:{}  gitlab-ci:image  pinned  $REG/app:$TAG -> $REG/app:$TAG@{dA}  # {H}/app:1.0  (resolved anyway: unseen-include; $REG, $TAG)",
+            ".gitlab-ci.yml:{}  gitlab-ci:image  pinned  $REG/app:$TAG -> $REG/app:$TAG@{d_a}  # {H}/app:1.0  (resolved anyway: unseen-include; $REG, $TAG)",
             want.app
         ),
         format!(
@@ -59,13 +62,20 @@ async fn check_s60(name: &str, want: &Want) {
             want.tool, want.tool_reason
         ),
         format!(
-            ".gitlab-ci.yml:{}  gitlab-ci:image  pinned  $REG/lit:1.0 -> $REG/lit:1.0@{dL}  # {H}/lit:1.0  (resolved anyway: unseen-include; $REG)",
+            ".gitlab-ci.yml:{}  gitlab-ci:image  pinned  $REG/lit:1.0 -> $REG/lit:1.0@{d_l}  # {H}/lit:1.0  (resolved anyway: unseen-include; $REG)",
             want.lit
         ),
     ];
     let got = rows_of(out);
-    assert_eq!(got, rows.iter().map(String::as_str).collect::<Vec<_>>(), "{out}");
-    assert!(out.contains("pinned: 2, ok: 0, updated: 0, skipped: 1, unresolved: 0"), "{out}");
+    assert_eq!(
+        got,
+        rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{out}"
+    );
+    assert!(
+        out.contains("pinned: 2, ok: 0, updated: 0, skipped: 1, unresolved: 0"),
+        "{out}"
+    );
     let after = run.files[".gitlab-ci.yml"].as_str();
     let before: Vec<&str> = want.ci.lines().collect();
     let now: Vec<&str> = after.lines().collect();
@@ -73,9 +83,14 @@ async fn check_s60(name: &str, want: &Want) {
     for (i, (b, a)) in before.iter().zip(&now).enumerate() {
         let n = i + 1;
         if n == want.app {
-            assert_eq!(*a, format!("  image: $REG/app:$TAG@{dA}  # 1.0"), "{after}");
+            assert_eq!(
+                *a,
+                format!("  image: $REG/app:$TAG@{d_a}  # 1.0"),
+                "{after}"
+            );
         } else if n == want.lit {
-            assert_eq!(*a, format!("  image: $REG/lit:1.0@{dL}  # 1.0"), "{after}");
+            // A literal tag at the site: no tag comment (BA's use-site pin).
+            assert_eq!(*a, format!("  image: $REG/lit:1.0@{d_l}"), "{after}");
         } else {
             assert_eq!(a, b, "line {n} changed:\n{after}");
         }
@@ -84,7 +99,10 @@ async fn check_s60(name: &str, want: &Want) {
 
 /// The `-v` rows of a stdout: the lines that start with the file name.
 fn rows_of(stdout: &str) -> Vec<&str> {
-    stdout.lines().filter(|l| l.starts_with(".gitlab-ci.yml:")).collect()
+    stdout
+        .lines()
+        .filter(|l| l.starts_with(".gitlab-ci.yml:"))
+        .collect()
 }
 
 /// S60 main (row 80; D487–D494): `unseen-include-match` pins the app at its
@@ -103,7 +121,16 @@ async fn s60_unseen_include_pinned_at_use_site() {
     let json = run_e("s60-main-json", UNSEEN_CI, &[], true).await;
     let report: serde_json::Value = serde_json::from_str(&json.out.stdout).unwrap();
     let results = report["results"].as_array().unwrap();
-    let anyway: Vec<_> = results.iter().map(|r| (r["line"].clone(), r["status"].clone(), r["resolved_anyway"].clone())).collect();
+    let anyway: Vec<_> = results
+        .iter()
+        .map(|r| {
+            (
+                r["line"].clone(),
+                r["status"].clone(),
+                r["resolved_anyway"].clone(),
+            )
+        })
+        .collect();
     let pinned = serde_json::json!(["unseen-include"]);
     assert_eq!(anyway[0].2, pinned, "{}", json.out.stdout);
     assert_eq!(anyway[2].2, pinned, "{}", json.out.stdout);
