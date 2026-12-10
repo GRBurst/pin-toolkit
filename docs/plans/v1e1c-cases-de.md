@@ -231,7 +231,7 @@ Acceptance:
 
 ### Lane C — case E's lend and settle, case D, N3, N2 (`.worktrees/v1e1c-c`; ∥ P; T9–T14; one leg)
 
-- [ ] V1e1c.T9: `unseen::lend` and `names` (D488, D489; §F.3; V §5.9 "names matched: every variable the use reads").
+- [x] V1e1c.T9: `unseen::lend` and `names` (D488, D489; §F.3; V §5.9 "names matched: every variable the use reads").
   `lend`: for each use `u` with `Err(f)`, `f.as_seen = Some(c)`, `project.exceeded` none, and every name of
   `names(project, c)` enabled for `AnywayCase::UnseenInclude` (`ctx.policy().anyway`, `policy/decide.rs` l.170):
   `value = Ok(c)`, `Lent.uses[u] = f`. `names`: the names of every `Part::Var` def at any depth and every
