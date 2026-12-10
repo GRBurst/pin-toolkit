@@ -1155,8 +1155,9 @@ What else a run prints changes:
   a default run. Before, it had no row.
 - **Tab retries.** A failed YAML walk charges the bytes it parsed to the
   project's shared key-path budget (256 MiB); the tab-retry budget stays 64
-  MiB per file. A run changes only at that budget's edge: a pipeline of many slow-to-parse followed files ends sooner, with
-  `could not be read (…)` rows.
+  MiB per file. A run changes only at the shared budget's edge: a pipeline of
+  many slow-to-parse followed files ends sooner, with `could not be read (…)`
+  rows.
 
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an

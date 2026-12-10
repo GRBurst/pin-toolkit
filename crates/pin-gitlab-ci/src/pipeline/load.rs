@@ -344,6 +344,8 @@ mod tests {
         let mut one = max;
         pin_core::yaml::tree_within(&text, &mut one).unwrap();
         let one = max - one;
+        // the retry walk charges the text it parsed (D498), not a literal
+        assert!(one >= 64 << 10, "charge {one}");
         let base = MemFiles::new().run("a.yml", "job: {}\n");
         let e = |file: &str| External::Project {
             host: "h".into(),
