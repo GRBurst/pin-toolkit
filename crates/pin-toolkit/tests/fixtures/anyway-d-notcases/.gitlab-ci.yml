@@ -1,0 +1,22 @@
+include:
+  - project: teama/ci-lib
+    file: lib.yml
+  - local: frozen.yml
+    rules:
+      - if: $CI_PIPELINE_SOURCE == "push"
+variables:
+  REG: registry.example.com/teama-docker-dev-local
+frozen_use:
+  image: $REG/fz:$TAG
+matrix_use:
+  parallel:
+    matrix:
+      - MX: ["1", "2"]
+  image: $REG/mx:$MX
+rules_use:
+  rules:
+    - variables:
+        RV: "1.0"
+  image: $REG/rv:$RV
+runtime_use:
+  image: $REG/rt:$RT

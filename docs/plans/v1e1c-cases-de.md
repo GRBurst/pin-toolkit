@@ -424,25 +424,25 @@ Each lane owns one new test file and its fixtures (prefix = lane file stem).
 
 ### Lane A2 — case D, not-cases, guard (`.worktrees/v1e1c-a2`; `tests/anyway_d.rs`; T23–T26)
 
-- [ ] V1e1c.T23: Case D shapes (row 79 vs 45b). Two run-file uses of the followed `TAG` → both pinned at their sites,
+- [x] V1e1c.T23: Case D shapes (row 79 vs 45b). Two run-file uses of the followed `TAG` → both pinned at their sites,
   JSON `resolved_anyway: ["followed-definition"]`, suffix names `$TAG` only; `outside-run-match = "TAG"` with D off →
   row 45b unchanged (D503 kept for C). D612 (plan review M2 c): T0b's `anyway-followed-conflict` with
   `different-artifacts-match = "TAG"`, D off → `skipped ($TAG is defined in <label>, an external include (read only))`,
   exit 0 (BA: `unresolved (… different artifacts …)`, exit 1; its `ANYWAY_OFF` golden keeps BA's):
   `d_off_a_on_names_followed_definition`. Planted: the context case is `C` for a followed site again → red.
   files: crates/pin-toolkit/tests/anyway_d.rs, crates/pin-toolkit/tests/fixtures/anyway_d-*/** · verify: `cargo test -p pin-toolkit --test anyway_d` && OPT0 · check: `grep -q 'fn d_two_uses_pinned' crates/pin-toolkit/tests/anyway_d.rs` · depends: Fork B
-- [ ] V1e1c.T24: Case D upstream change (V §5.9 case D: "re-pinned by the next run that reads it (--check fails until
+- [x] V1e1c.T24: Case D upstream change (V §5.9 case D: "re-pinned by the next run that reads it (--check fails until
   then)"). After T16's pin, the served `tag.yml` says `TAG: "1.1"`: `--check` exits 1; a run re-pins digest and
   comment `# 1.1`; served `1.0` again with the comment kept and the digest unchanged → `ok`. Planted: `record_differs`
   returns `false` → red.
   files: crates/pin-toolkit/tests/anyway_d.rs · verify: `cargo test -p pin-toolkit --test anyway_d` && OPT0 · check: `grep -q 'fn d_upstream_change_repins' crates/pin-toolkit/tests/anyway_d.rs` · depends: T23
-- [ ] V1e1c.T25: S61 (c) and the not-cases for D and E (S61; V §5.9 "Not cases"). S44's shape with its file read,
+- [x] V1e1c.T25: S61 (c) and the not-cases for D and E (S61; V §5.9 "Not cases"). S44's shape with its file read,
   `other-readers = true` (the only use in a followed file) → nothing written, rows as without the setting
   (`s61c_followed_use_only`). E never joins for a frozen definition (conditional include), a `parallel:matrix` name, a
   `rules:variables` name, a run-time name: rows as with E off (`s61_e_never_joins`). Planted: `dissolvable` drops its run-file check →
   `s61c_followed_use_only` red; T5's frozen check dropped → the frozen row red.
   files: crates/pin-toolkit/tests/anyway_d.rs, crates/pin-toolkit/tests/fixtures/anyway_d-*/** · verify: `cargo test -p pin-toolkit --test anyway_d` && OPT0 · check: `grep -q 'fn s61c_followed_use_only' crates/pin-toolkit/tests/anyway_d.rs` · depends: T24
-- [ ] V1e1c.T26: Guard and markers for D and E (§G.2 S1–S4). Every sink (rows, `-v` notes, warnings, JSON, `--debug`,
+- [x] V1e1c.T26: Guard and markers for D and E (§G.2 S1–S4). Every sink (rows, `-v` notes, warnings, JSON, `--debug`,
   error texts) of the S59 and S60 fixtures, both modes: `assert_no_marker` (the followed file's `UNUSED` marker);
   suffix names ⊆ the names the use reads; `guard_s59b_text_not_sent` (a variant `TAG: "never-sent-tag"`: the string is
   in no request and no output); `guard_e_no_request` (plan review M5, §G.2 S1 for E: `--api-includes`; `REG` from a
