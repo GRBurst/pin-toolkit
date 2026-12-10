@@ -526,6 +526,8 @@ open A3.
   files: README.md, docs/plans/v1e1c-cases-de.md · verify: TT readme_keys && bash scripts/check-readme-anchors.sh · check: `grep -q 'budget is 64 MiB per file' README.md` · depends: T34
 - [x] V1e1c.T34d: site-group item covers every refused site group without a representative, not only the leak guard (T18d; final review #1).
   files: README.md, docs/plans/v1e1c-cases-de.md · verify: TT readme_keys && bash scripts/check-readme-anchors.sh · check: `grep -q 'for instance the' README.md` · depends: T34
+- [x] V1e1c.T34f: the 3-name suffix cap is its own item for every resolved-anyway row, A–C included (README.md; final review #1).
+  files: README.md, docs/plans/v1e1c-cases-de.md · verify: TT readme_keys && bash scripts/check-readme-anchors.sh · check: `grep -q 'Resolved-anyway suffix' README.md` · depends: T34
 
 ## Design notes (not router tasks; read first)
 

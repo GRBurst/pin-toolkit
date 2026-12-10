@@ -1128,7 +1128,8 @@ What else a run prints changes:
   `include … is not read` row; the user's choice.
 - **E rerun and D rerun.** An E rerun row carries the resolved-anyway suffix
   (`ok (resolved anyway: unseen-include; …)`); a D rerun row has none.
-  The suffix lists at most three names, then `… +n more`.
+- **Resolved-anyway suffix.** Every resolved-anyway row, cases A–C included,
+  lists at most three names in its suffix, then `… +n more`.
 - **A site group without a representative.** When the lent uses of a site
   group have no representative, the group shows its own row (for instance the
   leak-guard row, `skipped (text from <label> would be sent to …; leak guard
