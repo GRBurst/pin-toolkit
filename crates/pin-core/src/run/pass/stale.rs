@@ -508,6 +508,23 @@ mod tests {
         assert!(project.uses[0].value.is_err());
     }
 
+    /// D438 (P19): a failed use holding followed text is looked up for a
+    /// trusted host; `failed` takes the composition from `refused`, so the
+    /// stale pin gets its row (red under the plant `stale::failed` reads
+    /// `as_seen`: `failed_followed` sets `as_seen: None`, no lookup).
+    #[tokio::test]
+    async fn stale_failed_followed_text_trusted_looks_up() {
+        let base = MemFiles::new().run("ci.yml", &failed_file());
+        let (files, ext) = with_followed(&base, VARS);
+        let trusted = ctx(&["evil.example.com"], &[], false);
+        let (project, out, lookups) = failed_followed(&files, ext, &trusted).await;
+        assert_eq!(lookups, 1);
+        assert_eq!(out.run.len(), 1);
+        assert!(out.context.is_empty());
+        assert!(project.uses[0].value.is_err());
+        assert!(trusted.followed_sent().is_empty());
+    }
+
     /// D502 (D501): the failure row such a use keeps shows the use site as
     /// written, never the followed text it composes.
     #[tokio::test]
