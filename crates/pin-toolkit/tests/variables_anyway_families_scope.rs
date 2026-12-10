@@ -64,7 +64,10 @@ fn f4_cells(mode: &str) -> Vec<(&'static str, Files, Expect)> {
     let a = rows_only(
         &[
             &match default {
-                true => ".gitlab-ci.yml:4 image skipped ($TAG is also used at .gitlab-ci.yml:9 (forwarded to child pipeline child.gitlab-ci.yml))".to_string(),
+                // N3 (D495): the group's site fails in the fixpoint, and the row says so.
+                true => format!(
+                    ".gitlab-ci.yml:4 image skipped (resolved anyway needs every use at {TPL}:2 to be resolved anyway)"
+                ),
                 false => format!(".gitlab-ci.yml:4 image {OFF}"),
             },
             &format!("{TPL}:2 image {FORWARDED}"),
@@ -194,16 +197,17 @@ fn f5_cells(mode: &str) -> Vec<Waived> {
     let default = mode == "default";
     let mirror = "mirror.example.com/base/reg.example.com/app:1.0".to_string();
     let other = "other.example.com/mirror/reg.example.com/app:1.0".to_string();
-    let also = |tag: usize, img: usize| match default {
+    // N3 (D495): a definition's value at the site fails the group's site.
+    let also = |tag: usize, site: usize| match default {
         true => format!(
-            ".gitlab-ci.yml:{tag} image skipped ($TAG is also used at .gitlab-ci.yml:{img} ($IMG))"
+            ".gitlab-ci.yml:{tag} image skipped (resolved anyway needs .gitlab-ci.yml:{site} to hold no definition's value)"
         ),
         false => format!(".gitlab-ci.yml:{tag} image {OFF}"),
     };
     let a = rows_only(
         &[&match default {
             true => {
-                ".gitlab-ci.yml:2 image skipped ($TAG is also used at .gitlab-ci.yml:7 (script))"
+                ".gitlab-ci.yml:2 image skipped (resolved anyway needs .gitlab-ci.yml:3 to hold no definition's value)"
                     .to_string()
             }
             false => format!(".gitlab-ci.yml:2 image {OFF}"),
@@ -233,7 +237,7 @@ fn f5_cells(mode: &str) -> Vec<Waived> {
         ],
     );
     let c = rows_only(
-        &[&also(3, 4)],
+        &[&also(3, 5)],
         vec![
             (CI, 4, vec![img("app", "1.0"), other]),
             (CI, 7, vec![img("app", "1.0")]),
@@ -313,7 +317,7 @@ fn f5_repin(shape: &str, mode: &str, old: &str, new: &str) -> Expect {
     };
     let mut rows = match (shape, mode) {
         ("a", "default") => vec![format!(
-            ".gitlab-ci.yml:2 image unresolved ($TAG is used for different artifacts: reg.example.com/app:$TAG (.gitlab-ci.yml:3), $IMG@{old} (.gitlab-ci.yml:5))"
+            ".gitlab-ci.yml:2 image unresolved (resolved anyway needs .gitlab-ci.yml:3 to hold no definition's value)"
         )],
         ("a", _) => vec![format!(".gitlab-ci.yml:2 image {OFF}")],
         _ => Vec::new(),
@@ -362,10 +366,21 @@ fn fam_waiver_e3_recorded_repin() {
             let want = f5_repin(shape, mode, &old, &new);
             let what = format!("F5 ({shape})");
             fails.cell(&what, &r, mode, &want);
+            // N3 (D495): shape (a)'s group is cleared by the site fixpoint; its
+            // row names the site, in place of the keys-off row's text.
+            let n3 = "resolved anyway needs .gitlab-ci.yml:3 to hold no definition's value";
+            let off_rows = (off.rows().into_iter())
+                .map(|row| match (shape, mode, row.find("(")) {
+                    ("a", "default", Some(at)) if row.contains("different artifacts") => {
+                        format!("{}({n3})", &row[..at])
+                    }
+                    _ => row,
+                })
+                .collect::<Vec<_>>();
             fails.eq(
                 &format!("{what} {mode} keys-off rows"),
                 r.rows(),
-                off.rows(),
+                off_rows,
                 &r,
             );
             fails.eq(

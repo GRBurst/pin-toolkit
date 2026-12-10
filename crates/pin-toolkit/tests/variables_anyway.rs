@@ -1384,14 +1384,17 @@ fn s61e_row88_one_site_group_two_jobs() {
 /// `TAG` (`2.0`). Only `other-readers-match = "TAG"` (the rule-4 conflict
 /// group is not enabled, so its groups do not all dissolve): the rows and
 /// the bytes are the keys-off run's (human output, both files), nothing
-/// dissolves into a site group.
+/// dissolves into a site group. N3 (D495): the top-level group's row names
+/// the site that stopped it, in place of the keys-off text.
 #[test]
 fn s61f_row88_override_unresolved_per_job() {
     let files = files_of(&S61F);
     let (off, off_after) = run(&files, &["gitlab-ci"]);
     let one = "[pin.resolve-anyway]\nother-readers-match = \"TAG\"\n";
     let (on, on_after) = run(&files_with(&S61F, one), &["gitlab-ci"]);
-    assert_eq!(on.stdout, off.stdout);
+    let was = "$TAG is also used at .gitlab-ci.yml:8 (script)";
+    let now = "resolved anyway needs every use at .gitlab-ci.yml:4 to be resolved anyway";
+    assert_eq!(on.stdout, off.stdout.replace(was, now));
     assert_eq!(on_after[CI], off_after[CI]);
 }
 

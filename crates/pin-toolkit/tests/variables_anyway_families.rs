@@ -55,10 +55,9 @@ fn f1_cells(mode: &str) -> Vec<(&'static str, &'static str, Expect)> {
         readers: vec![(CI, 4, vec![a10.clone(), a20.clone()])],
     };
     let d_image = match default {
-        true => format!(
-            ".gitlab-ci.yml:2 image skipped ($TAG is also used at .gitlab-ci.yml:4, which cannot be resolved ({}))",
-            &NO_POSITION["skipped (".len()..NO_POSITION.len() - 1]
-        ),
+        // N3 (D495): the use at line 4 (an alias) fails the group's site.
+        true => ".gitlab-ci.yml:2 image skipped (resolved anyway needs every use at .gitlab-ci.yml:4 to be resolved anyway)"
+            .to_string(),
         false => format!(".gitlab-ci.yml:2 image {off}"),
     };
     let d_service = format!(".gitlab-ci.yml:4 service {NO_POSITION}");
