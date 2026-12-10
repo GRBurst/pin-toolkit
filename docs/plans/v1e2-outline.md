@@ -77,7 +77,7 @@ to `gitlab.example.com` only), S69 (d) (host not allowed: no request, local firs
 §9.10 l.1731), redirects off (3xx → local copy, `project moved` note, no second request), the r4 L3 note (no
 credential bound and 401/403/404 → `verbose`, not a warning). Planted: restore `ByCi` (S48 default: a request), read a
 branch-like ref locally first while on (S48 pins `TAG`), skip the host test (S69 (d): a request), follow the redirect,
-send the check to the include's host instead of the origin host (S53 variant). N1 widening (if approved): a
+send the check to the include's host instead of the origin host (S53 variant). N1 widening (owner approved 2026-12-10, option B): a
 trusted-slot URL host bound in the global `[hosts]` as `kind = "gitlab"` with `remote-reads = true` counts as
 resolvable (amends VD44/D40), with its planted violation (a repository-slot entry widened).
 
@@ -142,7 +142,7 @@ V1e-1d (not planned yet; D499's yaml-tree drop, compact Value, multi-tag comment
   (git ≥ 2.44), env hygiene. **Recommended: no new owner question; build with `gix`.** V1e-2a's T3 runs `cargo deny
   check` and `nix build .#pin-toolkit-static` before any code depends on `gix`; if the static build fails, the part stops
   and main asks the owner with that evidence (D642's seam keeps the switch to one file).
-- **Q2 N1 widening (owner; open — main asks the owner).** Today a global `sources` URL whose host is neither the primary nor in the repository's
+- **Q2 N1 widening (owner approved option B in V1e-2b, 2026-12-10).** Today a global `sources` URL whose host is neither the primary nor in the repository's
   `gitlab-hosts` is refused `host not enabled` although the global `[hosts]` binds it. Option A (keep VD44): documented
   as is. Option B (widen): for **trusted-slot** entries only, a host the global `[hosts]` binds with `kind = "gitlab"`
   and `remote-reads = true` counts as resolvable; credentials stay per host (D31), the gate and the host test unchanged;
