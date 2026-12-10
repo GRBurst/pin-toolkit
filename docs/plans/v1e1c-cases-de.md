@@ -458,7 +458,7 @@ open A3.
 
 ### Lane A3 — residuals end to end (`.worktrees/v1e1c-a3`; `tests/anyway_residuals.rs`; T27–T30)
 
-- [ ] V1e1c.T27: N3 and N2 end to end. `n3_row_names_site` (P2's shape: the row names `<file>:<line>`, not `$T is used
+- [x] V1e1c.T27: N3 and N2 end to end. `n3_row_names_site` (P2's shape: the row names `<file>:<line>`, not `$T is used
   for different artifacts`; status `unresolved`, exit 1, `--check` exit 1, as P2 at BA; plan review M6); `n2_follower_row` (P3's line: python's row `not written: another image on this line is
   refused (edit site has escapes)`; the line byte-identical). Planted: T13 and T14 reverted one at a time → red.
   files: crates/pin-toolkit/tests/anyway_residuals.rs, crates/pin-toolkit/tests/fixtures/anyway_residuals-*/** · verify: `cargo test -p pin-toolkit --test anyway_residuals` && OPT0 · check: `grep -q 'fn n3_row_names_site' crates/pin-toolkit/tests/anyway_residuals.rs` · depends: Join A1/A2
