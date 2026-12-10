@@ -106,6 +106,10 @@ fn internal(text: &str) -> Skip {
     Skip::new(ReasonClass::Error, format!("internal: {text}"))
 }
 
+/// N2 (D496): why a site group's pin is not written when another image on
+/// its line is refused (the refused one's reason follows in brackets).
+const UNIT: &str = "not written: another image on this line is refused";
+
 /// The row of a site group the guard refuses (D419).
 const CHANGED: &str = "internal: edit changes another reference";
 
@@ -135,12 +139,13 @@ pub(crate) fn guard(
 
 /// §F.10 (plan review M4): the site groups of one comment line drop as a
 /// unit. T13 gives a line's coalesced `  # <tag>` to one of them; when one
-/// was refused or dropped while another still writes, every writing or
-/// refused one gets the first refused one's row and status (routed
-/// order), so no digest stays without its comment. A site group that
-/// writes nothing and was not refused (row `None`) is no member. The key
-/// is the site's line, the line of its token's end for every site group
-/// that writes (`comment` refuses a token spanning lines).
+/// was refused or dropped while another still writes, every member that
+/// writes is dropped with the first refused one's status (routed order)
+/// and a row that names the unit (N2, D496), so no digest stays without its
+/// comment; a refused member keeps its own row. A site group that writes
+/// nothing and was not refused (row `None`) is no member. The key is the
+/// site's line, the line of its token's end for every site group that
+/// writes (`comment` refuses a token spanning lines).
 fn line_units(m: &mut Merged, groups: &[GroupPlan]) {
     let mut lines: BTreeMap<(FileId, usize), Vec<usize>> = BTreeMap::new();
     for (i, r) in m.routed.iter().enumerate() {
@@ -159,14 +164,17 @@ fn line_units(m: &mut Merged, groups: &[GroupPlan]) {
         let Some((why, status)) = first.filter(|_| writes) else {
             continue;
         };
+        // D496 (N2): a member that writes says why it is not written; a
+        // refused one keeps its own row and status.
+        let row = Skip::new(why.class, format!("{UNIT} ({})", why.text));
         let plan = Plan {
-            reason: Some(why.clone()),
+            reason: Some(row.clone()),
             ..Plan::new(status)
         };
         for i in members {
             let r = &mut m.routed[i];
-            if !r.splices.is_empty() || r.row.is_some() {
-                refuse(r, plan.clone(), why.clone());
+            if !r.splices.is_empty() {
+                refuse(r, plan.clone(), row.clone());
             }
         }
     }
@@ -907,7 +915,7 @@ pub(super) mod tests {
         let why = Skip::new(ReasonClass::Error, "internal: overlapping edits");
         routed[1] = dropped(1, Plan::unresolved, &why);
         let out = guarded(&files, &p, &groups, routed.clone());
-        assert_eq!(out[0], dropped(0, Plan::unresolved, &why));
+        assert_eq!(out[0], dropped(0, Plan::unresolved, &unit_row(&why)));
         assert_eq!(out[1..], routed[1..]);
     }
 
@@ -918,9 +926,58 @@ pub(super) mod tests {
         let why = Skip::new(ReasonClass::Policy, "policy says no");
         routed[0] = dropped(0, Plan::skipped, &why);
         let out = guarded(&files, &p, &groups, routed.clone());
-        assert_eq!(out[1], dropped(1, Plan::skipped, &why));
+        assert_eq!(out[1], dropped(1, Plan::skipped, &unit_row(&why)));
         assert_eq!(out[0], routed[0]);
         assert_eq!(out[2], routed[2]);
+    }
+
+    /// The row of a member written by nobody because another image on its
+    /// line was refused (N2, D496).
+    fn unit_row(why: &Skip) -> Skip {
+        Skip::new(why.class, format!("{UNIT} ({})", why.text))
+    }
+
+    /// N2 (D496, spot check 3): the member that writes learns that another
+    /// image on its line is refused, and why, with the first refused one's
+    /// class and status; it does not repeat that one's own text.
+    #[test]
+    fn n2_follower_row_names_unit() {
+        let (files, p, groups, mut routed) = lines();
+        let why = Skip::new(ReasonClass::Policy, "edit site has escapes");
+        routed[1] = dropped(1, Plan::skipped, &why);
+        let out = guarded(&files, &p, &groups, routed.clone());
+        let row = unit_row(&why);
+        assert_eq!(
+            row.text,
+            "not written: another image on this line is refused (edit site has escapes)"
+        );
+        assert_eq!(out[0], dropped(0, Plan::skipped, &row));
+        assert_eq!(out[1], routed[1]);
+        assert_eq!(out[2], routed[2], "another line");
+    }
+
+    /// N2: a refused member keeps its own row and status, however many
+    /// members of the line are refused; the writer takes the first's status.
+    #[test]
+    fn n2_refused_member_keeps_own_row() {
+        let text = "variables:\n  V: \"2.4.1\"\nsvc: [reg/api:$V, reg/worker:$V, reg/x:$V]\n";
+        let files = MemFiles::new().run("ci.yml", text);
+        let tokens = ["reg/api:$V", "reg/worker:$V", "reg/x:$V"];
+        let p = uses_model(&files, &[("V", "\"2.4.1\"")], &tokens);
+        let groups: Vec<_> = (0..3)
+            .map(|k| site_group_at(&p, k, Some("2.4.1")))
+            .collect();
+        let first = Skip::new(ReasonClass::Policy, "edit site has escapes");
+        let second = Skip::new(ReasonClass::Error, "internal: overlapping edits");
+        let comment = Splice::insert(end_of(text, "$V]"), "  # 2.4.1");
+        let routed = vec![
+            writes(0, vec![pin_at(end_of(text, tokens[0])), comment]),
+            dropped(1, Plan::skipped, &first),
+            dropped(2, Plan::unresolved, &second),
+        ];
+        let out = guarded(&files, &p, &groups, routed.clone());
+        assert_eq!(out[0], dropped(0, Plan::skipped, &unit_row(&first)));
+        assert_eq!(out[1..], routed[1..]);
     }
 
     /// Guard: a line where every site group writes keeps them all; a drop on

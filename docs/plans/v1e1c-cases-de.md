@@ -288,7 +288,7 @@ Acceptance:
   `n3_cleared_group_row_names_site` red; `fate` without the later-outcome rule (row ≠ first outcome ⇒ `skipped`) → its
   status red. Size ≈ 28.
   files: crates/pin-core/src/run/pass/{dissolve.rs,rows.rs} · verify: TC n3_ && TC dissolve && OPT0 · check: `grep -q 'fn n3_cleared_group_row_names_site' crates/pin-core/src/run/pass/dissolve.rs` · depends: T12
-- [ ] V1e1c.T14: Spot N2 — a line unit's followers say why (D496; security-fix-spotcheck-3 l.82). `site_edit.rs`
+- [x] V1e1c.T14: Spot N2 — a line unit's followers say why (D496; security-fix-spotcheck-3 l.82). `site_edit.rs`
   `line_units` (l.144–173): a member that writes gets the first refused one's status and the row
   `not written: another image on this line is refused (<first's reason text>)` (§F.6); a refused member keeps its own
   row and status. RED (`site_edit.rs` tests): `n2_follower_row_names_unit`, `n2_refused_member_keeps_own_row`.
