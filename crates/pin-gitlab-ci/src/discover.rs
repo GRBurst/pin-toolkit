@@ -360,6 +360,31 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
             }),
         );
     }
+    // D497 (X1): an alias at an include entry or at a component path has no
+    // editable position of its own: a row per alias, never expanded.
+    for node in &nodes {
+        let Node::Alias { path, span, .. } = node else {
+            continue;
+        };
+        let kind = match &path[..] {
+            p if is_component_path(p) => COMPONENT,
+            p if is_include_mapping(p) => INCLUDE,
+            [m @ .., PathSeg::Key(k)] if is_include_mapping(m) => match k.as_str() {
+                "project" | "ref" | "<<" => INCLUDE,
+                "component" => COMPONENT,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        out.push(PinTarget::Unsupported {
+            kind,
+            line: lines.line_of(span.start),
+            start: span.start,
+            end: span.end,
+            value: text[span.clone()].to_string(),
+            reason: crate::project::NO_TARGET,
+        });
+    }
     out.sort_by_key(|t| (t.line(), t.start()));
     // D97: a chart directly under a literal `helm push` destination of the
     // same file is built by this pipeline: never pinned.
@@ -2036,5 +2061,96 @@ mod tests {
                 .collect();
             assert_eq!(skips, [want.map(str::to_string)], "{name}: {text:?}");
         }
+    }
+
+    // --- X1 (V1e-1c T7, D497): an alias at an include entry is a target ---
+
+    /// `(kind, line, token)` of every `Unsupported` target for an alias: its
+    /// value is the token (`*name`).
+    fn alias_targets(text: &str) -> Vec<(&'static str, usize, String)> {
+        let reason = crate::project::NO_TARGET;
+        let found = discover(text).unwrap().into_iter();
+        found
+            .filter_map(|t| match t {
+                PinTarget::Unsupported {
+                    kind,
+                    line,
+                    value,
+                    reason: r,
+                    ..
+                } if r == reason && value.starts_with('*') => Some((kind, line, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn x1_alias_at_include_ref_is_unsupported() {
+        let at = |kind, line, token: &str| (kind, line, token.to_string());
+        // `ref: *v`, the anchor in `variables:` (0-based lines).
+        let text =
+            "variables:\n  v: &v main\ninclude:\n  - project: g/p\n    ref: *v\n    file: /x.yml\n";
+        assert_eq!(alias_targets(text), [at(INCLUDE, 4, "*v")]);
+        // Two entries alias one anchor: one target per alias line.
+        let text = "include:\n  - project: a/b\n    ref: &r main\n    file: /x.yml\n  - project: c/d\n    ref: *r\n    file: /y.yml\n  - project: e/f\n    ref: *r\n    file: /z.yml\n";
+        assert_eq!(
+            alias_targets(text),
+            [at(INCLUDE, 5, "*r"), at(INCLUDE, 8, "*r")]
+        );
+        // The whole entry, twice.
+        let text =
+            "include:\n  - &e\n    project: g/p\n    ref: main\n    file: /x.yml\n  - *e\n  - *e\n";
+        assert_eq!(
+            alias_targets(text),
+            [at(INCLUDE, 5, "*e"), at(INCLUDE, 6, "*e")]
+        );
+        // A merge key, and the `project` key.
+        let text = "include:\n  - &e\n    project: g/p\n    ref: main\n    file: /x.yml\n  - <<: *e\n    project: h/q\n";
+        assert_eq!(alias_targets(text), [at(INCLUDE, 5, "*e")]);
+        let text =
+            "variables:\n  p: &p g/p\ninclude:\n  - project: *p\n    ref: main\n    file: /x.yml\n";
+        assert_eq!(alias_targets(text), [at(INCLUDE, 3, "*p")]);
+        // `include: *e` (the entries as one mapping).
+        let text = ".e: &e {project: g/p, ref: main, file: /x.yml}\ninclude: *e\n";
+        assert_eq!(alias_targets(text), [at(INCLUDE, 1, "*e")]);
+        // A component, in an entry and at the root (C3, C3b).
+        let text = ".c: &c gitlab.com/g/p/c@main\ninclude:\n  - component: *c\n";
+        assert_eq!(alias_targets(text), [at(COMPONENT, 2, "*c")]);
+        let text = ".c: &c gitlab.com/g/p/c@main\ncomponent: *c\n";
+        assert_eq!(alias_targets(text), [at(COMPONENT, 1, "*c")]);
+    }
+
+    #[test]
+    fn x1_alias_elsewhere_is_no_target() {
+        let texts = [
+            // in `variables:`
+            "variables:\n  a: &a x\n  b: *a\n",
+            // an anchored entry outside `include:`
+            "job: &j\n  image: a:1\nother: *j\n",
+            // under an entry's `inputs:`
+            "variables:\n  v: &v x\ninclude:\n  - component: gitlab.com/g/p/c@1\n    inputs:\n      x: *v\n",
+            // an include-less alias of a non-include key
+            "include:\n  - local: a.yml\n    rules:\n      - if: $X\n.t: &t {if: $Y}\nj:\n  rules: [*t]\n",
+        ];
+        for text in texts {
+            assert_eq!(alias_targets(text), [], "{text}");
+        }
+    }
+
+    /// A 2^16-wide alias fan-out under `include:`, and an alias DAG of
+    /// 2^16 paths elsewhere: the targets are the alias tokens at include
+    /// positions; no alias is expanded.
+    #[test]
+    fn x1_alias_bomb_linear() {
+        let n = 1 << 16;
+        let entry = "  - &e {project: g/p, ref: main, file: /x.yml}\n";
+        let fan = "  - *e\n".repeat(n - 1);
+        let dag = crate::pipeline::value::alias_dag(16, "leaf: 1");
+        let text = format!("{dag}include:\n{entry}{fan}");
+        let got = alias_targets(&text);
+        assert_eq!(got.len(), n - 1);
+        assert!(got.iter().all(|(k, _, v)| *k == INCLUDE && v == "*e"));
+        let lines: std::collections::BTreeSet<usize> = got.iter().map(|g| g.1).collect();
+        assert_eq!(lines.len(), n - 1, "one target per alias line");
     }
 }

@@ -120,7 +120,8 @@ fn include_parts(u: &Use<PinTarget>) -> Option<(String, String)> {
 /// The reason of a use that no per-file target matches (D373; M3, T43): the
 /// value reached the job through an anchor or `!reference`, so its scalar is
 /// not written at an image path of its kind and has no editable position.
-const NO_TARGET: &str = "no editable position: the value comes from an anchor or !reference";
+pub(crate) const NO_TARGET: &str =
+    "no editable position: the value comes from an anchor or !reference";
 
 /// The reason of a use in an entry that repeats a key (N6, D374).
 const DUPLICATE_KEYS: &str = "the include entry has duplicate keys";

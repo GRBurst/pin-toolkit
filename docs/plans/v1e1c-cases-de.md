@@ -197,7 +197,7 @@ Acceptance:
   inline with `MemFiles`, not added to `common::fixtures()` (`tests/common/mod.rs` l.426), whose `.yml` glob also feeds
   `fixture_snapshots`; plan review L5); env `unseen_include = true`. Test-only; the red is the plant: `tail_check` sets `as_seen: Some(c)` again → red.
   files: crates/pin-gitlab-ci/tests/fixture_properties.rs · verify: TG as_seen_only && OPT0 · check: `grep -q 'fn as_seen_only_case_e' crates/pin-gitlab-ci/tests/fixture_properties.rs` · depends: T5
-- [ ] V1e1c.T7: X1 — each alias at an include entry gets its own row (D497, rewritten by plan review H1; D426 reversed;
+- [x] V1e1c.T7: X1 — each alias at an include entry gets its own row (D497, rewritten by plan review H1; D426 reversed;
   V1d-3 close-out). Per file, in `discover.rs` `discover_with` (l.272–396), before `out.sort_by_key` (l.365): every
   `Node::Alias { path, span, .. }` (`yaml.rs` l.110–115) whose path is an include entry (`is_include_mapping(path)`:
   `- *e`, `include: *e`), an entry's `project`/`ref`/`<<` key (`[m @ .., Key(k)]` with `is_include_mapping(m)`) or a

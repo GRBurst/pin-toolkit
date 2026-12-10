@@ -398,7 +398,13 @@ fn f3_cells() -> Vec<F3Cell> {
         (
             "b",
             F3B.to_string(),
-            row(format!(".gitlab-ci.yml:5 include {dollar}"), 10, "$REF:a.yml"),
+            {
+                // X1 (D497): the `<<: *e` alias has its own row.
+                let mut rows = row(format!(".gitlab-ci.yml:5 include {dollar}"), 10, "$REF:a.yml");
+                let alias = ".gitlab-ci.yml:6 include skipped (no editable position: the value comes from an anchor or !reference)";
+                rows.insert(1, alias.to_string());
+                rows
+            },
             Vec::new(),
             10,
         ),
