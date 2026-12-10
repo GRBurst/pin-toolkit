@@ -233,7 +233,8 @@ mod tests {
 
     use super::super::fake::{FakeModel, FakeParsed, FakeTarget, Model, sel, var};
     use super::*;
-    use crate::files::MemFiles;
+    use crate::files::{Followed, MemFiles};
+    use crate::follow::External;
     use crate::origin::{Exceeded, Failed, Part, Site};
     use crate::plugin::ProjectEnv;
     use crate::policy::anyway::AnywaySettings;
@@ -241,7 +242,9 @@ mod tests {
     use crate::report::{ReasonClass, Skip};
     use crate::run::{ResolverEnv, UpdatePolicy};
 
-    use AnywayCase::{DifferentArtifacts as A, OtherReaders as B, OutsideRun as C};
+    use AnywayCase::{
+        DifferentArtifacts as A, FollowedDefinition as D, OtherReaders as B, OutsideRun as C,
+    };
 
     type Spec = [(bool, &'static str); 5];
 
@@ -328,7 +331,7 @@ mod tests {
         fake: &FakeModel,
         ctx: &Ctx,
         project: Project<FakeTarget>,
-        files: &MemFiles,
+        files: &dyn ProjectFiles,
     ) -> Decided {
         let env = ProjectEnv::default();
         let (states, parsed) = decide::uses(fake, ctx, &project, &env, &sel(), files).await;
@@ -387,6 +390,64 @@ mod tests {
         assert!(!dissolves(p.clone(), &files, on(&[A]), 0).await);
         assert!(!dissolves(p.clone(), &files, on(&[C]), 0).await);
         assert!(dissolves(p, &files, on(&[A, C]), 0).await);
+    }
+
+    /// D491, D612 (S58, VD64): `TAG` is defined in a followed file and read
+    /// by two artifacts. With A on and D off the group's row is the first
+    /// outcome that is not enabled: the followed-definition skip (row 45b),
+    /// not the conflict; with A and D on it dissolves.
+    #[tokio::test]
+    async fn case_d_off_a_on_row_is_followed_skip() {
+        let ci = "a:\n  image: reg/api:$TAG\nb:\n  image: reg/worker:$TAG\n";
+        let vars = "variables:\n  TAG: \"1.0\"\n";
+        let base = MemFiles::new().run("ci.yml", ci);
+        let mut files = Followed::new(&base);
+        let at = External::Project {
+            host: "gitlab.example.com".into(),
+            project: "teama/ci-lib".into(),
+            git_ref: None,
+            file: "vars.yml".into(),
+        };
+        let id = files.insert(at, false, "teama/ci-lib:vars.yml", Ok(vars.into()));
+        let mut m = Model::over(&files);
+        let start = vars.find("\"1.0\"").unwrap();
+        let def_at = Site::new(id, vars, 1, start..start + 5, "1.0", true);
+        let lit = m.lit(&def_at);
+        let d = m.def("TAG", def_at, "global");
+        for pfx in ["reg/api:", "reg/worker:"] {
+            let at = m.site("ci.yml", &format!("{pfx}$TAG"));
+            let parts = vec![prefix(&at, pfx), var(d, vec![lit.clone()])];
+            m.use_ok("image", at, "job", parts);
+        }
+        let p = m.build();
+        let fake = FakeModel::new(vec![p.clone()]);
+        let run = |spec: Spec| {
+            let (fake, p, files) = (&fake, p.clone(), &files);
+            async move {
+                let ctx = ctx(spec);
+                let d = decided(fake, &ctx, p, files).await;
+                let groups = d.groups.clone();
+                let out = step4a(fake, &ctx, &d.project, &d.states, &d.parsed, groups, files).await;
+                (d.groups[0].outcomes.clone(), out)
+            }
+        };
+        let (outcomes, out) = run(on(&[A])).await;
+        let kinds: Vec<_> = outcomes.iter().map(|o| o.skip().text.clone()).collect();
+        assert_eq!(kinds.len(), 2, "{kinds:?}");
+        let row = out[0].row.as_ref().expect("a row");
+        assert_eq!(
+            row,
+            outcomes[1].skip(),
+            "the followed skip, not the conflict"
+        );
+        assert!(
+            row.text.contains("an external include (read only)"),
+            "{}",
+            row.text
+        );
+        assert!(!out[0].dissolved);
+        let (_, out) = run(on(&[A, D])).await;
+        assert!(out[0].dissolved, "A and D on: dissolved");
     }
 
     /// PT-C21: a `-match` regex enables a name only when it matches the

@@ -242,7 +242,7 @@ Acceptance:
   `lend_names_memo_bounded` (a 2^16-leaf composition of 17 doubling defs: `steps::tick` ≤ 17·k). Stub: T3's. Planted:
   names = tail def only → `lend_needs_every_name` red. Size ≈ 40.
   files: crates/pin-core/src/run/pass/unseen.rs · verify: TC lend_ && OPT0 · check: `grep -q 'fn lend_needs_every_name' crates/pin-core/src/run/pass/unseen.rs` · depends: Fork A
-- [ ] V1e1c.T10: E as one more outcome; case D (D490, D491; V §5.4 step 4 l.1020, §5.9 cases table). `share.rs`
+- [x] V1e1c.T10: E as one more outcome; case D (D490, D491; V §5.4 step 4 l.1020, §5.9 cases table). `share.rs`
   `check_cases` (l.307–335): after the styles, `(Outcome::Unseen(first lent use's VD5 reason), Some(E))` when the
   group has a definition at its site (`name` is `Some`) and a use with `s.seen[u].unseen` set
   (`g.uses.iter().find_map(|&u| s.seen[u].unseen.clone())`, plan review M3); the context case (l.321) is `D` when `g.site.file.is_external()`, else `C` (D503's `None` ends). `Seen.unseen` comes from T3's wiring.
