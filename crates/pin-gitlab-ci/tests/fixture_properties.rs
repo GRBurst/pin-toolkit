@@ -10,8 +10,10 @@ mod common;
 
 use common::*;
 use pin_core::edit::Splice;
-use pin_core::plugin::Finding;
-use pin_core::report::{Notice, Report, Row, Status};
+use pin_core::files::MemFiles;
+use pin_core::plugin::{Finding, KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::report::{Notice, ReasonClass, Report, Row, Status};
+use pin_gitlab_ci::{GitlabCi, KINDS};
 
 /// A pinned row on `line` (1-based) turning `old` into `new`.
 fn row(line: usize, old: &str, new: &str) -> Row {
@@ -268,4 +270,63 @@ async fn every_skip_has_a_class() {
     })
     .await;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// V §5.2, D487: `Failed.as_seen` is case E's alone: the failure of a use whose
+/// only cause is an include that was not read, never a policy refusal.
+fn check_as_seen(label: &str, text: &str, seen: &mut usize) -> Result<(), String> {
+    let files = MemFiles::new().run(".gitlab-ci.yml", text);
+    let env = ProjectEnv {
+        gitlab_primary: "gitlab.example.com".into(),
+        gitlab_explicit: true,
+        unseen_include: true,
+        ..ProjectEnv::default()
+    };
+    let sel = Selection::from(KindSet::defaults(&KINDS));
+    let Some(project) = GitlabCi.project(&files, &env, &sel) else {
+        return Ok(());
+    };
+    for f in project.uses.iter().filter_map(|u| u.value.as_ref().err()) {
+        if f.as_seen.is_none() {
+            continue;
+        }
+        *seen += 1;
+        let t = f.reason.text.strip_prefix("include ").unwrap_or("");
+        let unread = [" is not read", " could not be read", " is not followed"];
+        let ok = f.reason.class == ReasonClass::Follow
+            && unread.iter().any(|m| t.contains(m))
+            && f.refused.is_none();
+        if !ok {
+            return Err(format!("{label}: {:?} {}", f.reason.class, f.reason.text));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn as_seen_only_case_e() {
+    let mut seen = 0;
+    let mut failures = Vec::new();
+    for fx in fixtures() {
+        failures.extend(check_as_seen(&fx.name, &fx.text, &mut seen).err());
+    }
+    // The S60 shape and the refusals a policy check makes (not in the corpus,
+    // whose glob also feeds the snapshots; plan review L5).
+    let head = "include:\n  - project: teama/ci-lib\n    file: lib.yml\n";
+    let jobs = [
+        "variables:\n  TAG: \"1\"\nbuild:\n  image: app:$TAG\n",
+        "build:\n  image: $CI_REGISTRY_IMAGE\n",
+        "variables:\n  TAG: \"a\\x62\"\nbuild:\n  image: app:$TAG\n",
+    ];
+    let mut inline = 0;
+    for (i, job) in jobs.iter().enumerate() {
+        // With the unread include a use fails by it; without, a policy check
+        // may refuse it (`refused`, D486), never as case E.
+        let text = format!("{head}{job}");
+        failures.extend(check_as_seen(&format!("unread {i}"), &text, &mut inline).err());
+        failures.extend(check_as_seen(&format!("read {i}"), job, &mut seen).err());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Not vacuous: the S60 shape has one.
+    assert_eq!(inline, 1, "only the S60 shape (case E) carries as_seen");
 }

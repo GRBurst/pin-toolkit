@@ -190,7 +190,7 @@ Acceptance:
   parts).
   Stub: `finish_seen` = `finish`. Planted: drop the frozen check → the frozen row red. Size ≈ 35.
   files: crates/pin-gitlab-ci/src/{vars.rs,pipeline/mod.rs}, crates/pin-gitlab-ci/tests/externals.rs · verify: TG as_seen_ && TG settle_ && OPT0 · check: `grep -q 'fn finish_seen' crates/pin-gitlab-ci/src/vars.rs` · depends: T4
-- [ ] V1e1c.T6: `Failed.as_seen` property (outline §3; V §5.2). `tests/fixture_properties.rs`
+- [x] V1e1c.T6: `Failed.as_seen` property (outline §3; V §5.2). `tests/fixture_properties.rs`
   `as_seen_only_case_e`: ∀ fixture of the plugin's corpus (the file's existing fixture list) ∀ use `Err(f)`:
   `f.as_seen.is_some()` ⇒ `f.reason.class == Follow` ∧ the text matches `^include .+ (is not read|could not be
   read|is not followed)` ∧ `f.refused.is_none()`; and ∃ use with `as_seen.is_some()` (non-vacuous: the S60 shape built
