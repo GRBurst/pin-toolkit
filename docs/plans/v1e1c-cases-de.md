@@ -330,10 +330,10 @@ branches and targets.
   to registry.example.com, which is not a trusted registry (leak guard; …))`; the registry stub receives no request).
   Test-only; the red is the plant: `step4a` after `guard::check` in `over()` → `guard_s59b_no_request` red (a request).
   files: crates/pin-toolkit/tests/anyway_de.rs · verify: `cargo test -p pin-toolkit --test anyway_de` && OPT0 · check: `grep -q 'fn guard_s59b_no_request' crates/pin-toolkit/tests/anyway_de.rs` · depends: T15
-- [ ] V1e1c.T17: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F,
+- [x] V1e1c.T17: CHECKPOINT REVIEW (fresh read-only subagent, `review` card, not Opus): diff `BA..HEAD`, plan §C–§F,
   §E. Output `$RD/checkpoint-1.md`; fixes `T17a…` (RED first, spot check each); decisions from D614 on (D610–D613 are the plan review's; §L L5).
   files: — · verify: review file exists, verdict line · check: — · depends: T16
-- [ ] V1e1c.T18: SECURITY REVIEW (∥ T17; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
+- [x] V1e1c.T18: SECURITY REVIEW (∥ T17; Opus, `model: "anthropic/claude-opus-5-5"`, read-only). Scope: §G.2 S1–S12, the
   lend/settle order around the leak guard, the restore rule, case D's writes, every new text (rows, notes, JSON,
   `--debug`), X1's row, the tab-retry bound. Output `$RD/security-review-1.md`; fixes `T18a…` (RED first, spot check
   each).
