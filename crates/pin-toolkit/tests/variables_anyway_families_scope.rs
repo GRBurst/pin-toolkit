@@ -316,9 +316,10 @@ fn f5_repin(shape: &str, mode: &str, old: &str, new: &str) -> Expect {
         _ => format!(".gitlab-ci.yml:{line} image pinned"),
     };
     let mut rows = match (shape, mode) {
-        ("a", "default") => vec![format!(
+        ("a", "default") => vec![
             ".gitlab-ci.yml:2 image unresolved (resolved anyway needs .gitlab-ci.yml:3 to hold no definition's value)"
-        )],
+                .to_string(),
+        ],
         ("a", _) => vec![format!(".gitlab-ci.yml:2 image {OFF}")],
         _ => Vec::new(),
     };
