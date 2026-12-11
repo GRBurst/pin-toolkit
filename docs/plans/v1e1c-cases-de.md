@@ -483,7 +483,7 @@ open A3.
 
 ### Serial close
 
-- [ ] V1e1c.T31: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, on a scratch branch), each red
+- [x] V1e1c.T31: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, on a scratch branch), each red
   seen, reverted; GATE NIX DRIFT LEGS BUILDS OPT0 SPEC0; no `build-up: V1e1c` marker; `as_seen: Some` only in
   `vars.rs` `finish_seen` and tests (grep); `assert_no_marker` call counts per new test file ≥ §G.1b; every §E/§G.2 box
   ticked; log `$RD/acceptance-1.md`.
@@ -507,7 +507,7 @@ open A3.
   step 4a the N3 sentence (D495), the planted list (l.2312–2319) names S60's tail variant (§O O2), §15 l.2636 answered
   (D487: `finish_seen`, no second pass), §15.1 row 11 "V1e-1c built"; outline §1 row ticked. SPEC0 ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e1-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-1c close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T32
-- [ ] V1e1c.T34: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
+- [x] V1e1c.T34: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
   against this plan, the spec rows of §E and main's brief. Output `$RD/final-review-1.md`; fixes `T34a…` (RED first,
   spot check each).
   files: — · verify: verdict approve · check: — · depends: T33
