@@ -19,7 +19,7 @@ each keeps "a default run reads no external file" (V §15.1: true until V1e-2).
 | V1e-1c | `v1e1c` (from `v1e1b` after merge) | resolve-anyway cases D and E (V §5.9; case D pins the followed definitions that 1a skips with row 45b's text; `Failed.as_seen` reserved for case E; `tail_check`'s `as_seen` fixed), E as one more outcome of the use's group, `<local>` reasons (L2), S59, S60, S61 (c); V1d-3 close-out residuals N3, spot N2, X1 | cases D, E built; D410's inert keys become live | D486–D500, overflow D610–D619 |
 | V1e-1d | `v1e1d` (from `v1e1c` after merge) | moved from V1e-1c by main (2026-12-10, plan `docs/plans/v1e1c-cases-de.md` §L L1, L2, D499): the performance carry-overs — drop the yaml tree once the `Value` is built, a compact `Value` (D565 "design change"; ≈ 300 lines across `occur.rs`, `uses.rs`, `pipeline/mod.rs`); several images with different tags on one line, one comment naming each tag by position (`# 3.12, 3.13`; owner 2026-12-09), replacing D439's refusal, with per-position reading in step 7 (`reads_record`, `recorded_tag`, `record_differs`; its own security review). D439 stays strict until then. The per-file tab-retry charge stays in V1e-1c (D498) | memory and wall time within D565; multi-tag lines pinned | from D620 (main confirms) |
 
-**[x] V1e-1a built** (T45 close-out: plan `docs/plans/v1e1a-follow-api.md`; main spec §14.1 "V1e-1a close-out"; V §15.1 row 11). **[x] V1e-1b built** (T36 close-out: plan `docs/plans/v1e1b-sources-urls.md`; main spec §14.1 "V1e-1b close-out"; V §15.1 row 11). V1e-1c remains open.
+**[x] V1e-1a built** (T45 close-out: plan `docs/plans/v1e1a-follow-api.md`; main spec §14.1 "V1e-1a close-out"; V §15.1 row 11). **[x] V1e-1b built** (T36 close-out: plan `docs/plans/v1e1b-sources-urls.md`; main spec §14.1 "V1e-1b close-out"; V §15.1 row 11). **[x] V1e-1c built** (T33 close-out: plan `docs/plans/v1e1c-cases-de.md`; main spec §14.1 "V1e-1c close-out"; V §5.4 step 4a, §5.9, §15.1 row 11). V1e-1d remains open.
 
 Why this order: the guard must merge with the first read of followed text (a part that reads and does
 not guard is not mergeable); sources URLs only add a source to a working read path; cases D and E pin
@@ -98,7 +98,7 @@ outcomes (S60 script-reader variant); `Failed.as_seen` property (only case E set
 | V1d-3 close-out: T40 quadratic `dissolve::sites` plant (wall time), `#[ignore]` ScanCut tests | not planned (no change; T44 records) |
 | Owner 2026-12-09 (on D439): allow several images with different tags on one line, one comment naming each tag (e.g. by position, `# 3.12, 3.13`), instead of D439's refusal; keep D439 strict until built | V1e-1d (main, 2026-12-10; V1e-1c plan §L L2) |
 | Owner 2026-12-09 performance carry-overs: drop the yaml tree after the `Value`, a compact `Value`, a per-file tab-retry limit | V1e-1d (tree drop, compact `Value`); V1e-1c (tab-retry charge, D498) (main, 2026-12-10; V1e-1c plan §L L1) |
-| V1e-1b N1 widening (a global `sources` entry host bound via global `[hosts]`; amends VD44/D40) | decided with V1e-2 (main, 2026-12-10; V1e-1c plan §L L4) |
+| V1e-1b N1 widening (a global `sources` entry host bound via global `[hosts]`; amends VD44/D40) | V1e-2b: owner-approved 2026-12-10 (V1e-1c plan §L L4) |
 | D365 downstream `forwarded to downstream <project> (not followed in this version)` | V1f (unchanged) |
 | group-layer half of PT-C21 | M-G (unchanged) |
 

@@ -500,7 +500,7 @@ open A3.
   snapshot holding those texts is a SNAP0 exception (none at planning). RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e1c`; `bash scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs, crates/pin-core/src/keys.rs, crates/pin-toolkit/schemas/repo.schema.json · verify: TT readme_ && TT committed_schemas_match && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1c)' README.md` · depends: T31
-- [ ] V1e1c.T33: CLOSE-OUT. Main spec §12 rows D486–D500, D610–D613 (+ any from D614 on); D426 and D439 annotated (D426
+- [x] V1e1c.T33: CLOSE-OUT. Main spec §12 rows D486–D500, D610–D613 (+ any from D614 on); D426 and D439 annotated (D426
   reversed by D497; D439 stays until V1e-1d); §14.1 "V1e-1c close-out" (built; deviations; carry-overs: the yaml tree
   drop, a compact Value and the multi-tag comment to V1e-1d (D499); X1 for `!reference` per §L L6; `<local>` failure texts to V1e-2
   with local reads (D500); V1e-1b's N1 widening to V1e-2 (§L L4)); V §5.9 "As built" names D612. V spec: §5.9 "As built (V1e-1c)", §5.4
@@ -679,6 +679,8 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
 | D613 | No group row when every member is a restored lent use and the row is the group's `Outcome::Unseen` skip | with E off no such group forms (VD5 uses are `Err`), so only the uses' VD5 rows show; no second VD5 text at the definition (plan review L4) | the row at the definition (duplicate, misleading) |
 | D614 | Step 7 (`post::check`) compares a use that `settle` keeps lent (`unseen::settle` returns them; `Reads.lent`) by the second model's `as_seen` composition (`post.rs` `seen`) | the second model is the plugin's: the include is still unread, so it fails the use again (VD5) and every case E pin was blocked `internal: edit changes another reference` (S60 red, T15a) | lend the second model (`unseen::lend` needs `ctx`, and lending a use `settle` gave its failure back would fail it the other way); compare only failures (would accept a pin whose composition changed) |
 | D615 | `unseen::lend` lends a use that reads no name (a literal-only composition) only when E's key is `true` (`Policy::anyway_all`); a regex key never lends it | D489 says "every name … enabled": for an empty name set that is vacuous, and no name of the use was matched (checkpoint M2) | lend it under any E setting (`all` over no names; the row would say `resolved anyway: unseen-include` with no name matched) |
+| D616 | N3's text (D495) names the first blocking site in file order (`dissolve.rs` `cleared`), which may be a propagated site and not the root cause; the README says so | the site fixpoint clears a group and keeps only the first site that stopped it, so the original reason is lost; the row's class and status stay the step-4 row's, so no exit code drops (checkpoint L3) | name the blocking group's name too (a nice-to-have, not built); keep the enabled case's text (D495's rejected alternative) |
+| D617 | With every `[pin.resolve-anyway]` key off a run differs from BA in two ways only: the X1 rows (an alias at an include entry, `component: *c`, D497) and D498's charge at the shared key-path budget's edge; everything else is byte-identical (GOLD1, GOLD2) | X1 is a `skipped` row a default run did not print, and D498 changes a run only when followed files exhaust the shared budget (checkpoint L4); GOLD2 has no alias-at-include fixture, X1 has its own tests; after D619 the final review found the carve-out complete | "nothing changes" (false for a file with such an alias); a key for X1 (a hidden row in a default run is D426's gap) |
 | D618 | An `ignore` pattern that matches a lent use's `as_seen` composition drops the use (`decide::dropped` reads the lent `Ok`), so its VD5 `include … is not read` row is not shown (security review T18f) | the user's choice: an ignore states the user's intent for that image, and the composition E shows is the one the plugin saw; nothing is pinned or looked up for it | match only `ignore_key` for lent uses, or keep the VD5 row for an ignored lent use (as D611 does for `with_target`) |
 | D619 | X1 alias rows (D497) join `discover`'s targets after the `shared_line` count, so an alias on a pinned include or component line is not a sibling target: its version comment stays checked and bumped (T34a) | an alias row has no position to pin, so it must not switch off the M4b-2 comment rule of its line; keys off, BA's rule holds (final review, T34a) | count the alias rows too (the default run then skips the comment checks of such lines) or filter them by `NO_TARGET` (`project.rs` uses it too) |
 
@@ -691,7 +693,9 @@ P and C share no file (`share.rs`, `decide.rs`, `rows.rs`, `dissolve.rs` are C's
   matches, the use joins its group and, when every outcome is enabled, is pinned at its site from the files that were
   read; otherwise it keeps its `include … is not read (…)` row.
 - Turning E off again leaves E's pins unchecked (VD5 skips first); remove them by hand.
-- With every `[pin.resolve-anyway]` key off nothing changes (GOLD1, GOLD2).
+- With every `[pin.resolve-anyway]` key off a run changes in two ways only (D617): the X1 rows below (aliases at include
+  entries and `component: *c`) and D498's tab-retry charge at the shared budget's edge; the rest is byte-identical
+  (GOLD1, GOLD2).
 - (D612) With `followed-definition` off and `different-artifacts` or `other-readers` on for a name defined in a followed
   file, the row is `skipped ($X is defined in <label>, an external include (read only))` (VD64, as S58 for case C): a
   conflict that printed `unresolved` (exit 1) now prints `skipped` (exit 0).
