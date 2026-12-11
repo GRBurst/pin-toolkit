@@ -2146,8 +2146,12 @@ mod tests {
     fn x1_alias_does_not_clear_shared_line() {
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let texts = [
-            format!(".d: &d {{file: /x.yml}}\ninclude:\n  - {{project: g/p, ref: {sha}, <<: *d}}  # v1.2.3\n"),
-            format!(".e: &e {{project: g/p, ref: {sha}, file: /x.yml}}\ninclude: [{{project: g/p, ref: {sha}, file: /x.yml}}, *e]  # v1.2.3\n"),
+            format!(
+                ".d: &d {{file: /x.yml}}\ninclude:\n  - {{project: g/p, ref: {sha}, <<: *d}}  # v1.2.3\n"
+            ),
+            format!(
+                ".e: &e {{project: g/p, ref: {sha}, file: /x.yml}}\ninclude: [{{project: g/p, ref: {sha}, file: /x.yml}}, *e]  # v1.2.3\n"
+            ),
         ];
         for text in texts {
             let refs: Vec<bool> = discover(&text)

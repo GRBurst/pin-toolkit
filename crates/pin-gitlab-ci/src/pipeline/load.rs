@@ -356,7 +356,12 @@ mod tests {
         let mut files = Followed::new(&base);
         for n in 0..3 {
             let rel = format!("g/p:f{n}.yml");
-            files.insert(e(&format!("f{n}.yml")), false, &rel, Ok(text.clone().into()));
+            files.insert(
+                e(&format!("f{n}.yml")),
+                false,
+                &rel,
+                Ok(text.clone().into()),
+            );
         }
         let mut l = Loader::new(&files);
         l.paths = 2 * one + 1;

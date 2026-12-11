@@ -612,10 +612,18 @@ mod tests {
         let dec = decided(&fake, &ctx, p, &followed).await;
         let in_run = |id| followed.file(id).is_some_and(|f| f.in_run);
         assert!(
-            !dissolvable(&fake, &ctx, &dec.project, &dec.groups[0], &dec.parsed, &in_run),
+            !dissolvable(
+                &fake,
+                &ctx,
+                &dec.project,
+                &dec.groups[0],
+                &dec.parsed,
+                &in_run
+            ),
             "a use in a followed file"
         );
-        let ci = "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\nc:\n  image: reg/worker:$TAG\n";
+        let ci =
+            "variables:\n  TAG: \"1.0\"\na:\n  image: reg/api:$TAG\nc:\n  image: reg/worker:$TAG\n";
         let base = MemFiles::new().run("ci.yml", ci);
         let mut m = Model::over(&base);
         let def_at = m.site("ci.yml", "1.0");
@@ -631,7 +639,14 @@ mod tests {
         let dec = decided(&fake, &ctx, p, &base).await;
         let in_run = |id| base.file(id).is_some_and(|f| f.in_run);
         assert!(
-            dissolvable(&fake, &ctx, &dec.project, &dec.groups[0], &dec.parsed, &in_run),
+            dissolvable(
+                &fake,
+                &ctx,
+                &dec.project,
+                &dec.groups[0],
+                &dec.parsed,
+                &in_run
+            ),
             "the same uses in the run file"
         );
     }
