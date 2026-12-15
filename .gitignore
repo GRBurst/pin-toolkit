@@ -21,3 +21,6 @@ devenv.local.yaml
 
 # GitLab smoke output (ci/smoke/smoke.sh)
 smoke-out/
+
+# local git worktrees (AGENTS.md convention: <repo>/.worktrees)
+.worktrees/
