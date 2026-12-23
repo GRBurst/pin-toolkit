@@ -152,7 +152,7 @@ Acceptance:
   (a `refs/replace/<from>` ref, D664), `raw_object(kind, bytes)` (an object of any size, for header caps). Test-only code; its own tests
   `builder_round_trip` (a built commit's tree is read back with `gix`). No production code.
   files: crates/pin-core/src/test_support.rs, crates/pin-core/src/test_support/repo.rs · verify: TC builder_ && OPT0 · check: `grep -q 'fn builder_round_trip' crates/pin-core/src/test_support/repo.rs` · depends: T3
-- [ ] V1e2a.T5: `locate` ref order and ref names (D644; VD50). `refs/tags/R` → `refs/remotes/origin/R` → `refs/heads/R`
+- [x] V1e2a.T5: `locate` ref order and ref names (D644; VD50). `refs/tags/R` → `refs/remotes/origin/R` → `refs/heads/R`
   → R as 40-hex; R validated as a ref name component (no `..`, no leading `-` or `/`, no control byte, ≤ 255 bytes; else
   `NotFound(NoRef)`); no revspecs. RED (`read_at.rs` tests): `locate_tag_before_branch`, `locate_remote_before_head`,
   `locate_sha_last`, `locate_revspec_refused` (`main~1`, `HEAD`, short SHA), `locate_ref_traversal_refused`
