@@ -201,6 +201,80 @@ pub fn linked_git_dirs(
     }))
 }
 
+/// The git directories of a checkout (D665).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDirs {
+    pub git_dir: PathBuf,
+    /// The common dir of a linked worktree.
+    pub common: Option<PathBuf>,
+}
+
+/// Why a folder gives no [`GitDirs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoGitDirs {
+    /// No checkout: no `.git`, or a `.git` file naming no existing gitdir.
+    Missing,
+    Refused(Refused),
+    /// A `.git` directory with a `commondir`: git follows it, we do not.
+    CommonDirInGitDir,
+}
+
+/// The git directories of the checkout at `root` (no upward search): its
+/// `.git` directory, or those behind its `.git` file ([`linked_git_dirs`]).
+/// Each is accepted by `trusted` before anything in it is looked at (D182).
+pub fn git_dirs(root: &Path, trusted: impl Fn(&Path) -> bool) -> Result<GitDirs, NoGitDirs> {
+    let git_dir = root.join(".git");
+    if !git_dir.is_dir() {
+        let linked = linked_git_dirs(root, trusted).map_err(NoGitDirs::Refused)?;
+        return linked.ok_or(NoGitDirs::Missing).map(|l| GitDirs {
+            git_dir: l.gitdir,
+            common: l.common,
+        });
+    }
+    accept(&trusted, &git_dir).map_err(NoGitDirs::Refused)?;
+    match entry(&git_dir.join("commondir")) {
+        Ok(None) => Ok(GitDirs {
+            git_dir,
+            common: None,
+        }),
+        _ => Err(NoGitDirs::CommonDirInGitDir),
+    }
+}
+
+/// The metadata of the entry `path` itself (a link is not followed);
+/// `Ok(None)`: there is none.
+fn entry(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `Ok` when a plain blocking read of the git file `path` is safe (D663):
+/// there is none, or it is a regular file (not a link) of at most
+/// [`GIT_FILE_CAP`] bytes. An entry that cannot be looked at is refused.
+#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e2a.T1c
+pub(crate) fn git_file_ok(path: &Path) -> Result<(), Refused> {
+    match entry(path) {
+        Ok(None) => Ok(()),
+        Ok(Some(m)) => regular(&m),
+        Err(_) => Err(Refused::NotRegular),
+    }
+}
+
+/// `Ok` for a regular file of at most [`GIT_FILE_CAP`] bytes.
+fn regular(m: &std::fs::Metadata) -> Result<(), Refused> {
+    if !m.is_file() {
+        Err(Refused::NotRegular)
+    } else if m.len() > GIT_FILE_CAP {
+        Err(Refused::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
 /// The text of the git file `path` through one open handle whose own
 /// metadata (`fstat`) shows a regular file of at most [`GIT_FILE_CAP`]
 /// bytes, read through a cap (T38 L2). A path that is not a regular file
@@ -209,15 +283,6 @@ pub fn linked_git_dirs(
 /// `Ok(None)`, as before.
 fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
     use std::io::Read;
-    let regular = |m: &std::fs::Metadata| {
-        if !m.is_file() {
-            Err(Refused::NotRegular)
-        } else if m.len() > GIT_FILE_CAP {
-            Err(Refused::TooLarge)
-        } else {
-            Ok(())
-        }
-    };
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(None);
     };
@@ -688,5 +753,153 @@ mod tests {
         for dir in [large, device, linked, wt, fifo] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// [`git_dirs`] with every directory trusted.
+    fn dirs(root: &Path) -> Result<GitDirs, NoGitDirs> {
+        git_dirs(root, |_| true)
+    }
+
+    /// D665: a `.git` directory is the git dir itself.
+    #[test]
+    fn git_dirs_dot_git_dir() {
+        let root = tmp("dirs-plain");
+        write(&root.join(".git/HEAD"), "ref: refs/heads/main\n");
+        let git_dir = root.join(".git");
+        let want = GitDirs {
+            git_dir,
+            common: None,
+        };
+        assert_eq!(dirs(&root), Ok(want));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D665: a `.git` file names the git dir (a submodule's has no common
+    /// dir, a worktree's has one).
+    #[test]
+    fn git_dirs_worktree_file() {
+        let root = tmp("dirs-worktree");
+        write(&root.join("main/.git/worktrees/wt/commondir"), "../..\n");
+        write(&root.join("main/.git/modules/sub/HEAD"), "");
+        write(&root.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n");
+        write(&root.join("sub/.git"), "gitdir: ../main/.git/modules/sub\n");
+        let git_dir = root.join("wt/../main/.git/worktrees/wt");
+        let want = GitDirs {
+            common: Some(git_dir.join("../..")),
+            git_dir,
+        };
+        assert_eq!(dirs(&root.join("wt")), Ok(want));
+        let want = GitDirs {
+            git_dir: root.join("sub/../main/.git/modules/sub"),
+            common: None,
+        };
+        assert_eq!(dirs(&root.join("sub")), Ok(want));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// No checkout: no `.git` (the parent's is not searched), or a `.git`
+    /// file that names no existing gitdir.
+    #[test]
+    fn git_dirs_missing() {
+        let root = tmp("dirs-missing");
+        write(&root.join(".git/HEAD"), "");
+        write(&root.join("sub/a"), "");
+        write(&root.join("gone/.git"), "gitdir: ../nowhere\n");
+        write(&root.join("text/.git"), "no pointer\n");
+        for folder in ["sub", "gone", "text", "absent"] {
+            let got = dirs(&root.join(folder));
+            assert_eq!(got, Err(NoGitDirs::Missing), "{folder}");
+        }
+        assert!(dirs(&root).is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D182: every directory of the answer was accepted by `trusted`; a
+    /// refused one ends it before a file in it is read.
+    #[test]
+    fn git_dirs_untrusted() {
+        let root = tmp("dirs-untrusted");
+        let untrusted = Err(NoGitDirs::Refused(Refused::Untrusted));
+        write(&root.join("plain/.git/HEAD"), "");
+        // Not trusted comes first: the `commondir` is not looked at.
+        write(&root.join("odd/.git/commondir"), "../..\n");
+        for folder in ["plain", "odd"] {
+            assert_eq!(git_dirs(&root.join(folder), |_| false), untrusted);
+        }
+        write(&root.join("main/.git/worktrees/wt/commondir"), "../..\n");
+        write(&root.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n");
+        let wt = root.join("wt");
+        let gitdir = wt.join("../main/.git/worktrees/wt");
+        for refused in [wt.join(".git"), gitdir.clone(), gitdir.join("../..")] {
+            let got = git_dirs(&wt, |d| d != refused);
+            assert_eq!(got, untrusted, "{}", refused.display());
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D665: git follows a `commondir` in a `.git` directory to objects and
+    /// config nothing checked; whatever it is, the checkout is refused.
+    #[test]
+    fn hostile_commondir_in_git_dir() {
+        let root = tmp("dirs-commondir");
+        let refused = Err(NoGitDirs::CommonDirInGitDir);
+        write(&root.join("other/.git/config"), ORIGIN);
+        write(&root.join("file/.git/commondir"), "../../other/.git\n");
+        write(&root.join("empty/.git/commondir"), "");
+        std::fs::create_dir_all(root.join("dir/.git/commondir")).unwrap();
+        for folder in ["file", "empty", "dir"] {
+            assert_eq!(dirs(&root.join(folder)), refused, "{folder}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("link/.git")).unwrap();
+            let link = root.join("link/.git/commondir");
+            std::os::unix::fs::symlink("nowhere", link).unwrap();
+            assert_eq!(dirs(&root.join("link")), refused, "dangling link");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D663: a git file is absent or a regular file of at most
+    /// [`GIT_FILE_CAP`] bytes; a link is not followed, a FIFO not opened.
+    #[test]
+    fn git_file_ok_forms() {
+        let root = tmp("file-ok");
+        let cap = GIT_FILE_CAP as usize;
+        write(&root.join("regular"), "ref: refs/heads/main\n");
+        write(&root.join("full"), &"x".repeat(cap));
+        write(&root.join("large"), &"x".repeat(cap + 1));
+        for (name, want) in [
+            ("absent", Ok(())),
+            ("absent/below", Ok(())),
+            // `refs/tags/v1/x` beside a tag `v1`: no such ref.
+            ("regular/below", Ok(())),
+            ("regular", Ok(())),
+            ("full", Ok(())),
+            ("large", Err(Refused::TooLarge)),
+            (".", Err(Refused::NotRegular)),
+        ] {
+            assert_eq!(git_file_ok(&root.join(name)), want, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            for (name, target) in [
+                ("link", "regular"),
+                ("dangling", "nowhere"),
+                ("zero", "/dev/zero"),
+            ] {
+                std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+                let got = git_file_ok(&root.join(name));
+                assert_eq!(got, Err(Refused::NotRegular), "{name}");
+            }
+            let fifo = root.join("fifo");
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            if made.is_ok_and(|s| s.success()) {
+                assert_eq!(git_file_ok(&fifo), Err(Refused::NotRegular));
+            } else {
+                eprintln!("skipped: no mkfifo");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

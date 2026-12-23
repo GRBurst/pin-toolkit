@@ -98,7 +98,7 @@ Acceptance:
   (∀ shuffled pushes within a kind: candidates = the kind-stable sort). Stub: T1's. Planted: `candidates` ignores the
   host → `local_candidates_host_must_match` red. Size ≈ 30.
   files: crates/pin-core/src/follow.rs · verify: TC local_ && OPT0 · check: `grep -q 'fn local_candidates_run_before_group' crates/pin-core/src/follow.rs` · depends: T1
-- [ ] V1e2a.T1c: One git-dir resolver and the git-file guard (D665, D663; review L4, M3; §F.1b). `git.rs`:
+- [x] V1e2a.T1c: One git-dir resolver and the git-file guard (D665, D663; review L4, M3; §F.1b). `git.rs`:
   `GitDirs { git_dir, common }`, `NoGitDirs { Missing, Refused(Refused), CommonDirInGitDir }` (a new type: `Refused`
   l.85 is matched exhaustively at `pin-toolkit/src/ignore_files.rs:290` and `policy/own_path.rs:378`, so it gains no
   variant), `pub fn git_dirs(root, trusted) -> Result<GitDirs, NoGitDirs>`: a `.git` directory → `git_dir = root/.git`
