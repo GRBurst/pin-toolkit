@@ -10,6 +10,8 @@ default = []
 oci = ["dep:reqwest", "dep:sha2", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 gitlab = ["dep:reqwest", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 yaml = ["dep:saphyr-parser"]
+# Reading local checkouts (`git::read_at`, D642).
+local = ["dep:gix"]
 # Test hooks (base-URL overrides; raw registry/GitLab clients, preset Ctx
 # resolvers, process-env ResolverEnv); enabled only by dev-dependencies (D38).
 test-support = []
@@ -29,6 +31,7 @@ rustls-native-certs = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 saphyr-parser = { workspace = true, optional = true }
+gix = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }

@@ -15,7 +15,7 @@ gitlab-ci = ["dep:pin-gitlab-ci"]
 helm = ["dep:pin-helm"]
 
 [dependencies]
-pin-core = { workspace = true }
+pin-core = { workspace = true, features = ["local"] }
 pin-gitlab-ci = { workspace = true, optional = true }
 pin-helm = { workspace = true, optional = true }
 clap = { workspace = true }
@@ -33,7 +33,7 @@ schemars = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
-pin-core = { workspace = true, features = ["oci", "gitlab", "yaml", "test-support"] }
+pin-core = { workspace = true, features = ["oci", "gitlab", "yaml", "local", "test-support"] }
 pin-gitlab-ci = { workspace = true }
 pin-helm = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }

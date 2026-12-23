@@ -36,5 +36,8 @@ globset = "0.4"
 # already in Cargo.lock through tempfile; unix only).
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
 regex = "1"
+# Local checkouts read from their git objects (R13, D642): used only by
+# pin-core's `git/read_at.rs`. No network, no worktree, no command features.
+gix = { version = "0.91.0", default-features = false, features = ["sha1"] }
 # `config schema` (K, D115): JSON Schema structure from the serde types.
 schemars = "1"

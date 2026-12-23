@@ -119,7 +119,7 @@ Acceptance:
   `GroupScan`, `copies(..) -> LocalCopies` stubs (empty); `project_env::build` takes `local: LocalCopies` (lib.rs:504
   passes `LocalCopies::default()`). Size ≈ 45.
   files: crates/pin-toolkit/src/{config/mod.rs,config/value.rs,local.rs,lib.rs,project_env.rs} · verify: TT config && TT project_env && OPT0 · check: `grep -q 'pub fn local_dir' crates/pin-toolkit/src/config/value.rs` · depends: T1c
-- [ ] V1e2a.T3: The `gix` dependency and its acceptance (D642, D657; R13; §L L1). Workspace `gix = { version = "<T0's>",
+- [x] V1e2a.T3: The `gix` dependency and its acceptance (D642, D657; R13; §L L1). Workspace `gix = { version = "<T0's>",
   default-features = false, features = ["sha1"] }`; pin-core `gix = { workspace = true, optional = true }`, feature
   `local = ["dep:gix"]`, enabled by pin-toolkit's normal and dev dependency; `deny.toml` `allow` gains `"Zlib"`
   (l.12). `git/read_at.rs`: `open` for real behind `#[cfg(feature = "local")]`: `git::git_dirs(dir, |_| true)` (T1c;
