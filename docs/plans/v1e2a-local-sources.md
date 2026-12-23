@@ -243,7 +243,7 @@ Lane G ends with TC ''.
   link: `"../ci-lib"` resolves beside the link, never under `store/`). Stub: T2's. Planted: canonicalise `base` →
   `sources_base_symlinked_global_file` red. Size ≈ 40.
   files: crates/pin-toolkit/src/config/{value.rs,mod.rs} · verify: TT local_dir && TT sources_base && OPT0 · check: `grep -q 'fn sources_base_nearest_group_wins' crates/pin-toolkit/src/config/mod.rs` · depends: T2
-- [ ] V1e2a.T11: Ownership (D648; VD49, D182). `local::owned(p, dir)`: the directory entry, its `.git` entry and, behind
+- [x] V1e2a.T11: Ownership (D648; VD49, D182). `local::owned(p, dir)`: the directory entry, its `.git` entry and, behind
   a `.git` file, the gitdir and common dir (`git::git_dirs(dir, |d| config::git_trusted(p, d))`, T1c; any `NoGitDirs`
   but `Missing` → not owned) all pass `config::git_trusted` (current user or root, D182 kept, main 2026-12-10;
   `symlink_metadata`, links not followed; the `Process::owner_check` seam);
