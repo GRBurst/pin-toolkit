@@ -273,7 +273,7 @@ Lane G ends with TC ''.
   folder below a listed one, D609), `group_children_cap_note`, `group_children_scanned_once` (a counter in the cache).
   Planted: follow symlinks (`metadata`) → `group_children_symlink_skipped` red. Size ≈ 45.
   files: crates/pin-toolkit/src/local.rs · verify: TT group_children && OPT0 · check: `grep -q 'fn group_children_unlisted_folder_never_scanned' crates/pin-toolkit/src/local.rs` · depends: T12
-- [ ] V1e2a.T14: Qualification of a `sources` path (D650; VD48, R8.3-1). `entry_verdict(p, key, written, base, listed)`:
+- [x] V1e2a.T14: Qualification of a `sources` path (D650; VD48, R8.3-1). `entry_verdict(p, key, written, base, listed)`:
   `local_dir`, `canonicalize` of its result (the one canonicalisation, D649 rev. 2; missing → `NotCheckout`), a `.git` entry, origin path equal to `key` (case-insensitive;
   host any: it becomes the file host, D652), else `NotCheckout`; `!owned && !listed_child` → `Foreign`; `Ok` carries
   `kind: Sources`, `shown` empty (never printed). RED: `sources_path_checkout_ok`, `sources_path_wrong_origin`,

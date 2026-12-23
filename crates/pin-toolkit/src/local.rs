@@ -9,13 +9,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use pin_core::diag::Diagnostics;
-use pin_core::follow::{LocalCopies, LocalCopy, LocalKind};
+use pin_core::follow::{LocalCopies, LocalCopy, LocalKind, LocalRefusal};
 use pin_core::git::{self, NoGitDirs, git_dirs};
 use pin_core::policy::ProjectPath;
 use pin_core::registry_host::host_key;
 use pin_core::share::{TEXT_MAX, clip};
 use pin_core::term::escape;
 
+use crate::config::value::local_dir;
 use crate::config::{self, EffSources};
 use crate::{Process, walk};
 
@@ -155,6 +156,32 @@ pub(crate) fn run_candidates(p: &Process, roots: &[PathBuf]) -> RunCandidates {
     found.sort_by(|a, b| (&a.root, &a.shown).cmp(&(&b.root, &b.shown)));
     found.dedup_by(|a, b| a.root == b.root);
     RunCandidates(found)
+}
+
+/// The copy at the local path `written` of the `sources` entry of `key`
+/// (D650), relative to `base`, the folder of the file that sets it, or to
+/// `home` (D649): a checkout whose origin has the path `key`, on any host
+/// (it becomes the file host, D652), the user's own or directly in a
+/// `listed` folder. Its folder is in no message (R8.3-1).
+fn entry_verdict(
+    p: &Process,
+    key: &ProjectPath,
+    written: &str,
+    base: &Path,
+    home: Option<&Path>,
+    listed: &[PathBuf],
+) -> Result<LocalCopy, LocalRefusal> {
+    let found = candidate(p, &local_dir(written, base, home))
+        .filter(|c| c.origin.1.as_str().eq_ignore_ascii_case(key.as_str()))
+        .ok_or(LocalRefusal::NotCheckout)?;
+    let copy = found.copy(LocalKind::Sources, listed);
+    if copy.foreign {
+        return Err(LocalRefusal::Foreign);
+    }
+    Ok(LocalCopy {
+        shown: String::new(),
+        ..copy
+    })
 }
 
 /// The local copies of one project's run: the verdicts on its trusted
@@ -634,6 +661,144 @@ mod tests {
         assert_eq!(scan.children(&p, &g), first);
         assert_eq!(ASKED.take(), [""; 0].map(PathBuf::from));
         assert_eq!(rels(&s, &scan.children(&p, &h)), ["h/lib", "h/new"]);
+    }
+
+    /// The verdict on the entry `teama/ci-lib` = `written` of a config file
+    /// in `s`'s folder `cfg`, with `s` as `$HOME`, through [`by_name`].
+    fn verdict(s: &Scratch, written: &str, listed: &[PathBuf]) -> Result<LocalCopy, LocalRefusal> {
+        let key = ProjectPath::parse("teama/ci-lib").unwrap();
+        let p = process(&s.dir("cwd"), Some(by_name));
+        entry_verdict(&p, &key, written, &s.0.join("cfg"), Some(&s.0), listed)
+    }
+
+    /// The copy of the entry `teama/ci-lib` at `rel`.
+    fn sources_copy(s: &Scratch, rel: &str) -> LocalCopy {
+        LocalCopy {
+            dir: s.0.join(rel),
+            shown: String::new(),
+            host: "gitlab.example.com".into(),
+            project: ProjectPath::parse("teama/ci-lib").unwrap(),
+            kind: LocalKind::Sources,
+            foreign: false,
+        }
+    }
+
+    /// V1e2a.T14 (D650, VD48): a checkout of the entry's project, its path
+    /// in any case and on any host (the file host, D652), its folder the
+    /// link's target; nothing to print (R8.3-1).
+    #[cfg(unix)]
+    #[test]
+    fn sources_path_checkout_ok() {
+        let s = scratch("sources-ok");
+        repo(&s, "lib", LIB);
+        repo(&s, "other", "git@git.example.org:TeamA/CI-Lib.git");
+        std::os::unix::fs::symlink(s.0.join("lib"), s.0.join("link")).unwrap();
+        let abs = s.0.join("lib").display().to_string();
+        for written in [&abs, "../lib", "~/lib", "../link"] {
+            assert_eq!(
+                verdict(&s, written, &[]),
+                Ok(sources_copy(&s, "lib")),
+                "{written}"
+            );
+        }
+        let other = LocalCopy {
+            host: "git.example.org".into(),
+            project: ProjectPath::parse("TeamA/CI-Lib").unwrap(),
+            ..sources_copy(&s, "other")
+        };
+        assert_eq!(verdict(&s, "../other", &[]), Ok(other));
+    }
+
+    /// VD48: another project's checkout, also one whose path only starts or
+    /// ends like the key's; whoever owns it.
+    #[test]
+    fn sources_path_wrong_origin() {
+        let s = scratch("sources-origin");
+        for (rel, path) in [
+            ("a", "teamb/ci-lib"),
+            ("b", "teama/ci-lib/sub"),
+            ("c", "x/teama/ci-lib"),
+            ("foreign", "teamb/ci-lib"),
+        ] {
+            repo(&s, rel, &format!("https://gitlab.example.com/{path}.git"));
+            let got = verdict(&s, &format!("../{rel}"), &[]);
+            assert_eq!(got, Err(LocalRefusal::NotCheckout), "{path}");
+        }
+        repo(&s, "lib", LIB);
+        assert_eq!(verdict(&s, "../lib", &[]), Ok(sources_copy(&s, "lib")));
+    }
+
+    /// A loose folder, a file, a folder inside a checkout and one whose
+    /// `.git` has no origin are no checkouts.
+    #[test]
+    fn sources_path_no_git() {
+        let s = scratch("sources-no-git");
+        repo(&s, "lib", LIB);
+        s.write("lib/sub/build.yml", "");
+        s.dir("bare/.git");
+        s.dir("loose");
+        for rel in ["loose", "lib/sub", "lib/sub/build.yml", "bare", "lib/.git"] {
+            let got = verdict(&s, &format!("../{rel}"), &[]);
+            assert_eq!(got, Err(LocalRefusal::NotCheckout), "{rel}");
+        }
+        assert_eq!(verdict(&s, "../lib", &[]), Ok(sources_copy(&s, "lib")));
+    }
+
+    #[test]
+    fn sources_path_missing_dir() {
+        let s = scratch("sources-missing");
+        let gone = s.0.join("gone").display().to_string();
+        for written in [&gone, "../gone", "~/gone", "~nobody/lib"] {
+            let got = verdict(&s, written, &[]);
+            assert_eq!(got, Err(LocalRefusal::NotCheckout), "{written}");
+        }
+        // Made later, it is found: the folder decides, not the spelling.
+        repo(&s, "gone", LIB);
+        assert_eq!(verdict(&s, &gone, &[]), Ok(sources_copy(&s, "gone")));
+    }
+
+    /// D648: another user's checkout is refused as such, by the owner of
+    /// its folder or its `.git`, unless it lies directly in a listed folder
+    /// (of the link's target, not of the link).
+    #[cfg(unix)]
+    #[test]
+    fn sources_path_foreign() {
+        let s = scratch("sources-foreign");
+        repo(&s, "g/foreign", LIB);
+        repo(&s, "g/dir-git", LIB);
+        s.dir("mine");
+        std::os::unix::fs::symlink(s.0.join("g/foreign"), s.0.join("mine/link")).unwrap();
+        for (written, rel) in [
+            ("../g/foreign", "g/foreign"),
+            ("../g/dir-git", "g/dir-git"),
+            ("../mine/link", "g/foreign"),
+        ] {
+            for listed in [&[][..], &[s.0.join("mine")]] {
+                let got = verdict(&s, written, listed);
+                assert_eq!(got, Err(LocalRefusal::Foreign), "{written} {listed:?}");
+            }
+            let got = verdict(&s, written, &[s.0.join("g")]);
+            assert_eq!(got, Ok(sources_copy(&s, rel)), "{written}");
+        }
+    }
+
+    /// D649: relative to the folder of the file that sets it, as opened: a
+    /// linked config folder's `..` is beside the link, not its target; not
+    /// relative to the cwd.
+    #[cfg(unix)]
+    #[test]
+    fn sources_path_relative_to_its_file() {
+        let s = scratch("sources-relative");
+        for rel in ["lib", "store/lib", "cwd/lib", "cwd/cfg/lib"] {
+            repo(&s, rel, LIB);
+        }
+        s.dir("store/hm");
+        std::os::unix::fs::symlink(s.0.join("store/hm"), s.0.join("cfg")).unwrap();
+        assert_eq!(verdict(&s, "../lib", &[]), Ok(sources_copy(&s, "lib")));
+        assert_eq!(verdict(&s, "lib", &[]), Err(LocalRefusal::NotCheckout));
+        repo(&s, "store/hm/lib", LIB);
+        let inner = sources_copy(&s, "store/hm/lib");
+        assert_eq!(verdict(&s, "./lib", &[]), Ok(inner));
     }
 
     /// D609: only a listed folder's own children; not deeper ones, nor
