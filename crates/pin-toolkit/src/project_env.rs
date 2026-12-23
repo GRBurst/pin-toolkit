@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pin_core::follow::{Slot, Source, SourceEntry, Sources};
+use pin_core::follow::{LocalCopies, Slot, Source, SourceEntry, Sources};
 use pin_core::git::Remote;
 use pin_core::keys::DEFAULT_GITLAB_HOST;
 use pin_core::plugin::ProjectEnv;
@@ -41,6 +41,7 @@ pub(crate) fn build(
         api_includes: eff.api_includes,
         api_sources: eff.api_sources,
         sources: core_sources(&eff.sources),
+        local: LocalCopies::default(),
         group_dirs: group_dirs.to_vec(),
         unseen_include: false,
     }

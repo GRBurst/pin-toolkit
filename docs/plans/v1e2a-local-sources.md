@@ -82,7 +82,7 @@ Acceptance:
   it has the config keys `core.useReplaceRefs` and `gitoxide.objects.allocLimit` (D664), free disk, and the release
   binary size at BA (`cargo build --release -p pin-toolkit`, stripped; T37's baseline). No production code.
   files: docs/plans/v1e2a-local-sources.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e2a-local-sources.md` · depends: —
-- [ ] V1e2a.T1: pin-core vocabulary and stubs (D640, D641, D651; §F.1, §F.2). `git.rs`: `mod read_at;` with the
+- [x] V1e2a.T1: pin-core vocabulary and stubs (D640, D641, D651; §F.1, §F.2). `git.rs`: `mod read_at;` with the
   backend-neutral types `Located`, `GitReadError`, `Miss`, `Unusable` and the caps (always compiled, no `gix`);
   `follow.rs`: `LocalKind`, `LocalCopy`, `LocalRefusal`, `LocalCopies` (`set_entry`, `push_auto`, `entry`,
   `candidates` as typed wrong stubs: no-op, `None`, empty), `Via::Local`, the crate-private trait `Locate`;

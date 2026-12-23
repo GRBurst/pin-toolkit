@@ -4,7 +4,9 @@
 //! follow phase (§F.6 of the V1e-1a plan). Generic: no GitLab words.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
+use crate::git::read_at::{GitReadError, Located};
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
 use crate::policy::ProjectPath;
@@ -116,6 +118,95 @@ impl Sources {
 pub(crate) enum Via {
     Api,
     Url,
+    /// A local copy's git objects (D652).
+    #[allow(dead_code)] // build-up: V1e2a.T1
+    Local,
+}
+
+/// Where a local copy was found, in source order (D651).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LocalKind {
+    /// A `sources` path.
+    Sources,
+    /// A repository of the run.
+    Run,
+    /// A direct child of a listed group folder (D606).
+    Group,
+}
+
+/// A checkout that may serve a project's files (D640).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCopy {
+    /// Canonical.
+    pub dir: PathBuf,
+    /// `dir` for messages: relative to the cwd, escaped, clipped; empty for
+    /// [`LocalKind::Sources`], whose directory is never printed (D654).
+    pub shown: String,
+    /// The origin's host (`host_key` form): the file host of what is read
+    /// from it (D652).
+    pub host: String,
+    /// The origin's path.
+    pub project: ProjectPath,
+    pub kind: LocalKind,
+    /// Another user's, and not a listed folder's child: not read (D648).
+    pub foreign: bool,
+}
+
+/// Why a `sources` path gives no copy (D650).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalRefusal {
+    /// Not a checkout of the entry's project.
+    NotCheckout,
+    /// Owned by another user (D648).
+    Foreign,
+}
+
+/// The local copies of a run, found and qualified by the caller (D640).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalCopies {
+    /// The verdict on each `sources` path, by ASCII-lowercased project.
+    entries: BTreeMap<String, Result<LocalCopy, LocalRefusal>>,
+    /// The copies found without an entry.
+    auto: Vec<LocalCopy>,
+}
+
+impl LocalCopies {
+    /// The verdict on the `sources` path of `key`.
+    pub fn set_entry(&mut self, key: &ProjectPath, v: Result<LocalCopy, LocalRefusal>) {
+        let _ = (key, v, &mut self.entries);
+    }
+
+    /// A copy found without an entry (`Run` or `Group`).
+    pub fn push_auto(&mut self, c: LocalCopy) {
+        let _ = (c, &mut self.auto);
+    }
+
+    /// The verdict on the `sources` path of `project`.
+    pub fn entry(&self, project: &str) -> Option<&Result<LocalCopy, LocalRefusal>> {
+        let _ = project;
+        None
+    }
+
+    /// The copies of `project` on `host` found without an entry.
+    pub fn candidates<'a>(
+        &'a self,
+        host: &'a str,
+        project: &'a str,
+    ) -> impl Iterator<Item = &'a LocalCopy> {
+        let _ = (host, project);
+        std::iter::empty()
+    }
+}
+
+/// Finds a file in a local copy without reading it (D641).
+#[allow(dead_code)] // build-up: V1e2a.T1
+pub(crate) trait Locate {
+    fn locate(
+        &self,
+        c: &LocalCopy,
+        git_ref: Option<&str>,
+        file: &str,
+    ) -> Result<Located, GitReadError>;
 }
 
 /// A read that passed `admit` (D443, D507): no public constructor; `host`
@@ -172,6 +263,30 @@ pub(crate) enum Via {
 /// let _ = sources.entry("teama/ci-lib", false);
 /// let env = pin_core::plugin::ProjectEnv { api_sources: true, sources, ..Default::default() };
 /// let _ = env;
+/// ```
+/// `local_copies_are_public` (V1e-2a, D640), the twin of `locate_is_crate_private`:
+/// ```
+/// use pin_core::follow::{LocalCopies, LocalCopy, LocalKind, LocalRefusal};
+/// let project = pin_core::policy::ProjectPath::parse("teama/ci-lib").unwrap();
+/// let copy = LocalCopy {
+///     dir: "/srv/ci-lib".into(),
+///     shown: "../ci-lib".into(),
+///     host: "gitlab.example.com".into(),
+///     project: project.clone(),
+///     kind: LocalKind::Run,
+///     foreign: false,
+/// };
+/// let mut local = LocalCopies::default();
+/// local.set_entry(&project, Err(LocalRefusal::NotCheckout));
+/// local.push_auto(copy);
+/// let _ = local.entry("teama/ci-lib");
+/// let _ = local.candidates("gitlab.example.com", "teama/ci-lib").count();
+/// let env = pin_core::plugin::ProjectEnv { local, ..Default::default() };
+/// let _ = env;
+/// ```
+/// `locate_is_crate_private` (V1e-2a, D640):
+/// ```compile_fail,E0603
+/// use pin_core::follow::Locate;
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Admitted {
@@ -237,6 +352,7 @@ pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admit
     match via {
         Via::Api => admit(env, e),
         Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF),
+        Via::Local => admit(env, e), // build-up: V1e2a.T1
     }
 }
 
@@ -677,6 +793,117 @@ mod tests {
                     assert_eq!(followed, trusted, "{repo:?} {trusted:?} {spelling}");
                     assert!(followed.is_none_or(|e| e.layer != "repository"));
                 }
+            }
+        }
+    }
+
+    /// A copy at `/w/<dir>` of `project` on `host`.
+    fn copy(kind: LocalKind, dir: &str, host: &str, project: &str) -> LocalCopy {
+        LocalCopy {
+            dir: format!("/w/{dir}").into(),
+            shown: dir.into(),
+            host: host.into(),
+            project: path(project),
+            kind,
+            foreign: false,
+        }
+    }
+
+    /// The names of `s`'s candidates for `project` on `host`, in order.
+    fn shown<'a>(s: &'a LocalCopies, host: &'a str, project: &'a str) -> Vec<&'a str> {
+        s.candidates(host, project)
+            .map(|c| c.shown.as_str())
+            .collect()
+    }
+
+    /// D647, VD75: the verdict of a `sources` path is found under any
+    /// spelling of its project; the first one set stays.
+    #[test]
+    fn local_entry_case_insensitive() {
+        let c = copy(LocalKind::Sources, "lib", PRIMARY, "teama/ci-lib");
+        let mut s = LocalCopies::default();
+        s.set_entry(&path("TeamA/CI-lib"), Ok(c.clone()));
+        s.set_entry(&path("teama/ci-lib"), Err(LocalRefusal::NotCheckout));
+        s.set_entry(&path("teama/other"), Err(LocalRefusal::Foreign));
+        for spelling in ["teama/ci-lib", "TEAMA/CI-LIB", "TeamA/CI-lib"] {
+            assert_eq!(s.entry(spelling), Some(&Ok(c.clone())), "{spelling}");
+        }
+        assert_eq!(s.entry("TeamA/Other"), Some(&Err(LocalRefusal::Foreign)));
+        for none in ["teama/ci-lib2", "teama/ci-lib/", "/teama/ci-lib", ""] {
+            assert_eq!(s.entry(none), None, "{none:?}");
+        }
+        // An entry is no candidate: it is source (1), not (2) or (3).
+        assert_eq!(shown(&s, PRIMARY, "teama/ci-lib"), Vec::<&str>::new());
+    }
+
+    /// D651: a copy found without an entry serves only its origin's host
+    /// (`host_key` form) and project (case-insensitive).
+    #[test]
+    fn local_candidates_host_must_match() {
+        let mut s = LocalCopies::default();
+        s.push_auto(copy(LocalKind::Run, "a", PRIMARY, "TeamA/lib"));
+        s.push_auto(copy(LocalKind::Run, "b", "other.example", "teama/lib"));
+        s.push_auto(copy(LocalKind::Run, "c", "h.example:8443", "teama/lib"));
+        for (host, want) in [
+            (PRIMARY, vec!["a"]),
+            ("GitLab.example.com:443", vec!["a"]),
+            ("other.example", vec!["b"]),
+            ("h.example:8443", vec!["c"]),
+            ("h.example", vec![]),
+            ("evil.example", vec![]),
+            ("", vec![]),
+        ] {
+            assert_eq!(shown(&s, host, "teama/LIB"), want, "{host:?}");
+        }
+        for project in ["teama/lib2", "lib", "teama/lib/", ""] {
+            let none = Vec::<&str>::new();
+            assert_eq!(shown(&s, PRIMARY, project), none, "{project:?}");
+        }
+    }
+
+    /// VD39: the run's repositories before the group folders' children,
+    /// whatever the push order.
+    #[test]
+    fn local_candidates_run_before_group() {
+        let mut s = LocalCopies::default();
+        for (kind, dir) in [
+            (LocalKind::Group, "g1"),
+            (LocalKind::Run, "r1"),
+            (LocalKind::Group, "g2"),
+            (LocalKind::Run, "r2"),
+        ] {
+            s.push_auto(copy(kind, dir, PRIMARY, "a/b"));
+        }
+        assert_eq!(shown(&s, PRIMARY, "a/b"), ["r1", "r2", "g1", "g2"]);
+    }
+
+    /// Property (VD43): over every interleaving of six pushes of both kinds
+    /// and of two projects, the candidates are the kind-stable sort of the
+    /// pushes of the project.
+    #[test]
+    fn local_candidates_order_kept() {
+        const N: usize = 6;
+        for bits in 0..1usize << (2 * N) {
+            let pushes: Vec<LocalCopy> = (0..N)
+                .map(|i| {
+                    let kind = match bits >> i & 1 {
+                        0 => LocalKind::Run,
+                        _ => LocalKind::Group,
+                    };
+                    let project = ["a/b", "c/d"][bits >> (N + i) & 1];
+                    copy(kind, &i.to_string(), PRIMARY, project)
+                })
+                .collect();
+            let mut s = LocalCopies::default();
+            pushes.iter().for_each(|c| s.push_auto(c.clone()));
+            for project in ["a/b", "c/d"] {
+                let mut want: Vec<&LocalCopy> = pushes
+                    .iter()
+                    .filter(|c| c.project.as_str() == project)
+                    .collect();
+                want.sort_by_key(|c| c.kind);
+                let got: Vec<&LocalCopy> = s.candidates(PRIMARY, project).collect();
+                assert_eq!(got, want, "{bits:#b} {project}");
             }
         }
     }

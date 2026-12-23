@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use crate::registry_host::HostName;
 
+pub mod read_at;
+
 /// 40-hex lowercase commit SHA (M3 constraint 7): already pinned, accepted
 /// as-is without an API call. Shared by the GitLab client and the plugin
 /// policy (and, later, github-actions).
