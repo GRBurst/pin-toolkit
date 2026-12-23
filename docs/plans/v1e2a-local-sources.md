@@ -280,7 +280,7 @@ Lane G ends with TC ''.
   `sources_path_no_git`, `sources_path_missing_dir`, `sources_path_foreign`, `sources_path_relative_to_its_file`.
   Planted: skip the origin comparison → `sources_path_wrong_origin` red. Size ≈ 40.
   files: crates/pin-toolkit/src/local.rs · verify: TT sources_path && OPT0 · check: `grep -q 'fn sources_path_wrong_origin' crates/pin-toolkit/src/local.rs` · depends: T13, T10
-- [ ] V1e2a.T15: Wiring (D640). `local::copies(p, cwd, run, scan, env_group_dirs, listed, eff_sources) -> LocalCopies`:
+- [x] V1e2a.T15: Wiring (D640). `local::copies(p, cwd, run, scan, env_group_dirs, listed, eff_sources) -> LocalCopies`:
   each trusted-slot `SourceValue::Local` entry → `set_entry` with its verdict; run candidates, then each group folder's
   children (innermost first, D529) → `push_auto`. `lib.rs` computes `RunCandidates` once from `prepared` and one
   `GroupScan` per run, passes `copies(..)` to `project_env::build` (l.504). No behaviour change yet: pin-core's route

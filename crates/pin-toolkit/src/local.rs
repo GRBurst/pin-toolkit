@@ -1,7 +1,6 @@
 //! The local copies of a run (D640, D647, V1e-2a): checkouts that may serve
 //! the files of a followed project, found and qualified here because the
 //! owner check and the cwd are the toolkit's; pin-core routes and reads.
-#![allow(dead_code)] // build-up: V1e2a.T2
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -16,7 +15,7 @@ use pin_core::registry_host::host_key;
 use pin_core::share::{TEXT_MAX, clip};
 use pin_core::term::escape;
 
-use crate::config::value::local_dir;
+use crate::config::value::{SourceValue, local_dir};
 use crate::config::{self, EffSources};
 use crate::{Process, walk};
 
@@ -184,9 +183,11 @@ fn entry_verdict(
     })
 }
 
-/// The local copies of one project's run: the verdicts on its trusted
-/// `sources` paths, the run's repositories and the children of its
-/// `group_dirs`; `listed` are the run's `trusted-groups` folders.
+/// The local copies of one project's run (D651): the verdicts on its
+/// trusted `sources` paths (a repository's name none, S27), the run's
+/// repositories, then the children of its `group_dirs`, innermost first;
+/// `listed` are the run's `trusted-groups` folders, `home` the canonical
+/// `$HOME`.
 pub(crate) fn copies(
     p: &Process,
     run: &RunCandidates,
@@ -196,12 +197,27 @@ pub(crate) fn copies(
     s: &EffSources,
     home: Option<&Path>,
 ) -> LocalCopies {
-    let _ = (p, run, scan, group_dirs, listed, s, home);
-    LocalCopies::default()
+    let mut out = LocalCopies::default();
+    for (folded, (key, v, _)) in &s.trusted {
+        // A loaded entry's key parses and its file has a folder.
+        if let SourceValue::Local(written) = v
+            && let Some(key) = ProjectPath::parse(key)
+            && let Some(base) = s.bases.get(folded)
+        {
+            out.set_entry(&key, entry_verdict(p, &key, written, base, home, listed));
+        }
+    }
+    for c in &run.0 {
+        out.push_auto(c.copy(LocalKind::Run, listed));
+    }
+    for c in group_dirs.iter().flat_map(|dir| scan.children(p, dir)) {
+        out.push_auto(c.copy(LocalKind::Group, listed));
+    }
+    out
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeSet;
 
@@ -210,7 +226,7 @@ mod tests {
 
     /// A fresh canonical `$CARGO_MANIFEST_DIR/.tmp/local-<name>-<pid>/`,
     /// removed when dropped.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -218,7 +234,7 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> Scratch {
+    pub(crate) fn scratch(name: &str) -> Scratch {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".tmp")
             .join(format!("local-{name}-{}", std::process::id()));
@@ -229,13 +245,13 @@ mod tests {
 
     impl Scratch {
         /// The folder `rel`, made with its parents.
-        fn dir(&self, rel: &str) -> PathBuf {
+        pub(crate) fn dir(&self, rel: &str) -> PathBuf {
             let dir = self.0.join(rel);
             std::fs::create_dir_all(&dir).unwrap();
             dir
         }
 
-        fn write(&self, rel: &str, text: &str) {
+        pub(crate) fn write(&self, rel: &str, text: &str) {
             let path = self.0.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
@@ -255,7 +271,7 @@ mod tests {
     }
 
     /// The process in `cwd` with the owner seam `seam`.
-    fn process(cwd: &Path, seam: Option<fn(&Path) -> Owner>) -> Process {
+    pub(crate) fn process(cwd: &Path, seam: Option<fn(&Path) -> Owner>) -> Process {
         Process {
             args: Vec::new(),
             env: BTreeMap::new(),
@@ -388,13 +404,13 @@ mod tests {
     }
 
     /// The repository `rel` with the origin `url`.
-    fn repo(s: &Scratch, rel: &str, url: &str) -> PathBuf {
+    pub(crate) fn repo(s: &Scratch, rel: &str, url: &str) -> PathBuf {
         let config = format!("[remote \"origin\"]\n\turl = {url}\n");
         s.write(&format!("{rel}/.git/config"), &config);
         s.0.join(rel)
     }
 
-    const LIB: &str = "https://gitlab.example.com/teama/ci-lib.git";
+    pub(crate) const LIB: &str = "https://gitlab.example.com/teama/ci-lib.git";
 
     /// V1e2a.T12 (D647): each repository of the run by its origin, a
     /// worktree by its main repository's; the host in `host_key` form, the

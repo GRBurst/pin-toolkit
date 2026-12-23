@@ -51,7 +51,8 @@ pub(crate) fn build(
 /// The `sources` of the run (D482, §F.7): per slot, the entries as the
 /// follow phase reads them. A repository entry is in the repository slot
 /// (layer `repository`), a trusted one in the trusted slot (its layer
-/// `global`). A local path stays `Source::Local` (not read, D480).
+/// `global`). A local path stays `Source::Local`; the verdict on it is
+/// [`crate::local::copies`]' (D651).
 fn core_sources(eff: &EffSources) -> Sources {
     let mut out = Sources::default();
     for (written, v) in eff.repo.values() {
@@ -127,13 +128,17 @@ fn primary_and_explicit(gitlab: &GitlabEnv) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use pin_core::diag::Diagnostics;
+    use pin_core::follow::{LocalCopy, LocalKind, LocalRefusal};
     use pin_core::git::Remote;
     use pin_core::run::GitlabEnv;
 
     use super::*;
-    use crate::config::global;
     use crate::config::value::SourceValue;
+    use crate::config::{self, global};
     use crate::config::{Effective, Layer, PluginLayer};
+    use crate::local::tests::{LIB, Scratch, process, repo, scratch};
+    use crate::local::{self, GroupScan, RunCandidates};
     use pin_core::policy::remote_gate::GateMode;
 
     fn url(host: &str, project: &str) -> SourceValue {
@@ -527,7 +532,6 @@ mod tests {
     /// D640: the run's local copies reach the follow phase as given.
     #[test]
     fn build_carries_local_copies() {
-        use pin_core::follow::LocalRefusal;
         let mut local = LocalCopies::default();
         local.set_entry(&path("team/ci"), Err(LocalRefusal::NotCheckout));
         let env = build(
@@ -539,5 +543,141 @@ mod tests {
             local.clone(),
         );
         assert_eq!(env.local, local);
+    }
+
+    /// The copy of `teama/ci-lib` at `rel` in `s`.
+    fn lib_copy(s: &Scratch, rel: &str, shown: &str, kind: LocalKind) -> LocalCopy {
+        LocalCopy {
+            dir: s.0.join(rel),
+            shown: shown.into(),
+            host: "gitlab.example.com".into(),
+            project: path("teama/ci-lib"),
+            kind,
+            foreign: false,
+        }
+    }
+
+    /// V1e2a.T15 (D640, D647, D650): from the config files on: a verdict on
+    /// each trusted local path, none on a URL, then the run's repositories,
+    /// then the children of the listed folders of the project's chain.
+    #[test]
+    fn build_local_copies_wired() {
+        let s = scratch("wired");
+        for rel in ["h/lib", "h/G/app", "h/G/x/lib", "h/G/lib"] {
+            repo(&s, rel, LIB);
+        }
+        repo(&s, "h/tool", "https://gitlab.example.com/teama/tool.git");
+        s.write(
+            "h/cfg/pin-toolkit/config.toml",
+            "version = 1\ntrusted-groups = [\"~/G\"]\n[plugins.gitlab-ci.sources]\n\
+             \"TeamA/ci-lib\" = \"~/lib\"\n\"teama/gone\" = \"../gone\"\n\
+             \"teama/tool\" = \"~/tool\"\n\
+             \"teama/url\" = \"https://gitlab.example.com/teama/ci-lib\"\n",
+        );
+        s.write(
+            "h/G/.pin-toolkit.toml",
+            "version = 1\n[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"x/lib\"\n",
+        );
+        let mut p = process(&s.0.join("h/G/app"), None);
+        for (var, dir) in [("HOME", "h"), ("XDG_CONFIG_HOME", "h/cfg")] {
+            p.env
+                .insert(var.into(), s.0.join(dir).display().to_string());
+        }
+        let (cli, _) = crate::cli::parse(&["pin-toolkit".into()]).unwrap();
+        let run_cfg = config::load_run(&p, &cli).unwrap();
+        let loaded = config::load_project(&p, &run_cfg, &p.cwd, &cli).unwrap();
+        let diag = Diagnostics::default();
+        let env = build(
+            &p.cwd,
+            &GitlabEnv::default(),
+            &loaded.eff,
+            None,
+            &loaded.group_dirs,
+            local::copies(
+                &p,
+                &local::run_candidates(&p, std::slice::from_ref(&p.cwd)),
+                &GroupScan::new(&diag),
+                &loaded.group_dirs,
+                &run_cfg.trusted_groups,
+                &loaded.eff.sources,
+                run_cfg.home.as_deref(),
+            ),
+        );
+        let mut want = LocalCopies::default();
+        // The group's entry is nearer than the global one.
+        let copy = lib_copy(&s, "h/G/x/lib", "", LocalKind::Sources);
+        want.set_entry(&path("teama/ci-lib"), Ok(copy));
+        want.set_entry(&path("teama/gone"), Err(LocalRefusal::NotCheckout));
+        let tool = LocalCopy {
+            project: path("teama/tool"),
+            ..lib_copy(&s, "h/tool", "", LocalKind::Sources)
+        };
+        want.set_entry(&path("teama/tool"), Ok(tool));
+        want.push_auto(lib_copy(&s, "h/G/app", ".", LocalKind::Run));
+        want.push_auto(lib_copy(&s, "h/G/app", ".", LocalKind::Group));
+        want.push_auto(lib_copy(&s, "h/G/lib", "../lib", LocalKind::Group));
+        assert_eq!(env.local, want);
+        assert_eq!(diag.take(), []);
+    }
+
+    /// S27: a repository's `sources` never name a local path. One that did
+    /// would get no verdict: only the trusted slot is looked at.
+    #[test]
+    fn build_local_repo_slot_never_set() {
+        let s = scratch("repo-slot");
+        repo(&s, "lib", LIB);
+        let layer = |origin, key: &str| Layer {
+            origin,
+            dir: Some(s.0.clone()),
+            sources: [(
+                key.to_ascii_lowercase(),
+                (key.into(), SourceValue::Local("lib".into())),
+            )]
+            .into(),
+            ..Layer::default()
+        };
+        let copies = |layers: &[Layer]| {
+            let diag = Diagnostics::default();
+            let (run, eff) = (RunCandidates::default(), Effective::fold(layers));
+            let p = process(&s.0, None);
+            let scan = GroupScan::new(&diag);
+            local::copies(&p, &run, &scan, &[], &[], &eff.sources, None)
+        };
+        let (ours, theirs) = (Origin::Global, Origin::Repo);
+        let mut want = LocalCopies::default();
+        assert_eq!(copies(&[layer(theirs, "teama/ci-lib")]), want);
+        want.set_entry(
+            &path("teama/ci-lib"),
+            Ok(lib_copy(&s, "lib", "", LocalKind::Sources)),
+        );
+        let both = [layer(ours, "teama/ci-lib"), layer(theirs, "teama/other")];
+        assert_eq!(copies(&both), want);
+    }
+
+    /// D529, D651: the run's repositories, then each group folder's
+    /// children, the folders in the order given (innermost first), a
+    /// folder's children by name.
+    #[test]
+    fn copies_group_innermost_first() {
+        let s = scratch("innermost");
+        for rel in ["G/x/b", "G/x/c", "G/a", "z"] {
+            repo(&s, rel, LIB);
+        }
+        let (p, diag) = (process(&s.0, None), Diagnostics::default());
+        let dirs = [s.0.join("G/x"), s.0.join("G")];
+        let local = local::copies(
+            &p,
+            &local::run_candidates(&p, &[s.0.join("z")]),
+            &GroupScan::new(&diag),
+            &dirs,
+            &dirs,
+            &EffSources::default(),
+            None,
+        );
+        let found: Vec<&str> = local
+            .candidates("gitlab.example.com", "teama/ci-lib")
+            .map(|c| c.shown.as_str())
+            .collect();
+        assert_eq!(found, ["z", "G/x/b", "G/x/c", "G/a"]);
     }
 }

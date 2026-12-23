@@ -1805,7 +1805,9 @@ pub fn git_entry(git: &Path) -> bool {
 
 /// Whether the git directory entry `dir` (a `.git` entry, a worktree's
 /// gitdir or common dir) is the current user's or root's, through the
-/// owner seam (D182; T38 M2: the origin is read only then).
+/// owner seam (D182). A project's own origin is read only then (T38 M2); a
+/// local copy's whoever owns it, but only to tell which project it is a
+/// checkout of (D648).
 pub fn git_trusted(p: &Process, dir: &Path) -> bool {
     p.owner_check
         .map_or_else(|| git_dir_trusted(dir), |seam| seam(dir).trusted())
