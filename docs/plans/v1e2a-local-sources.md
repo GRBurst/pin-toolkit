@@ -254,7 +254,7 @@ Lane G ends with TC ''.
   pins D648's deviation from VD49's uid = euid, review M6), `listed_child_direct_only` (a grandchild and a child of an unlisted folder below a listed one: false; D609). Planted:
   check only `.git` → `owned_dir_foreign` red. Size ≈ 40.
   files: crates/pin-toolkit/src/local.rs · verify: TT owned_ && TT listed_child && OPT0 · check: `grep -q 'fn owned_linked_gitdir_foreign' crates/pin-toolkit/src/local.rs` · depends: T2
-- [ ] V1e2a.T12: Run repositories (D647). `run_candidates(p, roots)`: every project root with a `.git` entry
+- [x] V1e2a.T12: Run repositories (D647). `run_candidates(p, roots)`: every project root with a `.git` entry
   (`config::git_entry`); origin read for matching only (`git::origin(root, |_| true)`: capped, the trust decision is
   `owned`, not the read; D648; this reverses T38 M2's "read only after the trust check" rule (`config/mod.rs:1785`)
   for matching only, which S41's warning needs; T39 lists it as a deviation, review L5); host `host_key`, path
