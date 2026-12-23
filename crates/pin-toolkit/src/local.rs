@@ -5,8 +5,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use pin_core::diag::Diagnostics;
 use pin_core::follow::{LocalCopies, LocalCopy, LocalKind};
 use pin_core::git::{self, NoGitDirs, git_dirs};
 use pin_core::policy::ProjectPath;
@@ -25,7 +27,7 @@ pub(crate) struct Candidate {
     /// The host (`host_key` form) and path of its origin.
     origin: (String, ProjectPath),
     owned: bool,
-    /// The folder for messages: relative to the cwd, escaped, clipped.
+    /// The folder as [`shown`] gives it.
     shown: String,
 }
 
@@ -48,10 +50,56 @@ impl Candidate {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunCandidates(Vec<Candidate>);
 
+/// The entries of one group folder that are looked at (D647).
+const GROUP_SCAN_MAX: usize = 2048;
+
 /// The checkouts directly in each listed group folder, each folder scanned
 /// once per run (D606).
-#[derive(Default)]
-pub(crate) struct GroupScan(RefCell<BTreeMap<PathBuf, Vec<Candidate>>>);
+pub(crate) struct GroupScan<'a> {
+    found: RefCell<BTreeMap<PathBuf, Vec<Candidate>>>,
+    diag: &'a Diagnostics,
+}
+
+impl<'a> GroupScan<'a> {
+    pub(crate) fn new(diag: &'a Diagnostics) -> Self {
+        Self {
+            found: RefCell::default(),
+            diag,
+        }
+    }
+
+    /// The checkouts directly in `folder`, one of a project's listed group
+    /// folders (canonical, `ProjectEnv.group_dirs`; D609), by name.
+    fn children(&self, p: &Process, folder: &Path) -> Vec<Candidate> {
+        let mut found = self.found.borrow_mut();
+        found
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| self.scan(p, folder))
+            .clone()
+    }
+
+    /// Looks at the first [`GROUP_SCAN_MAX`] entries by name, a note naming
+    /// a folder with more. A link is no child: it could point anywhere.
+    fn scan(&self, p: &Process, folder: &Path) -> Vec<Candidate> {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let mut names: Vec<OsString> = entries.map(|e| e.file_name()).collect();
+        names.sort_unstable();
+        if names.len() > GROUP_SCAN_MAX {
+            names.truncate(GROUP_SCAN_MAX);
+            let text = format!(
+                "group folder {} has more than {GROUP_SCAN_MAX} entries; the rest are not looked \
+                 at for checkouts",
+                shown(p, folder)
+            );
+            self.diag.note(None, None, text);
+        }
+        let is_dir = |d: &PathBuf| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir());
+        (names.iter().map(|name| folder.join(name)))
+            .filter(is_dir)
+            .filter_map(|dir| candidate(p, &dir))
+            .collect()
+    }
+}
 
 /// Whether the checkout at `dir` is the user's own (D648): the folder, its
 /// `.git` entry and the git dirs behind a `.git` file are each the current
@@ -72,6 +120,11 @@ pub(crate) fn listed_child(dir: &Path, listed: &[PathBuf]) -> bool {
         .is_some_and(|parent| listed.iter().any(|l| l == parent))
 }
 
+/// `dir` for messages: relative to the cwd, escaped, clipped.
+fn shown(p: &Process, dir: &Path) -> String {
+    escape(&clip(&walk::shown(&p.cwd, dir), TEXT_MAX)).into_owned()
+}
+
 /// The checkout at `root`; `None` without a `.git` entry or an origin that
 /// names a project. The origin is read whoever owns the checkout: it only
 /// tells which project it would serve, so that a foreign one can be named
@@ -89,7 +142,7 @@ fn candidate(p: &Process, root: &Path) -> Option<Candidate> {
     Some(Candidate {
         origin: (host_key(&host)?, ProjectPath::parse(&remote.path)?),
         owned: owned(p, &dir),
-        shown: escape(&clip(&walk::shown(&p.cwd, root), TEXT_MAX)).into_owned(),
+        shown: shown(p, root),
         root: dir,
     })
 }
@@ -110,7 +163,7 @@ pub(crate) fn run_candidates(p: &Process, roots: &[PathBuf]) -> RunCandidates {
 pub(crate) fn copies(
     p: &Process,
     run: &RunCandidates,
-    scan: &GroupScan,
+    scan: &GroupScan<'_>,
     group_dirs: &[PathBuf],
     listed: &[PathBuf],
     s: &EffSources,
@@ -447,6 +500,140 @@ mod tests {
         for roots in orders {
             assert_eq!(run_candidates(&p, &roots), first, "{roots:?}");
         }
+    }
+
+    /// The folder of each of `found`, relative to `s`.
+    fn rels(s: &Scratch, found: &[Candidate]) -> Vec<String> {
+        let rel = |c: &Candidate| c.root.strip_prefix(&s.0).unwrap().display().to_string();
+        found.iter().map(rel).collect()
+    }
+
+    /// V1e2a.T13 (D647, D537): a listed folder's own repositories by name,
+    /// whoever owns them; not deeper ones, loose folders, files, nor the
+    /// folder itself.
+    #[test]
+    fn group_children_direct_only() {
+        let s = scratch("group-direct");
+        for rel in ["g/lib", "g/foreign-app-git", "g", "g/sub/inner", "other"] {
+            repo(&s, rel, LIB);
+        }
+        s.dir("g/loose");
+        s.dir("g/no-origin/.git");
+        s.write("g/file", "");
+        let diag = Diagnostics::default();
+        let p = process(&s.0.join("g/lib"), Some(by_name));
+        let found = GroupScan::new(&diag).children(&p, &s.0.join("g"));
+        let copy = |rel: &str, shown: &str| LocalCopy {
+            dir: s.0.join(rel),
+            shown: shown.into(),
+            host: "gitlab.example.com".into(),
+            project: ProjectPath::parse("teama/ci-lib").unwrap(),
+            kind: LocalKind::Group,
+            foreign: false,
+        };
+        let want = [
+            copy("g/foreign-app-git", "../foreign-app-git"),
+            copy("g/lib", "."),
+        ];
+        let listed = [s.0.join("g")];
+        let copies = found.iter().map(|c| c.copy(LocalKind::Group, &listed));
+        assert_eq!(copies.collect::<Vec<_>>(), want);
+        assert_eq!(diag.take(), []);
+    }
+
+    /// D647: a link in a trusted folder could point anywhere: not followed,
+    /// wherever it leads.
+    #[cfg(unix)]
+    #[test]
+    fn group_children_symlink_skipped() {
+        let s = scratch("group-link");
+        repo(&s, "out", LIB);
+        repo(&s, "g/lib", LIB);
+        for (link, target) in [("g/a", "out"), ("g/z", "g/lib"), ("g/gone", "nowhere")] {
+            std::os::unix::fs::symlink(s.0.join(target), s.0.join(link)).unwrap();
+        }
+        let diag = Diagnostics::default();
+        let found = GroupScan::new(&diag).children(&process(&s.0, None), &s.0.join("g"));
+        assert_eq!(rels(&s, &found), ["g/lib"]);
+    }
+
+    /// D609: of a project's chain only the listed folders are scanned; the
+    /// checkouts beside the project in an unlisted folder below one (an
+    /// archive) are not even looked at.
+    #[test]
+    fn group_children_unlisted_folder_never_scanned() {
+        let s = scratch("group-unlisted");
+        for rel in ["h/G/lib", "h/G/x/lib", "h/G/x/app"] {
+            repo(&s, rel, LIB);
+        }
+        s.write("h/G/x/.pin-toolkit.toml", "version = 1\n");
+        let groups = "version = 1\ntrusted-groups = [\"~/G\"]\n";
+        s.write("xdg/pin-toolkit/config.toml", groups);
+        let mut p = process(&s.0.join("h/G/x/app"), Some(by_name));
+        for (var, dir) in [("HOME", "h"), ("XDG_CONFIG_HOME", "xdg")] {
+            p.env
+                .insert(var.into(), s.0.join(dir).display().to_string());
+        }
+        let (cli, _) = crate::cli::parse(&["pin-toolkit".into()]).unwrap();
+        let run = config::load_run(&p, &cli).unwrap();
+        let loaded = config::load_project(&p, &run, &p.cwd, &cli).unwrap();
+        ASKED.take();
+        let diag = Diagnostics::default();
+        let scan = GroupScan::new(&diag);
+        let found: Vec<Candidate> = (loaded.group_dirs.iter())
+            .flat_map(|dir| scan.children(&p, dir))
+            .collect();
+        assert_eq!(rels(&s, &found), ["h/G/lib"]);
+        let below = |a: &PathBuf| a.starts_with(s.0.join("h/G/x"));
+        assert!(!ASKED.take().iter().any(below));
+    }
+
+    /// D647: the first 2048 entries by name, of any kind; more give one
+    /// note, the folder's name escaped.
+    #[test]
+    fn group_children_cap_note() {
+        let s = scratch("group-cap");
+        for n in 1..GROUP_SCAN_MAX {
+            s.write(&format!("g\u{1b}/f{n:04}"), "");
+        }
+        repo(&s, "g\u{1b}/lib", LIB);
+        let (p, diag) = (process(&s.0, None), Diagnostics::default());
+        let children = || {
+            let found = GroupScan::new(&diag).children(&p, &s.0.join("g\u{1b}"));
+            (rels(&s, &found), diag.take())
+        };
+        assert_eq!(children(), (vec!["g\u{1b}/lib".into()], vec![]), "2048");
+        s.write("g\u{1b}/a", "");
+        let (found, notes) = children();
+        assert_eq!(found, [""; 0], "`lib` is the 2049th");
+        let [note] = &notes[..] else {
+            panic!("{notes:?}")
+        };
+        assert_eq!(note.severity, pin_core::diag::Severity::Note);
+        let want = "group folder g\\u{1b} has more than 2048 entries; the rest are not looked at \
+                    for checkouts";
+        assert_eq!(note.message, want);
+    }
+
+    /// D647, VD43: a folder is scanned once per run: the second project sees
+    /// what the first saw, nothing is asked again; another folder has its
+    /// own scan.
+    #[test]
+    fn group_children_scanned_once() {
+        let s = scratch("group-once");
+        let (g, h) = (s.0.join("g"), s.0.join("h"));
+        repo(&s, "g/lib", LIB);
+        repo(&s, "h/lib", LIB);
+        let (p, diag) = (process(&s.0, Some(by_name)), Diagnostics::default());
+        let scan = GroupScan::new(&diag);
+        let first = scan.children(&p, &g);
+        assert_eq!(rels(&s, &first), ["g/lib"]);
+        repo(&s, "g/new", LIB);
+        repo(&s, "h/new", LIB);
+        ASKED.take();
+        assert_eq!(scan.children(&p, &g), first);
+        assert_eq!(ASKED.take(), [""; 0].map(PathBuf::from));
+        assert_eq!(rels(&s, &scan.children(&p, &h)), ["h/lib", "h/new"]);
     }
 
     /// D609: only a listed folder's own children; not deeper ones, nor

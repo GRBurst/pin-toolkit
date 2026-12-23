@@ -263,7 +263,7 @@ Lane G ends with TC ''.
   `run_candidates_by_origin`, `run_candidates_skip_loose_and_unparseable`, `run_candidate_foreign_marked`,
   `run_candidate_shown_escaped` (a root named with ESC and LF), property `run_candidates_order_independent`. Size ≈ 40.
   files: crates/pin-toolkit/src/local.rs · verify: TT run_candidate && OPT0 · check: `grep -q 'fn run_candidates_order_independent' crates/pin-toolkit/src/local.rs` · depends: T11
-- [ ] V1e2a.T13: Children of listed group folders (D647; D606, D609, D537; S33). `GroupScan::children(p, cwd, folder)`:
+- [x] V1e2a.T13: Children of listed group folders (D647; D606, D609, D537; S33). `GroupScan::children(p, cwd, folder)`:
   scanned once per run per folder (cache), direct entries only, `symlink_metadata` a directory (a symlink is skipped),
   with a `.git` entry; at most `GROUP_SCAN_MAX` = 2048 entries in name order (more → one `verbose` note naming the folder
   and the count, the rest ignored; the cap bounds the per-child probes — `.git` lstat, owner, origin read — not the
