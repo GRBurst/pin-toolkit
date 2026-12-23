@@ -111,7 +111,7 @@ pub struct Repo {
 /// config is read, no include, environment, user or system file. Replace refs
 /// are off, so an id names the object that is read (D664); an object larger
 /// than [`TREE_CAP`] is not allocated (D663). Before `gix` reads anything, the
-/// [`FIXED_FILES`] and the alternates are checked, and the config for
+/// `FIXED_FILES` and the alternates are checked, and the config for
 /// [`extensions`].
 #[cfg(feature = "local")]
 pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
