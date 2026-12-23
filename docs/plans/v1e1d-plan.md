@@ -74,7 +74,7 @@ Acceptance:
 
 ### Lane 0 — base (serial; worktree `v1e1d`; target `.target-v1e1d`)
 
-- [ ] V1e1d.T0: Base and inventory (repeat after every rebase). Name BA; GATE and NIX at BA into `$RD/base.md`. Run §A.3
+- [x] V1e1d.T0: Base and inventory (repeat after every rebase). Name BA; GATE and NIX at BA into `$RD/base.md`. Run §A.3
   and correct §A.2 in place, ending with a line that starts `A.2 verified at BA (`. Record: every test that asserts
   `one comment on this line`, `no safe place for comment` or a kept version comment that is not the composed tag (must equal the permitted changes of T2,
   T10, T12, T31; a new hit joins its task); every golden row with a `# <tag>` that differs from its composed tag (expected
@@ -355,7 +355,7 @@ YAML tree for the whole pass (85 of 230 MB in the follow-heavy case, D565) thoug
 - `pin-core/src/edit.rs`: `coalesce_comments` l.60, `comment_body` l.144, `version_in` l.171, `comment_insert` l.184.
 - `pin-core/src/origin.rs`: `Site::recorded_tag` l.82, `line_tag` l.93, `Use::own_tail` l.522.
 - `pin-core/src/run/pass.rs`: `Routed` l.161, `over` l.274 (`drop_pins` closure), `resolve` l.352, `LineRead` l.430,
-  `one_line_tag` l.442, `shared_comment` l.484, `recorded_tag` l.514, `on_foreign_line`, `foreign_lines`, test l.776.
+  `one_line_tag` l.442, `shared_comment` l.484, `recorded_tag` l.514, `on_foreign_line` l.532, `foreign_lines` l.549, test l.776 (`LineRead` l.430 is a type alias).
 - `pin-core/src/run/pass/route.rs`: `edits` l.22, `per_line` l.80, `settle` l.105, `refused` l.131, `route` l.171,
   `shares_line` l.217, `recorded` l.226, `comment` l.249; tests l.813, l.892.
 - `pin-core/src/run/pass/site_edit.rs`: `route` l.25, `comment` l.71, `tag_token` l.91, `guard` l.121, `line_units` l.149,
@@ -370,6 +370,8 @@ YAML tree for the whole pass (85 of 230 MB in the follow-heavy case, D565) thoug
 - `pin-gitlab-ci/tests/budget_memory.rs`: `FOLLOW_HEAP`, `FOLLOW_RSS`, `pass_peak_memory_follow_heavy`.
 - Toolkit tests: `variables_anyway.rs` l.585, l.763, l.917; `variables_anyway_families_scope.rs` l.633, l.668; `readme_keys.rs`
   l.571. README l.1108 (V1e-1c), l.1217–1238, l.3304–3312, l.3585–3586, l.1195, l.1948, l.3667.
+
+A.2 verified at BA (d204f365) by T0: every name and line number above matches; only the `LineRead` and `on_foreign_line`/`foreign_lines` items are corrected. Test-line hits of A.3 are in `$RD/base.md`.
 
 **A.3 Greps T0 runs** (worktree root):
 - `grep -rn 'one comment on this line\|no safe place for comment\|put the images on separate lines' crates README.md`
