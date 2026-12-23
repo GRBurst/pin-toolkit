@@ -91,7 +91,7 @@ Acceptance:
   `local: LocalCopies::default()`. Doc tests `local_copies_are_public`, `locate_is_crate_private`
   (`compile_fail,E0603`). Behaviour unchanged. Size ≈ 50.
   files: crates/pin-core/src/{git.rs,git/read_at.rs,follow.rs,plugin.rs}, crates/pin-toolkit/src/project_env.rs · verify: TC follow && TC git && TT project_env && OPT0 · check: `grep -q 'pub struct LocalCopies' crates/pin-core/src/follow.rs` · depends: T0
-- [ ] V1e2a.T1b: `LocalCopies` for real (D647, D651; §F.2): `set_entry` (key parsed, ASCII-lowercased; first wins),
+- [x] V1e2a.T1b: `LocalCopies` for real (D647, D651; §F.2): `set_entry` (key parsed, ASCII-lowercased; first wins),
   `push_auto` (caller order kept), `entry`, `candidates(host, project)` (`host_key` equal, project case-insensitive,
   source order: `Run` before `Group`, then push order). RED (`follow.rs` tests): `local_entry_case_insensitive`,
   `local_candidates_host_must_match`, `local_candidates_run_before_group`, property `local_candidates_order_kept`

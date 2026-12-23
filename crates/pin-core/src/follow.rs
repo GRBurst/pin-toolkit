@@ -171,30 +171,36 @@ pub struct LocalCopies {
 }
 
 impl LocalCopies {
-    /// The verdict on the `sources` path of `key`.
+    /// The verdict on the `sources` path of `key`; the first one stays.
     pub fn set_entry(&mut self, key: &ProjectPath, v: Result<LocalCopy, LocalRefusal>) {
-        let _ = (key, v, &mut self.entries);
+        let key = key.as_str().to_ascii_lowercase();
+        self.entries.entry(key).or_insert(v);
     }
 
-    /// A copy found without an entry (`Run` or `Group`).
+    /// A copy found without an entry (`Run` or `Group`), kept in source
+    /// order, then push order (VD39, VD43).
     pub fn push_auto(&mut self, c: LocalCopy) {
-        let _ = (c, &mut self.auto);
+        let at = self.auto.partition_point(|x| x.kind <= c.kind);
+        self.auto.insert(at, c);
     }
 
     /// The verdict on the `sources` path of `project`.
     pub fn entry(&self, project: &str) -> Option<&Result<LocalCopy, LocalRefusal>> {
-        let _ = project;
-        None
+        let key = ProjectPath::parse(project)?.as_str().to_ascii_lowercase();
+        self.entries.get(&key)
     }
 
-    /// The copies of `project` on `host` found without an entry.
+    /// The copies of `project` on `host` found without an entry, in source
+    /// order: the origin's host and path are the want's (VD48).
     pub fn candidates<'a>(
         &'a self,
         host: &'a str,
         project: &'a str,
     ) -> impl Iterator<Item = &'a LocalCopy> {
-        let _ = (host, project);
-        std::iter::empty()
+        let host = host_key(host);
+        self.auto.iter().filter(move |c| {
+            host.as_ref() == Some(&c.host) && c.project.as_str().eq_ignore_ascii_case(project)
+        })
     }
 }
 
