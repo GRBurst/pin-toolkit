@@ -206,7 +206,7 @@ Acceptance:
   `unit_repin_names_the_stale_pin`, `routing_refusal_stops_no_repin`, `digest_only_repin_is_in_no_unit`,
   `updated_drop_takes_the_line`. Planted: no call in `drop_pins` → the last red; units from every group of the line →
   `routing_refusal_stops_no_repin` red. Existing `line_unit_*` and `n2_*` tests unchanged. Size ≈ 40.
-  files: crates/pin-core/src/run/pass/{line_record.rs,site_edit.rs,post.rs (tests)}, crates/pin-core/src/run/pass.rs · verify: TC unit && TC n2_ && TC post && OPT0 · check: `grep -q 'fn updated_drop_takes_the_line' crates/pin-core/src/run/pass/post.rs` · depends: T12
+  files: crates/pin-core/src/run/pass/{line_record.rs,site_edit.rs,post.rs (tests)}, crates/pin-core/src/run/pass.rs · verify: TC unit && TC n2_ && TC post && TC routing_refusal && OPT0 · check: `grep -q 'fn updated_drop_takes_the_line' crates/pin-core/src/run/pass/post.rs` · depends: T12
 
 Lane R ends with TC '', TG '' and TT ''.
 
@@ -691,6 +691,7 @@ is a `budget_memory` shape, not a parity shape.
 - R-h A word comment (`# latest`, written by the tool when `TAG` was `latest`) stays after the variable changes to a tag with the
   same digest; the false alarm at a later bump remains for words. The price of never touching notes.
 - R-i One item over several images, all bumped, one of them blocked: the others are refused until the blocked one is settled.
+  Same for a moved re-pin under `warn` whose shared version comment is wrong for an `ok` neighbour (D625, H5): kept until a hand edit.
 - R-j A bump still replaces a word that is a tag serving the held digest (`# latest` → `# 3.13`), as since V1e-1c (S62, T26g).
 - R-g V1e-2a merges first: only `plugin.rs`, README, `readme_keys.rs` and the specs can conflict; T0 is repeated.
 
