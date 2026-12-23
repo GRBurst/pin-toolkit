@@ -1030,14 +1030,19 @@ mod locate_tests {
         cleanup(f);
     }
 
-    /// [`at`] on a thread of its own, so that a read that blocks fails the
+    /// Runs `read` on a thread of its own, so that one that blocks fails the
     /// test after 10 s and does not hang it.
-    #[cfg(unix)]
-    fn at_in_time(dir: &Path, git_ref: &'static str) -> Found {
-        let (dir, (tx, rx)) = (dir.to_owned(), std::sync::mpsc::channel());
-        std::thread::spawn(move || tx.send(at(&dir, Some(git_ref))));
+    fn in_time<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read()));
         let time = std::time::Duration::from_secs(10);
         rx.recv_timeout(time).expect("locate hangs")
+    }
+
+    /// [`at`], [`in_time`].
+    fn at_in_time(dir: &Path, git_ref: &'static str) -> Found {
+        let dir = dir.to_owned();
+        in_time(move || at(&dir, Some(git_ref)))
     }
 
     /// Makes a FIFO at `path`; `false`: this system has no `mkfifo`.
@@ -1653,5 +1658,188 @@ mod locate_tests {
                 cleanup(f);
             }
         }
+    }
+
+    /// [`read_at`] of [`FILE`] at the tag `v1`, [`in_time`].
+    fn read_v1(dir: &Path) -> Result<(String, Arc<str>), GitReadError> {
+        let dir = dir.to_owned();
+        in_time(move || read_at(&dir, Some("v1"), FILE))
+    }
+
+    /// S8: no program that the repository names is run: by its config, as a
+    /// hook, or for a file's attributes.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_config_runs_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture("runs-nothing");
+        let canary = f.root().with_file_name("canary");
+        let script = f.root().with_file_name("run.sh");
+        let program = |path: &Path| {
+            let text = format!("#!/bin/sh\necho run > '{}'\n", canary.display());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        program(&script);
+        // The script does what the test looks for.
+        let made = std::process::Command::new("sh").arg(&script).status();
+        assert!(made.unwrap().success());
+        std::fs::remove_file(&canary).expect("the script writes the canary");
+
+        let run = script.to_str().unwrap();
+        let hooks = f.root().with_file_name("hooks");
+        for (key, value) in [
+            ("core.fsmonitor", run),
+            ("core.hooksPath", hooks.to_str().unwrap()),
+            ("core.sshCommand", run),
+            ("core.gitProxy", run),
+            ("core.askPass", run),
+            ("core.pager", run),
+            ("core.editor", run),
+            ("credential.helper", run),
+            ("filter.evil.process", run),
+            ("filter.evil.smudge", run),
+            ("filter.evil.clean", run),
+            ("diff.evil.textconv", run),
+            ("diff.evil.command", run),
+            ("diff.external", run),
+            ("uploadpack.packObjectsHook", run),
+            ("remote.origin.uploadpack", run),
+            ("remote.origin.promisor", "true"),
+            ("alias.config", &format!("!{run}")),
+        ] {
+            f.config(key, value);
+        }
+        for folder in [&hooks, &f.git_dir().join("hooks")] {
+            for hook in [
+                "post-checkout",
+                "reference-transaction",
+                "post-index-change",
+            ] {
+                program(&folder.join(hook));
+            }
+        }
+        let attributes = "* filter=evil diff=evil\n";
+        f.ref_file("info/attributes", attributes);
+        f.working_file(".gitattributes", attributes);
+        let c = f.commit(&[(FILE, "a: 1\n"), (".gitattributes", attributes)]);
+        f.tag("v1", &c);
+        assert_eq!(read_v1(f.root()), Ok((c, "a: 1\n".into())));
+        // An object that is not here is not fetched either.
+        f.remove_object(&f.blob("a: 1\n"));
+        let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor: true });
+        assert_eq!(read_v1(f.root()), Err(lacks));
+        assert!(!canary.exists());
+        cleanup(f);
+    }
+
+    /// D664: a file that the config includes is not read: neither for our
+    /// check of the extensions nor by `gix`.
+    #[test]
+    fn hostile_include_not_followed() {
+        let f = fixture("include");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        let other = f.root().with_file_name("other.inc");
+        std::fs::write(&other, "[extensions]\n\trefStorage = reftable\n").unwrap();
+        let other = other.to_str().unwrap();
+        f.config("include.path", other);
+        f.config("includeIf.gitdir:/.path", other);
+        assert_eq!(at(f.root(), Some("v1")), found("refs/tags/v1", &c));
+        let files = open(f.root()).unwrap().config_files();
+        assert_eq!(files, [f.git_dir().join("config")]);
+        cleanup(f);
+    }
+
+    /// D664: an id is the object that is read, whatever `refs/replace/` puts
+    /// in its place.
+    #[test]
+    fn replace_refs_ignored() {
+        let f = fixture("replace");
+        let blobs = ["one: 1\n", "two: 2\n"].map(|text| f.blob(text));
+        let trees = blobs.each_ref().map(|b| f.tree(&[(FILE, Mode::File, b)]));
+        let commits = trees.each_ref().map(|t| f.commit_tree(t));
+        f.tag("v1", &commits[0]);
+        f.config("core.useReplaceRefs", "true");
+        for [from, to] in [commits.clone(), trees, blobs.clone()] {
+            f.replace(&from, &to);
+            let l = locate(&open(f.root()).unwrap(), Some("v1"), FILE).unwrap();
+            assert_eq!([&l.commit, &l.blob], [&commits[0], &blobs[0]]);
+            let want = Ok((commits[0].clone(), "one: 1\n".into()));
+            assert_eq!(read_v1(f.root()), want);
+        }
+        cleanup(f);
+    }
+
+    /// D667: alternates that lead in a circle end; those that lead out of the
+    /// repository add objects and nothing else.
+    #[test]
+    fn hostile_alternates_bounded() {
+        let f = fixture("alternates-hostile");
+        let c = f.commit(&[(FILE, "a: 1\n")]);
+        f.tag("v1", &c);
+        let good = Ok((c.clone(), "a: 1\n".into()));
+        let other = Fixture::init(&f.root().with_file_name("other"));
+        let objects = |f: &Fixture| f.git_dir().join("objects").display().to_string();
+        let file = "objects/info/alternates";
+        other.ref_file(file, &objects(&f));
+        for (text, want) in [
+            // Folders with no objects, one of them not there.
+            ("/\n..\n/nowhere\n".to_owned(), good.clone()),
+            (objects(&f), Err(OPEN)),
+            (".".to_owned(), Err(OPEN)),
+            (objects(&other), Err(OPEN)),
+        ] {
+            f.ref_file(file, &text);
+            assert_eq!(read_v1(f.root()), want, "{text:?}");
+        }
+        // The other one's objects are here now; its refs are not.
+        f.ref_file(file, &objects(&other));
+        other.ref_file(file, "");
+        let theirs = other.commit(&[(FILE, "theirs: 1\n")]);
+        other.tag("theirs", &theirs);
+        assert_eq!(read_v1(f.root()), good);
+        f.tag("v1", &theirs);
+        assert_eq!(read_v1(f.root()), Ok((theirs, "theirs: 1\n".into())));
+        assert_eq!(at(f.root(), Some("theirs")), Err(NO_REF));
+        cleanup(f);
+    }
+
+    /// D663: `packed-refs` is read up to `GIT_FILE_CAP`
+    /// (some 18 000 tags of this length); 100 000 are over it.
+    #[test]
+    fn hostile_huge_packed_refs() {
+        let f = fixture("huge-packed");
+        let c = f.commit(&[(FILE, "a: 1\n")]);
+        let good = Ok((c.clone(), "a: 1\n".into()));
+        for (n, want) in [(18_000, good), (100_000, Err(OPEN))] {
+            let rows = (0..n).map(|n| format!("{c} refs/tags/t{n:05}\n"));
+            let rows = rows.chain([format!("{c} refs/tags/v1\n")]);
+            let head = "# pack-refs with: peeled fully-peeled sorted \n";
+            f.ref_file(
+                "packed-refs",
+                &(head.to_owned() + &rows.collect::<String>()),
+            );
+            assert_eq!(read_v1(f.root()), want, "{n}");
+        }
+        cleanup(f);
+    }
+
+    /// D645: a path of more than [`MAX_COMPONENTS`] names is refused before
+    /// any folder is looked at: here even the first one is missing.
+    #[test]
+    fn hostile_deep_trees() {
+        let f = fixture("deep");
+        let deep = |n: usize| format!("{}f", "d/".repeat(n - 1));
+        let path = deep(MAX_COMPONENTS + 1);
+        let tree = f.tree(&[(&path, Mode::File, &f.blob(""))]);
+        f.tag("v1", &f.commit_tree(&tree));
+        assert_eq!(blob_at(&f, &path), Err(NO_FILE));
+        f.remove_object(&tree);
+        assert_eq!(blob_at(&f, &path), Err(NO_FILE));
+        let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor: false });
+        assert_eq!(blob_at(&f, &deep(MAX_COMPONENTS)), Err(lacks));
+        cleanup(f);
     }
 }

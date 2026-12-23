@@ -212,7 +212,7 @@ Acceptance:
   index: the text equals the committed blob). Planted: read the working file when the tree lookup fails →
   `read_at_ignores_working_tree` red. Size ≈ 20.
   files: crates/pin-core/src/git/read_at.rs · verify: TC read_at_ && TC blob_ && OPT0 · check: `grep -q 'fn read_at_ignores_working_tree' crates/pin-core/src/git/read_at.rs` · depends: T8
-- [ ] V1e2a.T9: Hostile repositories (D642, D653; §G.2 S8). RED: `hostile_config_runs_nothing` (`core.fsmonitor`,
+- [x] V1e2a.T9: Hostile repositories (D642, D653; §G.2 S8). RED: `hostile_config_runs_nothing` (`core.fsmonitor`,
   `core.hooksPath` + hooks, `filter.*.process`, `diff.*.textconv`, `core.sshCommand`, `uploadpack.packObjectsHook`
   each pointing at a script that writes a canary under `.tmp`: no canary after `read_at`), `hostile_include_not_followed`
   (`include.path` to a file that sets `extensions.refStorage = reftable`: still usable, and `config_files()` holds only
