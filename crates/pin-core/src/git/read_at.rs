@@ -8,7 +8,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "local")]
-use gix::refs::{FullNameRef, Target, file::loose};
+use gix::{
+    ObjectId,
+    objs::Kind,
+    refs::{FullNameRef, Target, file::loose},
+};
 
 #[cfg(feature = "local")]
 use super::{NoGitDirs, entry, git_dirs, git_file_ok, is_commit_sha, read_capped};
@@ -144,21 +148,39 @@ fn is_ref_name(git_ref: &str) -> bool {
 #[cfg(feature = "local")]
 impl Repo {
     /// The commit `git_ref` names, and the ref or SHA it was found at, in
-    /// VD50's order.
-    fn commit_at(&self, git_ref: Option<&str>) -> Result<(String, gix::ObjectId), GitReadError> {
-        let git_ref = git_ref.filter(|r| is_ref_name(r)).ok_or(NO_REF)?;
-        for folder in ["refs/tags", "refs/remotes/origin", "refs/heads"] {
-            let name = format!("{folder}/{git_ref}");
-            if let Some(Target::Object(id)) = self.target(&name)? {
-                return Ok((name, id));
+    /// VD50's order; without one, the remote's default branch.
+    fn commit_at(&self, git_ref: Option<&str>) -> Result<(String, ObjectId), GitReadError> {
+        let folders = ["refs/tags", "refs/remotes/origin", "refs/heads"];
+        let names = match git_ref {
+            None => vec!["refs/remotes/origin/HEAD".to_owned()],
+            Some(r) if is_ref_name(r) => folders.map(|f| format!("{f}/{r}")).into(),
+            Some(_) => return Err(NO_REF),
+        };
+        let objects = self.repo.to_thread_local();
+        for name in names {
+            if let Some(id) = self.ref_id(&name)? {
+                return Ok((name, peel(&objects, id)?));
             }
         }
-        let id = Some(git_ref).filter(|r| is_commit_sha(r));
-        let id = id.and_then(|r| gix::ObjectId::from_hex(r.as_bytes()).ok());
-        match id {
-            Some(id) if self.repo.to_thread_local().has_object(id) => Ok((git_ref.to_owned(), id)),
-            _ => Err(NO_REF),
+        let sha = git_ref.filter(|r| is_commit_sha(r)).ok_or(NO_REF)?;
+        let id = ObjectId::from_hex(sha.as_bytes()).map_err(|_| NO_REF)?;
+        if !objects.has_object(id) {
+            return Err(NO_REF);
         }
+        Ok((sha.to_owned(), peel(&objects, id)?))
+    }
+
+    /// The object the ref `name` holds, through at most [`SYMREF_DEPTH`]
+    /// symbolic refs; one that leads to no object is no ref, as in git.
+    fn ref_id(&self, name: &str) -> Result<Option<ObjectId>, GitReadError> {
+        let mut held = self.target(name)?;
+        for _ in 0..SYMREF_DEPTH {
+            let Some(Target::Symbolic(next)) = &held else {
+                break;
+            };
+            held = self.target(&next.as_bstr().to_string())?;
+        }
+        Ok(held.and_then(|t| t.try_id().map(ToOwned::to_owned)))
     }
 
     /// What the ref of exactly this full name holds: its own file, else its
@@ -166,7 +188,9 @@ impl Repo {
     /// block on a FIFO (D663) and look in more places, some of them named by
     /// the repository's config.
     fn target(&self, name: &str) -> Result<Option<Target>, GitReadError> {
-        let Ok(full) = <&FullNameRef>::try_from(name) else {
+        // `HEAD` and the like are the checkout's own state.
+        let full = <&FullNameRef>::try_from(name).ok();
+        let Some(full) = full.filter(|_| name.starts_with("refs/")) else {
             return Ok(None);
         };
         let file = self.common.join(name);
@@ -185,6 +209,25 @@ impl Repo {
         let held = packed.try_find(name).map_err(|_| OPEN)?;
         Ok(held.map(|r| Target::Object(r.target())))
     }
+}
+
+/// The commit `id` is, or as a tag names through at most [`PEEL_DEPTH`] tag
+/// objects. Each object's size is checked before it is decoded (D663).
+#[cfg(feature = "local")]
+fn peel(objects: &gix::Repository, mut id: ObjectId) -> Result<ObjectId, GitReadError> {
+    for _ in 0..=PEEL_DEPTH {
+        let header = objects.find_header(id).map_err(|_| OPEN)?;
+        match header.kind() {
+            Kind::Commit | Kind::Tag if header.size() > HEADER_CAP => return Err(OPEN),
+            Kind::Commit => return Ok(id),
+            Kind::Tag => {
+                let tag = objects.find_tag(id).map_err(|_| OPEN)?;
+                id = tag.target_id().map_err(|_| OPEN)?.detach();
+            }
+            Kind::Tree | Kind::Blob => return Err(NO_REF),
+        }
+    }
+    Err(NO_REF)
 }
 
 /// `extensions.partialClone` is set, or a remote has `promisor = true`.
@@ -358,7 +401,7 @@ mod tests {
 #[cfg(all(test, feature = "local", feature = "test-support", feature = "yaml"))]
 mod locate_tests {
     use super::*;
-    use crate::test_support::repo::Repo as Fixture;
+    use crate::test_support::repo::{Mode, Repo as Fixture};
 
     /// In every commit made here.
     const FILE: &str = "ci/a.yml";
@@ -589,6 +632,191 @@ mod locate_tests {
             f.branch(name, &c);
             f.ref_file(&format!("refs/tags/{name}"), &content);
             assert_eq!(at(f.root(), Some(name)), Err(OPEN), "{name}");
+        }
+        cleanup(f);
+    }
+
+    /// D644: no ref is the remote's default branch, as last fetched; not the
+    /// branch checked out here.
+    #[test]
+    fn locate_origin_head() {
+        let f = fixture("origin-head");
+        let [remote, local] = commits(&f);
+        let name = "refs/remotes/origin/HEAD";
+        f.branch("main", &local);
+        assert_eq!(at(f.root(), None), Err(NO_REF));
+        f.origin_head("refs/remotes/origin/main");
+        assert_eq!(at(f.root(), None), Err(NO_REF), "its branch is gone");
+        f.remote_ref("main", &remote);
+        assert_eq!(at(f.root(), None), found(name, &remote));
+        f.ref_file(name, &format!("{local}\n"));
+        assert_eq!(at(f.root(), None), found(name, &local), "not symbolic");
+        cleanup(f);
+    }
+
+    /// D644: at most [`SYMREF_DEPTH`] symbolic refs, so a loop ends; none
+    /// leads out of `refs/`.
+    #[test]
+    fn locate_symref_loop_no_ref() {
+        let f = fixture("symref-loop");
+        let [c] = commits(&f);
+        let origin = |name: &str| format!("refs/remotes/origin/{name}");
+        f.origin_head(&origin("HEAD"));
+        assert_eq!(at(f.root(), None), Err(NO_REF), "itself");
+        f.origin_head(&origin("a"));
+        f.symref(&origin("a"), &origin("HEAD"));
+        assert_eq!(at(f.root(), None), Err(NO_REF), "a pair");
+        // HEAD -> 4 -> … -> 1 -> 0: five symbolic refs, then six.
+        f.remote_ref("0", &c);
+        for n in 1..=SYMREF_DEPTH {
+            f.symref(&origin(&n.to_string()), &origin(&(n - 1).to_string()));
+        }
+        f.origin_head(&origin(&(SYMREF_DEPTH - 1).to_string()));
+        assert_eq!(at(f.root(), None), found(&origin("HEAD"), &c));
+        f.origin_head(&origin(&SYMREF_DEPTH.to_string()));
+        assert_eq!(at(f.root(), None), Err(NO_REF), "one too many");
+        f.branch("main", &c);
+        f.origin_head("HEAD");
+        assert_eq!(at(f.root(), None), Err(NO_REF), "the checkout's HEAD");
+        cleanup(f);
+    }
+
+    /// D644: an annotated tag, and a tag of a tag, is the commit below it.
+    #[test]
+    fn locate_annotated_tag_peeled() {
+        let f = fixture("annotated");
+        let [c, head] = commits(&f);
+        let tag = f.annotated_tag("v1", &c);
+        f.annotated_tag("v1-signed", &tag);
+        f.branch("v1", &head);
+        for name in ["v1", "v1-signed"] {
+            let want = found(&format!("refs/tags/{name}"), &c);
+            assert_eq!(at(f.root(), Some(name)), want);
+        }
+        assert_eq!(at(f.root(), Some(&tag)), found(&tag, &c), "by its SHA");
+        cleanup(f);
+    }
+
+    /// D644: a tag of a file or a folder names no commit; the branch of that
+    /// name is not taken for it.
+    #[test]
+    fn locate_tag_of_blob_no_ref() {
+        let f = fixture("tag-of-blob");
+        let [c] = commits(&f);
+        let blob = f.blob("b");
+        let tree = f.tree(&[]);
+        for (name, id) in [("blob", &blob), ("tree", &tree)] {
+            let noted = format!("{name}-noted");
+            f.tag(name, id);
+            f.annotated_tag(&noted, id);
+            for name in [name, &noted] {
+                f.branch(name, &c);
+                assert_eq!(at(f.root(), Some(name)), Err(NO_REF), "{name}");
+            }
+            assert_eq!(at(f.root(), Some(id)), Err(NO_REF), "{name} by its SHA");
+        }
+        cleanup(f);
+    }
+
+    /// D663: at most [`PEEL_DEPTH`] tag objects.
+    #[test]
+    fn locate_tag_chain_depth() {
+        let f = fixture("tag-chain");
+        let [c] = commits(&f);
+        let mut id = c.clone();
+        for n in 1..=PEEL_DEPTH + 1 {
+            id = f.annotated_tag(&n.to_string(), &id);
+        }
+        let last = PEEL_DEPTH.to_string();
+        let want = found(&format!("refs/tags/{last}"), &c);
+        assert_eq!(at(f.root(), Some(&last)), want);
+        let deeper = (PEEL_DEPTH + 1).to_string();
+        assert_eq!(at(f.root(), Some(&deeper)), Err(NO_REF));
+        cleanup(f);
+    }
+
+    /// Refs of a clone or after `git gc` are in `packed-refs`: the same order,
+    /// and a ref's own file is newer than its packed line.
+    #[test]
+    fn locate_packed_refs() {
+        let f = fixture("packed");
+        let [tag, remote, head, moved] = commits(&f);
+        f.tag("v1", &tag);
+        f.annotated_tag("v2", &tag);
+        f.remote_ref("main", &remote);
+        f.remote_ref("next", &remote);
+        f.origin_head("refs/remotes/origin/main");
+        f.pack_refs();
+        f.branch("v1", &head);
+        f.remote_ref("next", &moved);
+        for (git_ref, name, commit) in [
+            (Some("v1"), "refs/tags/v1", &tag),
+            (Some("v2"), "refs/tags/v2", &tag),
+            (Some("main"), "refs/remotes/origin/main", &remote),
+            (Some("next"), "refs/remotes/origin/next", &moved),
+            (None, "refs/remotes/origin/HEAD", &remote),
+        ] {
+            assert_eq!(at(f.root(), git_ref), found(name, commit), "{git_ref:?}");
+        }
+        assert_eq!(at(f.root(), Some("v3")), Err(NO_REF));
+        cleanup(f);
+    }
+
+    /// A linked worktree has its main checkout's refs, loose and packed; a
+    /// ref in its own git dir is not one git would read.
+    #[test]
+    fn locate_worktree_commondir() {
+        let f = fixture("worktree");
+        let [packed, loose, own] = commits(&f);
+        f.remote_ref("main", &packed);
+        f.origin_head("refs/remotes/origin/main");
+        f.pack_refs();
+        f.tag("v1", &loose);
+        let wt = f.root().with_file_name("wt");
+        f.worktree(&wt);
+        f.ref_file("worktrees/wt/refs/tags/v1", &format!("{own}\n"));
+        f.ref_file("worktrees/wt/refs/tags/v2", &format!("{own}\n"));
+        assert_eq!(at(&wt, Some("v1")), found("refs/tags/v1", &loose));
+        assert_eq!(at(&wt, Some("v2")), Err(NO_REF));
+        assert_eq!(at(&wt, None), found("refs/remotes/origin/HEAD", &packed));
+        cleanup(f);
+    }
+
+    /// D663: a commit or tag object over [`HEADER_CAP`] is refused by its
+    /// header. Both are well formed: only the cap refuses them.
+    #[test]
+    fn hostile_huge_commit_header() {
+        let f = fixture("huge-commit");
+        let [c] = commits(&f);
+        let who = "a <a@example.com> 1700000000 +0000";
+        let tree = f.tree(&[(FILE, Mode::File, &f.blob("n: 0\n"))]);
+        let object = |kind: &str, head: String, size: usize| {
+            let text = head.clone() + &"x".repeat(size - head.len());
+            f.raw_object(kind, text.as_bytes())
+        };
+        let commit = |size| {
+            let head = format!("tree {tree}\nauthor {who}\ncommitter {who}\n\n");
+            object("commit", head, size)
+        };
+        let tag = |size| {
+            let head = format!("object {c}\ntype commit\ntag t\ntagger {who}\n\n");
+            object("tag", head, size)
+        };
+        let cap = HEADER_CAP as usize;
+        let full = commit(cap);
+        f.tag("commit-full", &full);
+        f.tag("commit-over", &commit(cap + 1));
+        f.tag("commit-huge", &commit(2 << 20));
+        f.tag("tag-full", &tag(cap));
+        f.tag("tag-over", &tag(cap + 1));
+        for (name, want) in [
+            ("commit-full", found("refs/tags/commit-full", &full)),
+            ("commit-over", Err(OPEN)),
+            ("commit-huge", Err(OPEN)),
+            ("tag-full", found("refs/tags/tag-full", &c)),
+            ("tag-over", Err(OPEN)),
+        ] {
+            assert_eq!(at(f.root(), Some(name)), want, "{name}");
         }
         cleanup(f);
     }

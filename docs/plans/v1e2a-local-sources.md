@@ -163,7 +163,7 @@ Acceptance:
   `NotFound(NoRef)`. Planted: heads before remotes → `locate_ref_order` red; drop the loose-ref guard →
   `hostile_fifo_ref_no_hang` red (hang). Size ≈ 50.
   files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC hostile_fifo_ref && OPT0 · check: `grep -q 'fn locate_ref_order' crates/pin-core/src/git/read_at.rs` · depends: T4
-- [ ] V1e2a.T6: Default ref, peeling, layouts (D644). No ref → `refs/remotes/origin/HEAD` (symbolic, followed ≤
+- [x] V1e2a.T6: Default ref, peeling, layouts (D644). No ref → `refs/remotes/origin/HEAD` (symbolic, followed ≤
   `SYMREF_DEPTH` = 5, else `NotFound(NoRef)`); annotated tags and tag-of-tag peeled to a commit (a tag of a tree or
   blob → `NotFound(NoRef)`); peeling ≤ `PEEL_DEPTH` = 5 tag objects (deeper → `NotFound(NoRef)`); each tag and commit
   object's header size ≤ `HEADER_CAP` (1 MiB) before it is decoded, else `Unusable(Open)` (D663; review M3); packed
