@@ -176,6 +176,10 @@ pub struct Layer {
     /// `[plugins.gitlab-ci.sources]` (global, repository; D479): folded key
     /// → (key as written, value).
     pub sources: BTreeMap<String, (String, value::SourceValue)>,
+    /// The folder of the global or group file read, as opened (its lexical
+    /// parent, not canonical): the base of its relative `sources` paths
+    /// (D649).
+    pub dir: Option<PathBuf>,
     /// `send-followed-text` (global, env, CLI; P §11.5).
     pub send_followed_text: Option<bool>,
     /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
@@ -923,6 +927,9 @@ pub fn state_path(env: &BTreeMap<String, String>) -> Option<(PathBuf, Origin)> {
 pub struct EffSources {
     pub repo: BTreeMap<String, (String, value::SourceValue)>,
     pub trusted: BTreeMap<String, (String, value::SourceValue, Origin)>,
+    /// Folded key → [`Layer::dir`] of the layer whose trusted entry won
+    /// (D649).
+    pub bases: BTreeMap<String, PathBuf>,
 }
 
 /// The `[plugins.gitlab-ci.sources]` slot of a layer of `origin` (D472);

@@ -111,7 +111,7 @@ Acceptance:
   `mkfifo` as l.605). Stub: `Err(Missing)`. Planted: ignore `commondir` in a `.git` directory →
   `hostile_commondir_in_git_dir` red. Size ≈ 35.
   files: crates/pin-core/src/git.rs · verify: TC git_dirs && TC git_file_ok && TC hostile_commondir && OPT0 · check: `grep -q 'fn hostile_commondir_in_git_dir' crates/pin-core/src/git.rs` · depends: T1b
-- [ ] V1e2a.T2: Toolkit scaffold (D647, D649; §F.5, §F.7). `config/mod.rs`: `Layer.dir: Option<PathBuf>` (the
+- [x] V1e2a.T2: Toolkit scaffold (D647, D649; §F.5, §F.7). `config/mod.rs`: `Layer.dir: Option<PathBuf>` (the
   folder of the file a global or group layer came from, as opened: its lexical parent, **not** canonicalised, D649
   rev. 2), `EffSources.bases: BTreeMap<String, PathBuf>`
   (folded key → folder of the file whose trusted entry won; filled by the fold); `config/value.rs`: `pub fn

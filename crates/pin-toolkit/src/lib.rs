@@ -11,6 +11,7 @@ mod export;
 mod gate;
 mod ignore_files;
 pub mod known;
+mod local;
 mod project_env;
 mod project_files;
 mod projects;
@@ -507,6 +508,7 @@ async fn run_mode(
             eff,
             pr.project.origin.clone(),
             group_dirs,
+            pin_core::follow::LocalCopies::default(),
         );
         let (r, unread) = run_one(&routes, &ctx, options, &pr.project.root, env).await;
         // D405: the ignore files the pass's listing did not read; the walk's

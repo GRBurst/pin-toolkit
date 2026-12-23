@@ -4,6 +4,7 @@
 //! into the wrong place must not reach stderr or a CI log.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use pin_core::policy::{EntryError, ProjectPath, RegistryPrefix};
 use pin_core::registry_host::{HostName, canonical_host, host_key, public_match};
@@ -232,6 +233,13 @@ pub fn source_value(name: &str, v: &str) -> Result<SourceValue, String> {
         }),
         None => fail("has an invalid project path"),
     }
+}
+
+/// The folder a `sources` local path `written` names (D649): `base` is the
+/// folder of the file that sets it, `home` the canonical `$HOME`.
+pub fn local_dir(written: &str, base: &Path, home: Option<&Path>) -> PathBuf {
+    let _ = (written, home); // build-up: V1e2a.T2
+    base.to_path_buf()
 }
 
 /// `plugins.gitlab-ci.sources."<key>"` as a message names an entry: the

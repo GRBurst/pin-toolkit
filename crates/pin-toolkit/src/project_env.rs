@@ -26,6 +26,7 @@ pub(crate) fn build(
     eff: &Effective,
     origin: Option<Remote>,
     group_dirs: &[PathBuf],
+    local: LocalCopies,
 ) -> ProjectEnv {
     let (gitlab_primary, gitlab_explicit) = primary_and_explicit(gitlab);
     ProjectEnv {
@@ -41,7 +42,7 @@ pub(crate) fn build(
         api_includes: eff.api_includes,
         api_sources: eff.api_sources,
         sources: core_sources(&eff.sources),
-        local: LocalCopies::default(),
+        local,
         group_dirs: group_dirs.to_vec(),
         unseen_include: false,
     }
@@ -173,6 +174,7 @@ mod tests {
             &Effective::fold(&[global, repo]),
             None,
             &[],
+            LocalCopies::default(),
         );
         let mut expected = pin_core::follow::Sources::default();
         expected.insert(
@@ -219,6 +221,7 @@ mod tests {
             &Effective::fold(&[global]),
             None,
             &[],
+            LocalCopies::default(),
         );
         let kept = env.sources.entry("team/ci", false).map(|e| &e.source);
         let local = Source::Local {
@@ -252,6 +255,7 @@ mod tests {
             &Effective::fold(&[group]),
             None,
             &[],
+            LocalCopies::default(),
         );
         let mut expected = pin_core::follow::Sources::default();
         let entry = |key: &str, source| SourceEntry {
@@ -310,6 +314,7 @@ mod tests {
             &eff_of(layer),
             None,
             &[],
+            LocalCopies::default(),
         );
         assert!(!env.follow);
         assert!(env.api_includes);
@@ -327,7 +332,15 @@ mod tests {
         };
         let gated = |mode: GateMode| {
             let eff = gated_eff(repo.clone(), mode);
-            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None, &[]).api_includes
+            build(
+                Path::new("/repo"),
+                &GitlabEnv::default(),
+                &eff,
+                None,
+                &[],
+                LocalCopies::default(),
+            )
+            .api_includes
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
@@ -350,7 +363,15 @@ mod tests {
         };
         let gated = |mode: GateMode| {
             let eff = gated_eff(repo.clone(), mode);
-            build(Path::new("/repo"), &GitlabEnv::default(), &eff, None, &[]).api_sources
+            build(
+                Path::new("/repo"),
+                &GitlabEnv::default(),
+                &eff,
+                None,
+                &[],
+                LocalCopies::default(),
+            )
+            .api_sources
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
@@ -433,6 +454,7 @@ mod tests {
             &eff_of(layer),
             None,
             &[],
+            LocalCopies::default(),
         );
         assert!(env.remote_reads.host_allowed("gitlab.example.com"));
         assert!(!env.remote_reads.host_allowed("other.example"));
@@ -477,6 +499,7 @@ mod tests {
             &eff,
             Some(remote.clone()),
             &[],
+            LocalCopies::default(),
         );
         assert_eq!(env.origin, Some(remote));
         assert_eq!(env.git_root, Path::new("/repo"));
@@ -496,7 +519,25 @@ mod tests {
             &Effective::fold(&[]),
             None,
             &[inner.clone(), outer.clone()],
+            LocalCopies::default(),
         );
         assert_eq!(env.group_dirs, [inner, outer]);
+    }
+
+    /// D640: the run's local copies reach the follow phase as given.
+    #[test]
+    fn build_carries_local_copies() {
+        use pin_core::follow::LocalRefusal;
+        let mut local = LocalCopies::default();
+        local.set_entry(&path("team/ci"), Err(LocalRefusal::NotCheckout));
+        let env = build(
+            Path::new("/repo"),
+            &GitlabEnv::default(),
+            &Effective::fold(&[]),
+            None,
+            &[],
+            local.clone(),
+        );
+        assert_eq!(env.local, local);
     }
 }
