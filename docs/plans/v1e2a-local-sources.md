@@ -58,7 +58,7 @@ Invariants (as V1e-1c §Invariants, with these values):
   `debug_assert` (D506). Every review-fix task gets a spot check by a fresh read-only subagent.
 - Lanes ≤ 6 tasks; each lane owns its files (§B.3) and ends with TC ''/TT '' for its crates.
 
-## V1e-2a: local sources, offline (≈ 1 000 production lines, ≈ 2 900 test lines; 47 tasks, 24 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
+## V1e-2a: local sources, offline (≈ 1 000 production lines, ≈ 2 900 test lines; 48 tasks, 25 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
 
 Acceptance:
 - S21, S31, S32, S33, S41, S42 (with its default variant, D511), S43 (local-copy variant), S53 (default and
@@ -143,7 +143,7 @@ Acceptance:
 
 **Fork A** (orchestrator; disk rule): delete the serial target; open lanes G and O from the T3 commit.
 
-### Lane G — reading git objects (`.worktrees/v1e2a-g`; ∥ O; T4–T9; legs G1 T4–T6, G2 T7, T7b, T8, T9)
+### Lane G — reading git objects (`.worktrees/v1e2a-g`; ∥ O; T4–T9; legs G1 T4–T6, G2 T7, T7b, T8, T8b, T9)
 
 - [x] V1e2a.T4: Fixture builder (D659; §G.1). `pin_core::test_support::repo` (feature `test-support` + `local`):
   `Repo::init(dir)`, `blob`, `tree`, `commit`, `tag` (lightweight, annotated, tag-of-tag), `branch`, `remote_ref`,
@@ -198,16 +198,20 @@ Acceptance:
   `hostile_fifo_alternates_chain` red (hang); trim both ends, or no common dir check → `open_commondir_no_divergence`
   red. Size ≤ 50.
   files: crates/pin-core/src/git/read_at.rs, crates/pin-core/src/git.rs · verify: TC hostile_ && TC alternates_ && TC commondir && TC open_ && OPT0 · check: `grep -q 'fn open_commondir_no_divergence' crates/pin-core/src/git/read_at.rs` · depends: T7
-- [ ] V1e2a.T8: Tree walk, entries, caps, blob (D645; VD57). `locate` walks the path itself: one leading `/` dropped,
+- [x] V1e2a.T8: Tree walk, entries, caps (D645; VD57). `locate` walks the path itself: one leading `/` dropped,
   components non-empty, not `.` or `..`, ≤ `MAX_COMPONENTS` = 64; each tree's header size ≤ `TREE_CAP` (8 MiB) before it
   is decoded; the last entry must be a regular blob (`Blob`, `BlobExecutable`): a link, a submodule or a tree →
   `NotFound(NotRegular)`; a missing name → `NotFound(NoFile)`; the blob's header size > `BLOB_CAP` (1 MiB) → `TooLarge`.
-  `blob` decodes ≤ `BLOB_CAP`, UTF-8 or `NotUtf8`. `read_at` = `open` + `locate` + `blob`. RED: `locate_path_components`,
-  `locate_symlink_entry_refused`, `locate_submodule_entry_refused`, `locate_tree_entry_refused`, `locate_blob_cap_by_header`,
-  `blob_not_utf8`, property `read_at_ignores_working_tree` (∀ edits to the working file and the index: the text equals the
-  committed blob). Planted: read the working file when the tree lookup fails → `read_at_ignores_working_tree` red.
-  Size ≈ 50.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC read_at_ && TC blob_ && OPT0 · check: `grep -q 'fn read_at_ignores_working_tree' crates/pin-core/src/git/read_at.rs` · depends: T7b
+  RED: `locate_path_components`, `locate_symlink_entry_refused`, `locate_submodule_entry_refused`,
+  `locate_tree_entry_refused`, `locate_blob_cap_by_header`, `locate_broken_tree_is_unusable`, `locate_tree_cap`; the
+  file's own blob and tree in `unusable_missing_blob_partial`. Size ≈ 50.
+  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC unusable_ && OPT0 · check: `grep -q 'fn locate_symlink_entry_refused' crates/pin-core/src/git/read_at.rs` · depends: T7b
+- [ ] V1e2a.T8b: The blob's text (split from T8 for size; D641, D645; VD57). `blob` checks the blob's header again
+  (≤ `BLOB_CAP`), decodes it, UTF-8 or `NotUtf8`. `read_at` = `open` + `locate` + `blob`; its id is the commit. RED:
+  `blob_not_utf8`, `blob_checks_again`, property `read_at_ignores_working_tree` (∀ edits to the working file and the
+  index: the text equals the committed blob). Planted: read the working file when the tree lookup fails →
+  `read_at_ignores_working_tree` red. Size ≈ 20.
+  files: crates/pin-core/src/git/read_at.rs · verify: TC read_at_ && TC blob_ && OPT0 · check: `grep -q 'fn read_at_ignores_working_tree' crates/pin-core/src/git/read_at.rs` · depends: T8
 - [ ] V1e2a.T9: Hostile repositories (D642, D653; §G.2 S8). RED: `hostile_config_runs_nothing` (`core.fsmonitor`,
   `core.hooksPath` + hooks, `filter.*.process`, `diff.*.textconv`, `core.sshCommand`, `uploadpack.packObjectsHook`
   each pointing at a script that writes a canary under `.tmp`: no canary after `read_at`), `hostile_include_not_followed`
@@ -220,7 +224,7 @@ Acceptance:
   `read_at.rs`, named in the commit). Planted (rev. 2, review M4: rev. 1's "`gix` defaults →
   `hostile_include_not_followed`" cannot go red, `gix` ignores `refStorage`): drop `core.useReplaceRefs=false` →
   `replace_refs_ignored` red; `Options::default()` → `hostile_include_not_followed` red by its `config_files()` clause.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC hostile_ && TC replace_refs && TC open_ && OPT0 · check: `grep -q 'fn replace_refs_ignored' crates/pin-core/src/git/read_at.rs` · depends: T8
+  files: crates/pin-core/src/git/read_at.rs · verify: TC hostile_ && TC replace_refs && TC open_ && OPT0 · check: `grep -q 'fn replace_refs_ignored' crates/pin-core/src/git/read_at.rs` · depends: T8b
 
 Lane G ends with TC ''.
 

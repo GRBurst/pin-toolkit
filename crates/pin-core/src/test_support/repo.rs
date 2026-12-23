@@ -46,7 +46,8 @@ pub struct Repo {
 impl Repo {
     /// An empty checkout at `dir` (an absolute path; made if missing).
     pub fn init(dir: &Path) -> Repo {
-        let options = gix::open::Options::isolated();
+        // Not compressed: a test's large objects cost seconds.
+        let options = gix::open::Options::isolated().config_overrides(["core.looseCompression=0"]);
         let kind = gix::create::Kind::WithWorktree;
         let made = gix::ThreadSafeRepository::init_opts(dir, kind, Default::default(), options);
         Repo {

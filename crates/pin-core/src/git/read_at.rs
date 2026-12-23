@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "local")]
 use gix::{
     ObjectId,
-    objs::Kind,
+    objs::{Kind, tree::EntryMode},
     odb::alternate,
     refs::{FullNameRef, Target, file::loose},
 };
@@ -77,6 +77,8 @@ pub enum GitReadError {
 const OPEN: GitReadError = GitReadError::Unusable(Unusable::Open);
 #[cfg(feature = "local")]
 const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
+#[cfg(feature = "local")]
+const NO_FILE: GitReadError = GitReadError::NotFound(Miss::NoFile);
 
 /// The files of a git dir that `gix` reads whole, blocking and through links.
 #[cfg(feature = "local")]
@@ -202,17 +204,38 @@ fn git_text(path: &Path) -> Result<Option<String>, GitReadError> {
 }
 
 /// Finds the file `path` at `git_ref` in `r` (VD50): nothing of the working
-/// tree, and no blob is read.
+/// tree, and no blob is read. Each folder's size is checked before it is
+/// decoded (D645).
 #[cfg(feature = "local")]
 pub fn locate(r: &Repo, git_ref: Option<&str>, path: &str) -> Result<Located, GitReadError> {
-    let _ = path; // build-up: V1e2a.T5
     let (refname, commit) = r.commit_at(git_ref)?;
+    let (file, folders) = names(path).ok_or(NO_FILE)?;
+    let objects = r.repo.to_thread_local();
+    let found = objects.find_commit(commit).map_err(|_| OPEN)?;
+    let mut tree = found.tree_id().map_err(|_| OPEN)?.detach();
+    for folder in folders {
+        tree = r.child(&objects, tree, folder, EntryMode::is_tree)?;
+    }
+    let blob = r.child(&objects, tree, file, EntryMode::is_blob)?;
     Ok(Located {
         refname,
         commit: commit.to_string(),
-        blob: String::new(),
-        size: 0,
+        blob: blob.to_string(),
+        size: r.blob_size(&objects, blob)?,
     })
+}
+
+/// The file name and the folders above it of a path from the repository's
+/// root, with or without a leading `/`; `None`: no path of a file (D645).
+#[cfg(feature = "local")]
+fn names(path: &str) -> Option<(&str, Vec<&str>)> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let mut names: Vec<_> = path.split('/').take(MAX_COMPONENTS + 1).collect();
+    let good = names.iter().all(|name| !matches!(*name, "" | "." | ".."));
+    if !good || names.len() > MAX_COMPONENTS {
+        return None;
+    }
+    names.pop().map(|file| (file, names))
 }
 
 /// `git_ref` can name a tag or a branch (D644). The rest of git's rules for
@@ -307,6 +330,35 @@ impl Repo {
             }
         }
         Err(NO_REF)
+    }
+
+    /// The object of the entry `name` in the tree `tree`, if it `is` what it
+    /// must be: a link or a submodule never is (D645).
+    fn child(
+        &self,
+        objects: &gix::Repository,
+        tree: ObjectId,
+        name: &str,
+        is: fn(&EntryMode) -> bool,
+    ) -> Result<ObjectId, GitReadError> {
+        let (kind, size) = self.header(objects, tree)?;
+        if kind != Kind::Tree || size > TREE_CAP {
+            return Err(OPEN);
+        }
+        let tree = objects.find_tree(tree).map_err(|_| OPEN)?;
+        let entries = tree.decode().map_err(|_| OPEN)?.entries;
+        let entry = entries.iter().find(|e| e.filename == name);
+        let entry = entry.filter(|e| is(&e.mode)).ok_or(NO_FILE)?;
+        Ok(entry.oid.to_owned())
+    }
+
+    /// The size of the blob `id`, at most [`BLOB_CAP`].
+    fn blob_size(&self, objects: &gix::Repository, id: ObjectId) -> Result<u64, GitReadError> {
+        match self.header(objects, id)? {
+            (Kind::Blob, size) if size > BLOB_CAP => Err(GitReadError::TooLarge),
+            (Kind::Blob, size) => Ok(size),
+            _ => Err(OPEN),
+        }
     }
 
     /// The kind and size of the object `id`, which is not decoded.
@@ -1060,6 +1112,15 @@ mod locate_tests {
             f.annotated_tag("noted", &blob);
             f.remove_object(&blob);
             assert_eq!(at(f.root(), Some("noted")), lacks(true), "{tag}");
+            // As `--filter=blob:none` and `--filter=tree:0` leave it.
+            let file = f.blob("n: 0\n");
+            let tree = f.tree(&[(FILE, Mode::File, &file)]);
+            f.tag("v1", &f.commit_tree(&tree));
+            assert!(at(f.root(), Some("v1")).is_ok());
+            for id in [&file, &tree] {
+                f.remove_object(id);
+                assert_eq!(at(f.root(), Some("v1")), lacks(true), "{tag} {id}");
+            }
             cleanup(f);
         }
     }
@@ -1292,6 +1353,185 @@ mod locate_tests {
         assert_eq!(at(f.root(), Some("v1")), v1);
         f.ref_file("objects/info/alternates", &many(ALTERNATES_MAX + 1));
         assert_eq!(at(f.root(), Some("v1")), Err(OPEN), "one too many");
+        cleanup(f);
+    }
+
+    /// Where the file `path` at the tag `v1` is: its blob and size.
+    fn blob_at(f: &Fixture, path: &str) -> Result<(String, u64), GitReadError> {
+        locate(&open(f.root())?, Some("v1"), path).map(|l| (l.blob, l.size))
+    }
+
+    /// D645: a path is names below the root, at most [`MAX_COMPONENTS`]. The
+    /// tree has an entry for each of the refused ones, as only a hostile
+    /// repository can: a plain walk would find them.
+    #[test]
+    fn locate_path_components() {
+        let f = fixture("path");
+        let file = f.blob("a: 1\n");
+        let deep = |n: usize| format!("{}f", "d/".repeat(n - 1));
+        let ci = f.tree(&[
+            ("a.yml", Mode::File, &file),
+            ("", Mode::File, &file),
+            ("./a.yml", Mode::File, &file),
+            ("../ci/a.yml", Mode::File, &file),
+            ("/a.yml", Mode::File, &file),
+        ]);
+        let tree = f.tree(&[
+            ("ci", Mode::Tree, &ci),
+            ("", Mode::File, &file),
+            ("/ci/a.yml", Mode::File, &file),
+            ("./ci/a.yml", Mode::File, &file),
+            ("../ci/a.yml", Mode::File, &file),
+            ("run", Mode::Exec, &file),
+            (&deep(MAX_COMPONENTS), Mode::File, &file),
+            (
+                &deep(MAX_COMPONENTS + 1).replacen('d', "e", 1),
+                Mode::File,
+                &file,
+            ),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        for path in [
+            "ci/a.yml",
+            "/ci/a.yml",
+            "run",
+            &deep(MAX_COMPONENTS),
+            &format!("/{}", deep(MAX_COMPONENTS)),
+        ] {
+            assert_eq!(blob_at(&f, path), Ok((file.clone(), 5)), "{path:?}");
+        }
+        for path in [
+            "",
+            "/",
+            "//ci/a.yml",
+            "ci//a.yml",
+            "ci/a.yml/",
+            "ci/",
+            "./ci/a.yml",
+            "../ci/a.yml",
+            "ci/./a.yml",
+            "ci/../ci/a.yml",
+            &deep(MAX_COMPONENTS + 1).replacen('d', "e", 1),
+            // Not there: names are exact, and a file has nothing below it.
+            "a.yml",
+            "ci/b.yml",
+            "CI/a.yml",
+            "ci/a",
+            "ci/a.yml/x",
+            "ci\\a.yml",
+        ] {
+            assert_eq!(blob_at(&f, path), Err(NO_FILE), "{path:?}");
+        }
+        cleanup(f);
+    }
+
+    /// D645, S4: a link is no file and leads to none, also as a folder.
+    #[test]
+    fn locate_symlink_entry_refused() {
+        let f = fixture("tree-link");
+        let (file, to_file, to_ci) = (f.blob("a: 1\n"), f.blob("ci/a.yml"), f.blob("ci"));
+        let tree = f.tree(&[
+            (FILE, Mode::File, &file),
+            ("b.yml", Mode::Link, &to_file),
+            ("dir", Mode::Link, &to_ci),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        assert_eq!(blob_at(&f, FILE), Ok((file, 5)));
+        for path in ["b.yml", "dir/a.yml", "dir"] {
+            assert_eq!(blob_at(&f, path), Err(NO_FILE), "{path}");
+        }
+        cleanup(f);
+    }
+
+    /// D645: a submodule is a commit of another repository, whether or not
+    /// this one has an object of its id.
+    #[test]
+    fn locate_submodule_entry_refused() {
+        let f = fixture("submodule");
+        let [here] = commits(&f);
+        let elsewhere = "1".repeat(40);
+        let tree = f.tree(&[
+            ("mod", Mode::Submodule, &here),
+            ("other", Mode::Submodule, &elsewhere),
+            (FILE, Mode::File, &f.blob("a: 1\n")),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        for path in ["mod", "other", "mod/ci/a.yml", "other/ci/a.yml"] {
+            assert_eq!(blob_at(&f, path), Err(NO_FILE), "{path}");
+        }
+        assert!(blob_at(&f, FILE).is_ok());
+        cleanup(f);
+    }
+
+    #[test]
+    fn locate_tree_entry_refused() {
+        let f = fixture("tree-entry");
+        f.tag("v1", &f.commit(&[("ci/sub/a.yml", "a: 1\n")]));
+        for path in ["ci", "ci/sub", "/ci"] {
+            assert_eq!(blob_at(&f, path), Err(NO_FILE), "{path}");
+        }
+        assert!(blob_at(&f, "ci/sub/a.yml").is_ok());
+        cleanup(f);
+    }
+
+    /// An entry whose object is of another kind than its mode says, or whose
+    /// tree is cut off: a broken repository, not a missing file.
+    #[test]
+    fn locate_broken_tree_is_unusable() {
+        let f = fixture("broken-tree");
+        let (file, dir) = (f.blob("a: 1\n"), f.commit(&[]));
+        let cut = f.raw_object("tree", b"100644 a.yml\0short");
+        let tree = f.tree(&[
+            ("commit.yml", Mode::File, &dir),
+            ("file", Mode::Tree, &file),
+            ("cut", Mode::Tree, &cut),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        for path in ["commit.yml", "file/a.yml", "cut/a.yml"] {
+            assert_eq!(blob_at(&f, path), Err(OPEN), "{path}");
+        }
+        cleanup(f);
+    }
+
+    /// D645, VD54: a file over [`BLOB_CAP`] is refused by its header. The
+    /// last one is over the most `gix` would allocate: decoding it fails.
+    #[test]
+    fn locate_blob_cap_by_header() {
+        let f = fixture("blob-cap");
+        let blobs = [BLOB_CAP, BLOB_CAP + 1, TREE_CAP + 1].map(|n| f.blob("x".repeat(n as usize)));
+        let [full, over, huge] = &blobs;
+        let tree = f.tree(&[
+            ("full", Mode::File, full),
+            ("over", Mode::File, over),
+            ("huge", Mode::File, huge),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        assert_eq!(blob_at(&f, "full"), Ok((full.clone(), BLOB_CAP)));
+        assert_eq!(blob_at(&f, "over"), Err(GitReadError::TooLarge));
+        assert_eq!(blob_at(&f, "huge"), Err(GitReadError::TooLarge));
+        cleanup(f);
+    }
+
+    /// D645: a folder over [`TREE_CAP`] is not decoded.
+    #[test]
+    fn locate_tree_cap() {
+        let f = fixture("tree-cap");
+        let file = f.blob("a: 1\n");
+        // One more entry than fits: 7 + 24 + 1 + 20 bytes each.
+        let rows = TREE_CAP as usize / 52 + 1;
+        let id = gix::ObjectId::from_hex(file.as_bytes()).unwrap();
+        let mut bytes = Vec::new();
+        for n in 0..rows {
+            bytes.extend(format!("100644 {n:024}\0").bytes());
+            bytes.extend(id.as_bytes());
+        }
+        let over = f.raw_object("tree", &bytes);
+        let fits = f.raw_object("tree", &bytes[52..]);
+        let tree = f.tree(&[("fits", Mode::Tree, &fits), ("over", Mode::Tree, &over)]);
+        f.tag("v1", &f.commit_tree(&tree));
+        let last = format!("{:024}", rows - 1);
+        assert_eq!(blob_at(&f, &format!("fits/{last}")), Ok((file, 5)));
+        assert_eq!(blob_at(&f, &format!("over/{last}")), Err(OPEN));
         cleanup(f);
     }
 }
