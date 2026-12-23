@@ -255,7 +255,7 @@ fn entry(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
 /// `Ok` when a plain blocking read of the git file `path` is safe (D663):
 /// there is none, or it is a regular file (not a link) of at most
 /// [`GIT_FILE_CAP`] bytes. An entry that cannot be looked at is refused.
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e2a.T1c
+#[cfg(any(test, feature = "local"))]
 pub(crate) fn git_file_ok(path: &Path) -> Result<(), Refused> {
     match entry(path) {
         Ok(None) => Ok(()),

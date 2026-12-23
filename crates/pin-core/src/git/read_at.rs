@@ -77,12 +77,16 @@ const OPEN: GitReadError = GitReadError::Unusable(Unusable::Open);
 #[cfg(feature = "local")]
 const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
 
+/// The files of a git dir that `gix` reads whole, blocking and through links.
+#[cfg(feature = "local")]
+const FIXED_FILES: [&str; 4] = ["HEAD", "config", "packed-refs", "objects/info/alternates"];
+
 /// A repository opened for reading its objects (D642).
 #[cfg(feature = "local")]
-#[cfg_attr(not(test), allow(dead_code))] // build-up: V1e2a.T3
 pub struct Repo {
     repo: gix::ThreadSafeRepository,
     /// The git dir opened: `.git`, or the one a `.git` file names.
+    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e2a.T3
     git_dir: PathBuf,
     /// Where its shared refs are: `git_dir`, or a worktree's common dir.
     common: PathBuf,
@@ -95,7 +99,8 @@ pub struct Repo {
 /// the caller's to check first (D648). Isolated: only the repository's own
 /// config is read, no include, environment, user or system file. Replace refs
 /// are off, so an id names the object that is read (D664); an object larger
-/// than [`TREE_CAP`] is not allocated (D663).
+/// than [`TREE_CAP`] is not allocated (D663). Before `gix` reads anything, the
+/// [`FIXED_FILES`] are checked, and the config for [`extensions`].
 #[cfg(feature = "local")]
 pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
     let dirs = match git_dirs(dir, |_| true) {
@@ -103,6 +108,16 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
         Err(NoGitDirs::Missing) => return Err(GitReadError::NotFound(Miss::NoCheckout)),
         Err(NoGitDirs::Refused(_) | NoGitDirs::CommonDirInGitDir) => return Err(OPEN),
     };
+    let common = dirs.common.as_deref().unwrap_or(&dirs.git_dir);
+    for dir in [&dirs.git_dir, common] {
+        for file in FIXED_FILES {
+            git_file_ok(&dir.join(file)).map_err(|_| OPEN)?;
+        }
+    }
+    let config = git_text(&common.join("config"))?.unwrap_or_default();
+    if let Some(why) = extensions(&config) {
+        return Err(GitReadError::Unusable(why));
+    }
     let options = gix::open::Options::isolated()
         .open_path_as_is(true)
         .config_overrides([
@@ -117,6 +132,36 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
         git_dir: dirs.git_dir,
         promisor,
     })
+}
+
+/// Why a repository with this `config` text cannot be read: git's extensions
+/// that `gix` would misread or refuse without naming them (D643).
+#[cfg(feature = "local")]
+pub fn extensions(config: &str) -> Option<Unusable> {
+    let Ok(config) = gix::config::File::try_from(config) else {
+        return Some(Unusable::Open);
+    };
+    let refs = config.string_implicit("extensions.refStorage");
+    let objects = config.string("extensions.objectFormat");
+    if refs.is_some_and(|v| v.is_none_or(|v| v != "files")) {
+        Some(Unusable::Reftable)
+    } else if objects.is_some_and(|v| v == "sha256") {
+        Some(Unusable::Sha256)
+    } else {
+        None
+    }
+}
+
+/// The text of the git file `path`; `None`: there is none. One that
+/// [`git_file_ok`] refuses, or that is no text, makes the repository unusable.
+#[cfg(feature = "local")]
+fn git_text(path: &Path) -> Result<Option<String>, GitReadError> {
+    if entry(path).map_err(|_| OPEN)?.is_none() {
+        return Ok(None);
+    }
+    git_file_ok(path).map_err(|_| OPEN)?;
+    let text = read_capped(path).ok().flatten();
+    text.map(Some).ok_or(OPEN)
 }
 
 /// Finds the file `path` at `git_ref` in `r` (VD50): nothing of the working
@@ -159,7 +204,7 @@ impl Repo {
         let objects = self.repo.to_thread_local();
         for name in names {
             if let Some(id) = self.ref_id(&name)? {
-                return Ok((name, peel(&objects, id)?));
+                return Ok((name, self.peel(&objects, id)?));
             }
         }
         let sha = git_ref.filter(|r| is_commit_sha(r)).ok_or(NO_REF)?;
@@ -167,7 +212,7 @@ impl Repo {
         if !objects.has_object(id) {
             return Err(NO_REF);
         }
-        Ok((sha.to_owned(), peel(&objects, id)?))
+        Ok((sha.to_owned(), self.peel(&objects, id)?))
     }
 
     /// The object the ref `name` holds, through at most [`SYMREF_DEPTH`]
@@ -195,9 +240,8 @@ impl Repo {
         };
         let file = self.common.join(name);
         // A folder holds refs below this name (`v1/x`) and is none itself.
-        if entry(&file).map_err(|_| OPEN)?.is_some_and(|m| !m.is_dir()) {
-            git_file_ok(&file).map_err(|_| OPEN)?;
-            let text = read_capped(&file).ok().flatten().ok_or(OPEN)?;
+        let is_dir = file.symlink_metadata().is_ok_and(|m| m.is_dir());
+        if !is_dir && let Some(text) = git_text(&file)? {
             let kind = gix::hash::Kind::Sha1;
             let held = loose::Reference::try_from_path(full.to_owned(), text.as_bytes(), kind);
             return held.map(|r| Some(r.target)).map_err(|_| OPEN);
@@ -209,25 +253,32 @@ impl Repo {
         let held = packed.try_find(name).map_err(|_| OPEN)?;
         Ok(held.map(|r| Target::Object(r.target())))
     }
-}
 
-/// The commit `id` is, or as a tag names through at most [`PEEL_DEPTH`] tag
-/// objects. Each object's size is checked before it is decoded (D663).
-#[cfg(feature = "local")]
-fn peel(objects: &gix::Repository, mut id: ObjectId) -> Result<ObjectId, GitReadError> {
-    for _ in 0..=PEEL_DEPTH {
-        let header = objects.find_header(id).map_err(|_| OPEN)?;
-        match header.kind() {
-            Kind::Commit | Kind::Tag if header.size() > HEADER_CAP => return Err(OPEN),
-            Kind::Commit => return Ok(id),
-            Kind::Tag => {
-                let tag = objects.find_tag(id).map_err(|_| OPEN)?;
-                id = tag.target_id().map_err(|_| OPEN)?.detach();
+    /// The commit `id` is, or as a tag names through at most [`PEEL_DEPTH`]
+    /// tag objects. Each object's size is checked before it is decoded (D663).
+    fn peel(&self, objects: &gix::Repository, mut id: ObjectId) -> Result<ObjectId, GitReadError> {
+        for _ in 0..=PEEL_DEPTH {
+            let (kind, size) = self.header(objects, id)?;
+            match kind {
+                Kind::Commit | Kind::Tag if size > HEADER_CAP => return Err(OPEN),
+                Kind::Commit => return Ok(id),
+                Kind::Tag => {
+                    let tag = objects.find_tag(id).map_err(|_| OPEN)?;
+                    id = tag.target_id().map_err(|_| OPEN)?.detach();
+                }
+                Kind::Tree | Kind::Blob => return Err(NO_REF),
             }
-            Kind::Tree | Kind::Blob => return Err(NO_REF),
         }
+        Err(NO_REF)
     }
-    Err(NO_REF)
+
+    /// The kind and size of the object `id`, which is not decoded.
+    fn header(&self, objects: &gix::Repository, id: ObjectId) -> Result<(Kind, u64), GitReadError> {
+        let promisor = self.promisor;
+        let header = objects.try_find_header(id).map_err(|_| OPEN)?;
+        let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor });
+        header.map(|h| (h.kind(), h.size())).ok_or(lacks)
+    }
 }
 
 /// `extensions.partialClone` is set, or a remote has `promisor = true`.
@@ -374,6 +425,48 @@ mod tests {
         let limit = config.integer("gitoxide.objects.allocLimit");
         assert_eq!(limit, Some(TREE_CAP as i64));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D643: `config` is read as git does: names in any case, values exact, the
+    /// last one counts, a section with a subsection is another one.
+    #[test]
+    fn extensions_detected() {
+        let (reftable, sha256) = (Some(Unusable::Reftable), Some(Unusable::Sha256));
+        for (config, want) in [
+            ("", None),
+            ("[core]\n\trepositoryformatversion = 0\n", None),
+            ("[extensions]\n\trefStorage = files\n", None),
+            ("[extensions]\n\tobjectFormat = sha1\n", None),
+            ("[extensions]\n\tnoop = 1\n\tworktreeConfig\n", None),
+            ("[extensions]\n\trefStorage = reftable\n", reftable),
+            ("[EXTENSIONS]\nREFSTORAGE=reftable", reftable),
+            ("[extensions] refstorage = \"reftable\" ; x\n", reftable),
+            ("[extensions]\n\trefStorage = ref\\\ntable\n", reftable),
+            // Whatever comes after them, and a key without a value.
+            ("[extensions]\n\trefStorage = other\n", reftable),
+            ("[extensions]\n\trefStorage\n", reftable),
+            ("[extensions]\n\tobjectFormat = sha256\n", sha256),
+            ("[Extensions]\n\tObjectFormat = \"sha256\" # x\n", sha256),
+            (
+                "[extensions]\n\trefStorage = files\n[core]\n[extensions]\n\trefStorage = reftable\n",
+                reftable,
+            ),
+            (
+                "[extensions]\n\trefStorage = reftable\n\trefStorage = files\n",
+                None,
+            ),
+            ("# [extensions]\n#\trefStorage = reftable\n", None),
+            ("[extensions]\n\t; objectFormat = sha256\n", None),
+            ("[core]\n\trefStorage = reftable\n", None),
+            ("[extensions \"x\"]\n\trefStorage = reftable\n", None),
+            (
+                "[core]\n\tx = \"[extensions]\\n refStorage = reftable\"\n",
+                None,
+            ),
+            ("[extensions\n\trefStorage = files\n", Some(Unusable::Open)),
+        ] {
+            assert_eq!(extensions(config), want, "{config:?}");
+        }
     }
 
     /// D643: a partial clone is one with a promisor remote.
@@ -831,6 +924,17 @@ mod locate_tests {
         rx.recv_timeout(time).expect("locate hangs")
     }
 
+    /// Makes a FIFO at `path`; `false`: this system has no `mkfifo`.
+    #[cfg(unix)]
+    fn fifo(path: &Path) -> bool {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        let made = made.is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: no mkfifo");
+        }
+        made
+    }
+
     /// D663: a FIFO as a ref is refused, not opened; so is a link, also one to
     /// a good ref.
     #[cfg(unix)]
@@ -847,10 +951,7 @@ mod locate_tests {
             ("refs/tags/v1", "v1", Err(OPEN)),
             ("tags/refs/tags/v3", "v3", found("refs/heads/v3", &c)),
         ] {
-            let path = f.git_dir().join(fifo);
-            let made = std::process::Command::new("mkfifo").arg(path).status();
-            if !made.is_ok_and(|s| s.success()) {
-                eprintln!("skipped: no mkfifo");
+            if !self::fifo(&f.git_dir().join(fifo)) {
                 break;
             }
             assert_eq!(at_in_time(f.root(), name), want, "{fifo}");
@@ -858,6 +959,149 @@ mod locate_tests {
         let link = f.git_dir().join("refs/tags/v2");
         std::os::unix::fs::symlink("../heads/v2", link).unwrap();
         assert_eq!(at_in_time(f.root(), "v2"), Err(OPEN));
+        cleanup(f);
+    }
+
+    fn lacks(promisor: bool) -> Found {
+        let why = Unusable::LacksObject { promisor };
+        Err(GitReadError::Unusable(why))
+    }
+
+    /// D643: a repository whose refs are in a reftable has no ref where `gix`
+    /// looks: it would find none and say so.
+    #[test]
+    fn unusable_reftable() {
+        let f = fixture("reftable");
+        f.config("core.repositoryFormatVersion", "1");
+        f.config("extensions.refStorage", "reftable");
+        // As git writes it, for a git that does not know the extension.
+        f.ref_file("HEAD", "ref: refs/heads/.invalid\n");
+        let want = Err(GitReadError::Unusable(Unusable::Reftable));
+        assert_eq!(at(f.root(), Some("v1")), want);
+        cleanup(f);
+    }
+
+    #[test]
+    fn unusable_sha256() {
+        let f = fixture("sha256");
+        f.config("core.repositoryFormatVersion", "1");
+        f.config("extensions.objectFormat", "sha256");
+        let want = Err(GitReadError::Unusable(Unusable::Sha256));
+        assert_eq!(at(f.root(), Some("v1")), want);
+        cleanup(f);
+    }
+
+    /// A linked worktree has the config of its common dir; a `config` in its
+    /// own git dir is not one git would read.
+    #[test]
+    fn unusable_worktree_common_config() {
+        let f = fixture("worktree-config");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        let wt = f.root().with_file_name("wt");
+        f.worktree(&wt);
+        let own = "[extensions]\n\tobjectFormat = sha256\n";
+        f.ref_file("worktrees/wt/config", own);
+        assert_eq!(at(&wt, Some("v1")), found("refs/tags/v1", &c));
+        f.config("core.repositoryFormatVersion", "1");
+        f.config("extensions.refStorage", "reftable");
+        let want = Err(GitReadError::Unusable(Unusable::Reftable));
+        assert_eq!(at(&wt, Some("v1")), want);
+        cleanup(f);
+    }
+
+    /// S42: a partial clone has the ref but not every object.
+    #[test]
+    fn unusable_missing_blob_partial() {
+        for (tag, key, value) in [
+            ("promisor", "remote.origin.promisor", "true"),
+            ("extension", "extensions.partialClone", "origin"),
+        ] {
+            let f = fixture(&format!("partial-{tag}"));
+            f.config(key, value);
+            let blob = f.blob("b");
+            f.annotated_tag("noted", &blob);
+            f.remove_object(&blob);
+            assert_eq!(at(f.root(), Some("noted")), lacks(true), "{tag}");
+            cleanup(f);
+        }
+    }
+
+    /// The same without a promisor remote: a damaged checkout.
+    #[test]
+    fn unusable_missing_commit_not_partial() {
+        let f = fixture("missing-commit");
+        let [c, tagged] = commits(&f);
+        f.tag("v1", &c);
+        f.branch("v1", &tagged);
+        let tag = f.annotated_tag("v2", &tagged);
+        for id in [&c, &tag] {
+            f.remove_object(id);
+        }
+        for name in ["v1", "v2"] {
+            assert_eq!(at(f.root(), Some(name)), lacks(false), "{name}");
+        }
+        cleanup(f);
+    }
+
+    /// D663: a git file that is a link is not read, whatever it leads to:
+    /// `gix` would read `/dev/zero` until the memory is full. The link to a
+    /// good file comes first, so that the test never does this itself.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_dev_zero_packed_refs() {
+        let f = fixture("dev-zero");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        f.pack_refs();
+        assert_eq!(at(f.root(), Some("v1")), found("refs/tags/v1", &c));
+        let packed = f.git_dir().join("packed-refs");
+        std::fs::rename(&packed, packed.with_extension("good")).unwrap();
+        for target in ["packed-refs.good", "/dev/zero"] {
+            let _ = std::fs::remove_file(&packed);
+            std::os::unix::fs::symlink(target, &packed).unwrap();
+            assert_eq!(at_in_time(f.root(), "v1"), Err(OPEN), "{target}");
+        }
+        cleanup(f);
+    }
+
+    /// D663: a FIFO in the place of a git file is refused, not opened: in the
+    /// checkout's own git dir and in the common dir of a linked worktree.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_head() {
+        let f = fixture("fifo-head");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        let wt = f.root().with_file_name("wt");
+        f.worktree(&wt);
+        let shared = [f.root(), &wt];
+        for (file, seen_by) in [
+            ("HEAD", &shared[..]),
+            ("config", &shared),
+            ("packed-refs", &shared),
+            ("objects/info/alternates", &shared),
+            ("worktrees/wt/HEAD", &shared[1..]),
+        ] {
+            let path = f.git_dir().join(file);
+            let kept = std::fs::read(&path).ok();
+            let _ = std::fs::remove_file(&path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if !fifo(&path) {
+                break;
+            }
+            for dir in seen_by {
+                let dir_name = dir.file_name().unwrap();
+                assert_eq!(at_in_time(dir, "v1"), Err(OPEN), "{file} {dir_name:?}");
+            }
+            std::fs::remove_file(&path).unwrap();
+            if let Some(kept) = kept {
+                std::fs::write(&path, kept).unwrap();
+            }
+        }
+        for dir in shared {
+            assert_eq!(at(dir, Some("v1")), found("refs/tags/v1", &c));
+        }
         cleanup(f);
     }
 }

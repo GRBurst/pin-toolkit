@@ -172,7 +172,7 @@ Acceptance:
   `locate_worktree_commondir`, `hostile_huge_commit_header` (a 2 MiB commit object via `raw_object` →
   `Unusable(Open)`, nothing decoded). Planted: no header cap → `hostile_huge_commit_header` red. Size ≈ 47.
   files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC hostile_huge_commit && OPT0 · check: `grep -q 'fn locate_symref_loop_no_ref' crates/pin-core/src/git/read_at.rs` · depends: T5
-- [ ] V1e2a.T7: Unusable repositories (D643, D663; VD50, S42). Before `gix` opens anything: the fixed git files of
+- [x] V1e2a.T7: Unusable repositories (D643, D663; VD50, S42). Before `gix` opens anything: the fixed git files of
   `git_dirs`' git dir and common dir (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`) pass
   `git::git_file_ok` (else `Unusable(Open)`; the `.git` file and `commondir` are read capped by `git_dirs` already);
   then the `config` (for a worktree the common dir's) is read capped (`read_capped`, `git.rs:208`) and parsed by
