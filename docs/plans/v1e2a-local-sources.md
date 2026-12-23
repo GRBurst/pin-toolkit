@@ -58,7 +58,7 @@ Invariants (as V1e-1c §Invariants, with these values):
   `debug_assert` (D506). Every review-fix task gets a spot check by a fresh read-only subagent.
 - Lanes ≤ 6 tasks; each lane owns its files (§B.3) and ends with TC ''/TT '' for its crates.
 
-## V1e-2a: local sources, offline (≈ 1 000 production lines, ≈ 2 900 test lines; 46 tasks, 23 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
+## V1e-2a: local sources, offline (≈ 1 000 production lines, ≈ 2 900 test lines; 47 tasks, 24 with production code) (branch: v1e2a; depends: V1e-1c merged, BA)
 
 Acceptance:
 - S21, S31, S32, S33, S41, S42 (with its default variant, D511), S43 (local-copy variant), S53 (default and
@@ -143,7 +143,7 @@ Acceptance:
 
 **Fork A** (orchestrator; disk rule): delete the serial target; open lanes G and O from the T3 commit.
 
-### Lane G — reading git objects (`.worktrees/v1e2a-g`; ∥ O; T4–T9; legs G1 T4–T6, G2 T7–T9)
+### Lane G — reading git objects (`.worktrees/v1e2a-g`; ∥ O; T4–T9; legs G1 T4–T6, G2 T7, T7b, T8, T9)
 
 - [x] V1e2a.T4: Fixture builder (D659; §G.1). `pin_core::test_support::repo` (feature `test-support` + `local`):
   `Repo::init(dir)`, `blob`, `tree`, `commit`, `tag` (lightweight, annotated, tag-of-tag), `branch`, `remote_ref`,
@@ -186,6 +186,18 @@ Acceptance:
   `refStorage` check → `unusable_reftable` red (`gix` reports `NotFound`, the silent miss of the evaluation); drop the
   fixed-file guard → `hostile_dev_zero_packed_refs` red (memory or hang; run on a thread, red after 10 s). Size ≈ 50.
   files: crates/pin-core/src/git/read_at.rs, crates/pin-core/src/git.rs (`read_capped` → `pub(crate)`) · verify: TC unusable_ && TC extensions_ && TC hostile_ && OPT0 · check: `grep -q 'fn unusable_reftable' crates/pin-core/src/git/read_at.rs` · depends: T6
+- [x] V1e2a.T7b: Files T7's list misses, one reading of `commondir` (D667; lead, from the findings of T3 and G1).
+  (1) `config.worktree` and the linked git dir's `gitdir` pass `git_file_ok`. (2) The alternates chain is walked before
+  `gix` opens anything, with `gix`'s own parser (`gix::odb::alternate::parse`): each `info/alternates` passes
+  `git_file_ok`; more than `ALTERNATES_DEPTH` = 5 in a chain (so a loop) or `ALTERNATES_MAX` = 32 in all →
+  `Unusable(Open)`. (3) `linked_git_dirs` trims `commondir` at its end only, as git does; after the open, the common dir
+  `gix` opened must be the one `git_dirs` resolved (both canonicalised), else `Unusable(Open)`. RED:
+  `hostile_fifo_config_worktree`, `hostile_fifo_worktree_gitdir`, `alternates_single` (works before and after),
+  `hostile_fifo_alternates_chain`, `hostile_alternates_excess`, `open_commondir_no_divergence` (a leading blank; not
+  UTF-8), `commondir_trimmed_at_its_end` (`git.rs`). Planted: check the checkout's own alternates file only →
+  `hostile_fifo_alternates_chain` red (hang); trim both ends, or no common dir check → `open_commondir_no_divergence`
+  red. Size ≤ 50.
+  files: crates/pin-core/src/git/read_at.rs, crates/pin-core/src/git.rs · verify: TC hostile_ && TC alternates_ && TC commondir && TC open_ && OPT0 · check: `grep -q 'fn open_commondir_no_divergence' crates/pin-core/src/git/read_at.rs` · depends: T7
 - [ ] V1e2a.T8: Tree walk, entries, caps, blob (D645; VD57). `locate` walks the path itself: one leading `/` dropped,
   components non-empty, not `.` or `..`, ≤ `MAX_COMPONENTS` = 64; each tree's header size ≤ `TREE_CAP` (8 MiB) before it
   is decoded; the last entry must be a regular blob (`Blob`, `BlobExecutable`): a link, a submodule or a tree →
@@ -195,7 +207,7 @@ Acceptance:
   `blob_not_utf8`, property `read_at_ignores_working_tree` (∀ edits to the working file and the index: the text equals the
   committed blob). Planted: read the working file when the tree lookup fails → `read_at_ignores_working_tree` red.
   Size ≈ 50.
-  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC read_at_ && TC blob_ && OPT0 · check: `grep -q 'fn read_at_ignores_working_tree' crates/pin-core/src/git/read_at.rs` · depends: T7
+  files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC read_at_ && TC blob_ && OPT0 · check: `grep -q 'fn read_at_ignores_working_tree' crates/pin-core/src/git/read_at.rs` · depends: T7b
 - [ ] V1e2a.T9: Hostile repositories (D642, D653; §G.2 S8). RED: `hostile_config_runs_nothing` (`core.fsmonitor`,
   `core.hooksPath` + hooks, `filter.*.process`, `diff.*.textconv`, `core.sshCommand`, `uploadpack.packObjectsHook`
   each pointing at a script that writes a canary under `.tmp`: no canary after `read_at`), `hostile_include_not_followed`
@@ -704,6 +716,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D664 | `gix` opens with `config_overrides(["core.useReplaceRefs=false", …])`; isolation is proven by `Repo::config_files()` (only `<git_dir>/config`) and the open permissions equal to `Options::isolated()` | replace refs are on by default in `gix` and isolation blocks `GIT_NO_REPLACE_OBJECTS`, so `Located.commit` could name a commit whose content was not the one read; rev. 1's plants could not go red (`gix` ignores `refStorage`; no env-map API for a `$HOME` canary) (review M4) | the `$HOME` canary (cannot reach `gix` without the process env) |
 | D665 | One resolver `git::git_dirs(root, trusted)` feeds `owned` (T11), `read_at::open` (T3) and the `extensions` parse (T7); `gix` opens exactly the resolved git dir; a `commondir` inside a `.git` directory is refused (`NoGitDirs::CommonDirInGitDir` → `Unusable(Open)`, not owned) | rev. 1 resolved git dirs three ways (`linked_git_dirs` returns `None` for a `.git` dir, `git.rs:170`; T7; `gix`), and `gix` follows a `commondir` in a `.git` dir that nothing checked; `open_path_as_is` on the worktree would open it as a git dir (review L4) | a new `Refused` variant (breaks exhaustive matches at `ignore_files.rs:290`, `own_path.rs:378`) |
 | D666 | A foreign `sources` checkout (origin matches, D648 fails) is a tried copy: `<local>` = `local copy of sources entry <K> (<layer> config) is owned by another user`, as for automatic candidates; a not-a-checkout entry is no copy (`<local>` stays `no local copy`) | V §6.1 L2 lists `is owned by another user`; rev. 1's F.3 set `first_miss` for a foreign candidate but not for a foreign entry (review L3) | `no local copy` for a foreign entry (hides why the user's own mapping was not read) |
+| D667 | What `gix` reads before we can check its result is checked first, by its own rules: `config.worktree` and a worktree's `gitdir` as D663's files; the whole alternates chain, walked with `gix`'s parser (≤ 5 deep, ≤ 32 in all, else `Unusable(Open)`); `commondir` is trimmed at its end only, and the common dir `gix` opened must be the one `git_dirs` resolved | all three seen in T3 and G1: a FIFO as one of these files hangs `open`; with a leading blank in `commondir`, `owned` (D665) judged one folder and `gix` opened another | refuse any alternates (breaks `git clone --shared` checkouts); a parser of our own (a second differential) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -1021,6 +1034,8 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
   request is in flight then; V1e-2b revisits (review N1).
 - R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
+- R12 a FIFO planted as a loose object or a pack file (`.pack`, `.idx`, `multi-pack-index`) is not checked before `gix`
+  opens it: at worst a hang, nothing is read or run; it needs local write access to the checkout (D667).
 
 ### §L Open for main (recommended defaults)
 

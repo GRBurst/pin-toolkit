@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use gix::{
     ObjectId,
     objs::Kind,
+    odb::alternate,
     refs::{FullNameRef, Target, file::loose},
 };
 
@@ -79,7 +80,13 @@ const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
 
 /// The files of a git dir that `gix` reads whole, blocking and through links.
 #[cfg(feature = "local")]
-const FIXED_FILES: [&str; 4] = ["HEAD", "config", "packed-refs", "objects/info/alternates"];
+const FIXED_FILES: [&str; 5] = ["HEAD", "config", "config.worktree", "gitdir", "packed-refs"];
+
+/// The most alternates in a chain (as git) and in all (D667).
+#[cfg(feature = "local")]
+const ALTERNATES_DEPTH: usize = 5;
+#[cfg(feature = "local")]
+const ALTERNATES_MAX: usize = 32;
 
 /// A repository opened for reading its objects (D642).
 #[cfg(feature = "local")]
@@ -100,7 +107,8 @@ pub struct Repo {
 /// config is read, no include, environment, user or system file. Replace refs
 /// are off, so an id names the object that is read (D664); an object larger
 /// than [`TREE_CAP`] is not allocated (D663). Before `gix` reads anything, the
-/// [`FIXED_FILES`] are checked, and the config for [`extensions`].
+/// [`FIXED_FILES`] and the alternates are checked, and the config for
+/// [`extensions`].
 #[cfg(feature = "local")]
 pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
     let dirs = match git_dirs(dir, |_| true) {
@@ -114,6 +122,7 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
             git_file_ok(&dir.join(file)).map_err(|_| OPEN)?;
         }
     }
+    alternates_ok(&common.join("objects"))?;
     let config = git_text(&common.join("config"))?.unwrap_or_default();
     if let Some(why) = extensions(&config) {
         return Err(GitReadError::Unusable(why));
@@ -125,7 +134,14 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
             format!("gitoxide.objects.allocLimit={TREE_CAP}"),
         ]);
     let repo = gix::ThreadSafeRepository::open_opts(&dirs.git_dir, options).map_err(|_| OPEN)?;
-    let promisor = has_promisor(repo.to_thread_local().config_snapshot().plumbing());
+    let opened = repo.to_thread_local();
+    // `gix` reads `commondir` itself: it must be the folder whose owner the
+    // caller could check (D667).
+    let real = |dir: &Path| dir.canonicalize().map_err(|_| OPEN);
+    if real(opened.common_dir())? != real(common)? {
+        return Err(OPEN);
+    }
+    let promisor = has_promisor(opened.config_snapshot().plumbing());
     Ok(Repo {
         repo,
         common: dirs.common.unwrap_or_else(|| dirs.git_dir.clone()),
@@ -150,6 +166,27 @@ pub fn extensions(config: &str) -> Option<Unusable> {
     } else {
         None
     }
+}
+
+/// Checks each `info/alternates` that `gix` reads from the folder `objects`
+/// on: they name more such folders, relative ones from `objects` (D667).
+#[cfg(feature = "local")]
+fn alternates_ok(objects: &Path) -> Result<(), GitReadError> {
+    let mut folders = vec![objects.to_owned()];
+    let mut left = ALTERNATES_MAX;
+    for _ in 0..=ALTERNATES_DEPTH {
+        let mut next = Vec::new();
+        for folder in folders {
+            let text = git_text(&folder.join("info/alternates"))?.unwrap_or_default();
+            next.extend(alternate::parse(text.as_bytes()).map_err(|_| OPEN)?);
+        }
+        if next.is_empty() {
+            return Ok(());
+        }
+        left = left.checked_sub(next.len()).ok_or(OPEN)?;
+        folders = next.iter().map(|path| objects.join(path)).collect();
+    }
+    Err(OPEN)
 }
 
 /// The text of the git file `path`; `None`: there is none. One that
@@ -1102,6 +1139,159 @@ mod locate_tests {
         for dir in shared {
             assert_eq!(at(dir, Some("v1")), found("refs/tags/v1", &c));
         }
+        cleanup(f);
+    }
+
+    /// D667: `config.worktree`, which `gix` reads where the config asks for it.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_config_worktree() {
+        let f = fixture("fifo-config-worktree");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        f.config("extensions.worktreeConfig", "true");
+        assert_eq!(at(f.root(), Some("v1")), found("refs/tags/v1", &c));
+        if fifo(&f.git_dir().join("config.worktree")) {
+            assert_eq!(at_in_time(f.root(), "v1"), Err(OPEN));
+        }
+        cleanup(f);
+    }
+
+    /// D667: `gitdir`, by which `gix` knows the git dir of a linked worktree.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_worktree_gitdir() {
+        let f = fixture("fifo-gitdir");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        let wt = f.root().with_file_name("wt");
+        f.worktree(&wt);
+        assert_eq!(at(&wt, Some("v1")), found("refs/tags/v1", &c));
+        let gitdir = f.git_dir().join("worktrees/wt/gitdir");
+        std::fs::remove_file(&gitdir).unwrap();
+        if fifo(&gitdir) {
+            assert_eq!(at_in_time(&wt, "v1"), Err(OPEN));
+        }
+        cleanup(f);
+    }
+
+    /// D667, D665: the common dir `gix` opens is the one [`git_dirs`] shows
+    /// the caller, whose owner was checked; also where the two could read
+    /// `commondir` differently.
+    #[test]
+    fn open_commondir_no_divergence() {
+        let f = fixture("commondir");
+        let [c] = commits(&f);
+        f.tag("v1", &c);
+        let wt = f.root().with_file_name("wt");
+        f.worktree(&wt);
+        let own = f.git_dir().join("worktrees/wt");
+        let main = f.git_dir().to_str().unwrap().to_owned();
+        // As git reads ` /…/main/.git`: a path in the worktree's git dir.
+        let other = own.join(" ").join(f.root().strip_prefix("/").unwrap());
+        let other = Fixture::init(&other);
+        let hidden = other.commit(&[(FILE, "hidden: 1\n")]);
+        other.tag("v1", &hidden);
+        for (text, want) in [
+            (format!("{main} \t\r\n"), &c),
+            (format!(" {main}\n"), &hidden),
+        ] {
+            f.ref_file("worktrees/wt/commondir", &text);
+            let shown = git_dirs(&wt, |_| true).unwrap().common.unwrap();
+            let opened = open(&wt).unwrap().repo.to_thread_local();
+            let real = |p: &Path| p.canonicalize().ok();
+            assert_eq!(real(opened.common_dir()), real(&shown), "{text:?}");
+            assert_eq!(at(&wt, Some("v1")), found("refs/tags/v1", want), "{text:?}");
+        }
+        // Not UTF-8: no common dir for us, one for `gix`.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let name = std::ffi::OsStr::from_bytes(b"c\xff");
+            std::fs::rename(other.git_dir(), own.join(name)).unwrap();
+            std::fs::write(own.join("commondir"), name.as_bytes()).unwrap();
+            assert_eq!(open(&wt).err(), Some(OPEN));
+        }
+        cleanup(f);
+    }
+
+    /// Fixtures beside `f`, each with the objects of the next one as its
+    /// alternate; `f` is the first. The commit is in the last one only.
+    fn alternates_chain(f: &Fixture, len: usize) -> (Vec<Fixture>, String) {
+        let dir = |n: usize| f.root().with_file_name(format!("{len}-{n}"));
+        let chain: Vec<_> = (1..=len).map(|n| Fixture::init(&dir(n))).collect();
+        let [c] = commits(&chain[len - 1]);
+        for (from, to) in std::iter::once(f).chain(&chain).zip(&chain) {
+            let objects = to.git_dir().join("objects");
+            let text = format!("{}\n", objects.display());
+            from.ref_file("objects/info/alternates", &text);
+        }
+        f.tag("v1", &c);
+        (chain, c)
+    }
+
+    /// D667: a checkout with another one's objects (`git clone --shared`).
+    #[test]
+    fn alternates_single() {
+        let f = fixture("alternates");
+        let (chain, c) = alternates_chain(&f, 1);
+        let objects = chain[0].git_dir().join("objects");
+        for text in [
+            format!("{}\n", objects.display()),
+            format!("# x\n\n\"{}\"", objects.display()),
+            "../../../1-1/.git/objects".to_owned(),
+        ] {
+            f.ref_file("objects/info/alternates", &text);
+            assert_eq!(
+                at(f.root(), Some("v1")),
+                found("refs/tags/v1", &c),
+                "{text}"
+            );
+        }
+        cleanup(f);
+    }
+
+    /// D667: the alternates of an alternate are checked like the checkout's.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_alternates_chain() {
+        let f = fixture("fifo-alternates");
+        let (chain, _) = alternates_chain(&f, 2);
+        let last = chain[1].git_dir().join("objects");
+        // `gix` takes a relative path from the checkout's own folder, also in
+        // the file of another one.
+        let relative = f.git_dir().join("objects/x");
+        for (folder, name) in [(&last, last.to_str().unwrap()), (&relative, "x")] {
+            chain[0].ref_file("objects/info/alternates", name);
+            std::fs::create_dir_all(folder.join("info")).unwrap();
+            if fifo(&folder.join("info/alternates")) {
+                assert_eq!(at_in_time(f.root(), "v1"), Err(OPEN), "{name}");
+            }
+        }
+        cleanup(f);
+    }
+
+    /// D667: at most [`ALTERNATES_DEPTH`] alternates in a chain, so a loop
+    /// ends, and [`ALTERNATES_MAX`] in all.
+    #[test]
+    fn hostile_alternates_excess() {
+        let f = fixture("alternates-excess");
+        let (chain, c) = alternates_chain(&f, ALTERNATES_DEPTH);
+        let v1 = found("refs/tags/v1", &c);
+        assert_eq!(at(f.root(), Some("v1")), v1);
+        let objects = |f: &Fixture| format!("{}\n", f.git_dir().join("objects").display());
+        let last = &chain[ALTERNATES_DEPTH - 1];
+        last.ref_file("objects/info/alternates", &objects(&f));
+        assert_eq!(at_in_time(f.root(), "v1"), Err(OPEN), "a loop");
+        alternates_chain(&f, ALTERNATES_DEPTH + 1);
+        assert_eq!(at(f.root(), Some("v1")), Err(OPEN), "one too deep");
+        let many = |n| objects(last).repeat(n);
+        last.ref_file("objects/info/alternates", "");
+        f.tag("v1", &c);
+        f.ref_file("objects/info/alternates", &many(ALTERNATES_MAX));
+        assert_eq!(at(f.root(), Some("v1")), v1);
+        f.ref_file("objects/info/alternates", &many(ALTERNATES_MAX + 1));
+        assert_eq!(at(f.root(), Some("v1")), Err(OPEN), "one too many");
         cleanup(f);
     }
 }

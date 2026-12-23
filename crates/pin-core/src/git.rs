@@ -193,7 +193,8 @@ pub fn linked_git_dirs(
             common: None,
         }));
     };
-    let common = gitdir.join(common.trim());
+    // As git, and `gix`: a leading blank is part of the path (D667).
+    let common = gitdir.join(common.trim_end());
     accept(&trusted, &common)?;
     Ok(Some(Linked {
         gitdir,
@@ -794,6 +795,25 @@ mod tests {
             common: None,
         };
         assert_eq!(dirs(&root.join("sub")), Ok(want));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D667: `commondir` is trimmed at its end only, as git does; a leading
+    /// blank is part of the path.
+    #[test]
+    fn commondir_trimmed_at_its_end() {
+        let root = tmp("commondir-trim");
+        write(&root.join("wt/.git"), "gitdir: ../own\n");
+        let own = root.join("wt/../own");
+        for (text, want) in [
+            ("../main/.git \t\r\n", "../main/.git"),
+            (" ../main/.git\n", " ../main/.git"),
+            (" /main/.git\n", " /main/.git"),
+        ] {
+            write(&own.join("commondir"), text);
+            let common = dirs(&root.join("wt")).unwrap().common;
+            assert_eq!(common, Some(own.join(want)), "{text:?}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
