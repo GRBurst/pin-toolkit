@@ -22,20 +22,22 @@ Main's brief (2026-12-10, `plan-v1e2-outline`):
 - `gix` vs shell-out: owner question only if needed (§L L1); both options stay cheap to switch (D642).
 
 Branch and review status:
-- Branch `v1e2a`, worktree `/home/pallon/projects/pin-ci-images/.worktrees/v1e2a`, from `main` after V1e-1c's merge.
-  **BA = that merge commit, named at T0** (never `merge-base`, D343). Planned against `4728b9ed`; T0 corrects §A.2.
-- Review dir `$RD = /home/pallon/projects/pin-ci-images/.superpowers/sdd/<T0 date>-v1e2a/` (not committed).
+- Branch `v1e2a`, worktree `/home/pallon/projects/pin-toolkit/.worktrees/v1e2a`, from `main` after V1e-1c's merge.
+  **BA = `d204f365`** (main, T0; never `merge-base`, D343). Planned against `4728b9ed`; T0 corrected §A.2.
+- Review dir `$RD = /home/pallon/projects/pin-toolkit/.superpowers/sdd/2026-12-23-v1e2a/` (not committed).
 - Plan review: done (`review-v1e2a-plan`, `.superpowers/sdd/2026-12-10-v1e2/plan-review.md`, approve-with-fixes);
   every finding applied in rev. 2 (§P, D660–D666).
 
 Invariants (as V1e-1c §Invariants, with these values):
-- GATE: `cd <wt> && export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/home/pallon/projects/pin-ci-images/.worktrees/.target-<name> CARGO_HOME=/home/pallon/projects/pin-ci-images/.cargo-home PATH=/nix/store/3f0kf75lwkxwi4ikm8fn95aqjmjb91vg-rust-1.95.0/bin:$PATH && bash scripts/gate.sh`,
-  `<name>` = `v1e2a` (serial) or `v1e2a-<lane>`. NIX: `XDG_CACHE_HOME=/home/pallon/projects/pin-ci-images/.tmp/nixcache bash scripts/nix-check.sh --fallback`
-  (includes the `deny` flake check, `nix/checks.nix:394`). STATIC: `XDG_CACHE_HOME=… nix build .#pin-toolkit-static --no-link`
+- GATE: `cd <wt> && source /home/pallon/projects/pin-toolkit/.tmp/env.sh && export CARGO_TARGET_DIR=/home/pallon/projects/pin-toolkit/.worktrees/.target-<name> && bash scripts/gate.sh`,
+  `<name>` = `v1e2a` (serial) or `v1e2a-<lane>`. `env.sh` sets the toolchain (rustc 1.99.1, the flake's; the planned
+  1.95.0 store path is gone), `CARGO_INCREMENTAL=0`, `CARGO_HOME` and `XDG_CACHE_HOME`; every cargo and nix command below
+  runs after it. NIX: `bash scripts/nix-check.sh --fallback`
+  (includes the `deny` flake check, `nix/checks.nix:394`). STATIC: `nix build .#pin-toolkit-static --no-link`
   (`flake.nix:22`). DENY: `nix develop -c cargo deny check bans licenses sources` (devShell has `cargo-deny`,
   `flake.nix:42`; offline: `advisories` needs the network and is left to CI, review L6).
 - **Disk** (81 GB free at planning; a target is 20–40 GB): at most **two** targets at once. The serial target is deleted
-  before each Fork and rebuilt after the Join; before a Fork `df --output=avail -BG /home/pallon/projects/pin-ci-images | tail -1`
+  before each Fork and rebuilt after the Join; before a Fork `df --output=avail -BG /home/pallon/projects/pin-toolkit | tail -1`
   must show ≥ 45 GB per lane opened. STATIC uses `/nix/store` only (no target).
 - TC `<f>` = `cargo test -p pin-core --all-features -- <f> && cargo clippy -p pin-core --all-targets --all-features -- -D warnings`;
   TG, TT as V1e-1b (pin-gitlab-ci, pin-toolkit; `INSTA_UPDATE=no`). One commit per task, `git -c commit.gpgsign=false commit`,
@@ -70,13 +72,13 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial; worktree `v1e2a`; target `.target-v1e2a`)
 
-- [ ] V1e2a.T0: Base and inventory. Record BA (main after V1e-1c's merge); GATE and NIX at BA into `$RD/base.md`; run every
+- [x] V1e2a.T0: Base and inventory. Record BA (main after V1e-1c's merge); GATE and NIX at BA into `$RD/base.md`; run every
   §A.3 grep and correct §A.2 in place, ending with a line starting `A.2 verified at BA (`; list every existing test or
   fixture where a run repository or a child of a listed group folder has an origin some include of the run names
   (`support::origin(` calls, group fixtures): expected none; each found one joins SNAP0's list with its expected change;
   count `EffSources {` and `ProjectEnv {` literals without `..` (each joins T1/T2's `files:`); run
   `grep -rn 'LOCAL_LATER\|not read in this version' crates` and confirm its hits are exactly T17's permitted changes
-  (D661; another hit joins T17's list before T17 starts); record the current `gix` release, its MSRV (≤ 1.95), whether
+  (D661; another hit joins T17's list before T17 starts); record the current `gix` release, its MSRV (≤ the toolchain's 1.99.1), whether
   it has the config keys `core.useReplaceRefs` and `gitoxide.objects.allocLimit` (D664), free disk, and the release
   binary size at BA (`cargo build --release -p pin-toolkit`, stripped; T37's baseline). No production code.
   files: docs/plans/v1e2a-local-sources.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e2a-local-sources.md` · depends: —
@@ -574,9 +576,9 @@ the working tree (VD57). A checkout qualifies only when it is a checkout of that
 a listed trusted folder (VD49). A file read from a checkout keeps that checkout's origin host as its file host (VD59 rev.
 5), so a repository cannot choose where nested addresses go. All of this is offline: no switch (VD66).
 
-**A.2 Touch points at `4728b9ed`** (T0 corrects at BA).
-- pin-core `src/git.rs`: `Refused` l.85 (matched exhaustively at `pin-toolkit/src/ignore_files.rs:290` and
-  `policy/own_path.rs:378`), `origin` l.119 (trusted closure, D182), `linked_git_dirs` l.168 (`None` for a `.git`
+**A.2 Touch points at BA `d204f365`** (corrected by T0).
+- pin-core `src/git.rs`: `Refused` l.85 (matched exhaustively at `pin-toolkit/src/ignore_files.rs:290`;
+  listed in the test table `pin-core/src/policy/own_path.rs:378`), `origin` l.119 (trusted closure, D182), `linked_git_dirs` l.168 (`None` for a `.git`
   directory, l.170), `read_capped` l.208 (private; refuses FIFOs, devices, > `GIT_FILE_CAP`), `origin_url` l.260, tests
   l.291 (`mkfifo` l.605); `GIT_FILE_CAP` l.107; Files API cap `gitlab/files_api.rs` `MAX_FILE` l.10 (1 MiB).
 - `src/follow.rs`: `Slot` l.62, `Source` l.69 (`Local { path }` l.71), `SourceEntry` l.77, `Sources` l.87, `entry` l.105,
@@ -607,8 +609,25 @@ a listed trusted folder (VD49). A file read from a checkout keeps that checkout'
   `vd74_notes_name_entry_only` l.526 (case l.570–575), `global_local_path_noted_not_read` l.948 (doc l.942);
   `tests/group_config.rs` `group_sources_entries` l.798 (doc l.794, assert l.832); `tests/sources_guard.rs`
   `guard_sources_note_no_followed_spelling` l.573 (case l.596); V1e-1c `tests/anyway_residuals.rs`
-  `local_reason_is_no_local_copy` (not yet on `v1e1c` at planning; T0 finds it at BA).
+  `local_reason_is_no_local_copy` l.394 (note l.450).
+- group files: `[plugins.gitlab-ci.sources]` is parsed by `config/repo.rs` `parse_as(FileKind::Group)` (l.452), not by
+  `config/group.rs` (no `sources` there); `config/mod.rs` `group_layers` l.1891 opens the files and pushes the layers.
 - `deny.toml` l.12; `flake.nix` l.22 (`pin-toolkit-static`), l.42 (devShell `cargo-deny`); `nix/checks.nix` l.394 (`deny`).
+- T0 inventory: literals without `..`: `ProjectEnv` one (`project_env.rs:31`), `EffSources` none. `LOCAL_LATER` hits =
+  T17's list exactly. SNAP0's list stays empty. Three tests run in a repository whose origin one of their includes
+  names: `tests/own_path.rs` `remote_read_hosts` l.459 (`a/p` on `gitlab.gnome.org`), `tests/policy.rs`
+  `ours_gitlab_server_and_additions_run` (l.360–369, `a/p` on `git.other.example`) and the ignored `tests/live.rs`
+  `live_follow_api` l.175. Their `.git` holds only a `config` (no `HEAD`), so from T18 on the copy is `cannot be
+  opened`: a `verbose` note (D662) and the `<local>` of a reason, neither asserted there; no expected change.
+- T0 toolchain: rustc 1.99.1 (the flake's nixpkgs), not 1.95; no `rust-version`, toolchain file or flake pin names 1.95.
+- T0 `gix`: current release 0.91.0, MSRV 1.95 (0.90.0: 1.88); has `core.useReplaceRefs` and
+  `gitoxide.objects.allocLimit`, both accepted as `config_overrides` of `Options::isolated()`; `default-features =
+  false, features = ["sha1"]` builds, 73 crates not yet in `Cargo.lock` (Linux); `Zlib` is needed by `zlib-rs` and
+  `foldhash`, no other new licence.
+- T0 baseline: GATE at BA green (3487 tests); release binary at BA 12 884 344 bytes stripped (T37's baseline; 16 588 616
+  as built), rustc 1.99.1; 123 GB free with the serial target built.
+
+A.2 verified at BA (`d204f365`, 2026-12-23).
 
 **A.3 Greps T0 runs** (each must hit): `grep -n 'return passed(LOCAL_LATER)' crates/pin-core/src/follow.rs`;
 `grep -n 'pub group_dirs' crates/pin-core/src/plugin.rs`; `grep -n 'pub fn linked_git_dirs' crates/pin-core/src/git.rs`;
@@ -616,8 +635,8 @@ a listed trusted folder (VD49). A file read from a checkout keeps that checkout'
 `grep -n 'pub trusted_groups: Vec<PathBuf>' crates/pin-toolkit/src/config/mod.rs`; `grep -n 'project_env::build(' crates/pin-toolkit/src/lib.rs`;
 `grep -n 'pub struct EffSources' crates/pin-toolkit/src/config/mod.rs`; `grep -n 'Local(String)' crates/pin-toolkit/src/config/value.rs`;
 `grep -n 'fn global_local_path_noted_not_read' crates/pin-toolkit/tests/sources_config.rs`; `grep -n 'allow = ' deny.toml`;
-`grep -n 'pin-toolkit-static' flake.nix`; `grep -rn 'sources' crates/pin-toolkit/src/config/group.rs` (where the group
-schema reads `[plugins.gitlab-ci.sources]`; T10's file); `grep -rn 'gix' Cargo.lock` (expected: none); `grep -rn 'LOCAL_LATER\|not read in this version' crates` (expected:
+`grep -n 'pin-toolkit-static' flake.nix`; `grep -n 'sources_table' crates/pin-toolkit/src/config/repo.rs` (where the
+group schema reads `[plugins.gitlab-ci.sources]`; `config/group.rs` has no hit at BA); `grep -rn 'gix' Cargo.lock` (expected: none); `grep -rn 'LOCAL_LATER\|not read in this version' crates` (expected:
 exactly the A.2 list of T17's permitted changes plus `follow.rs`'s const and arm; review H2); `grep -n
 'templates/{name}/template.yml' crates/pin-gitlab-ci/src/pipeline/include.rs` (D660); `grep -n 'starts_with("HTTP 404")'
 crates/pin-core/src/run/pass/follow.rs` (D660); `grep -n 'Root,' crates/pin-toolkit/src/config/mod.rs` (T11's
