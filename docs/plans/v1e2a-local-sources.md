@@ -206,7 +206,7 @@ Acceptance:
   `locate_tree_entry_refused`, `locate_blob_cap_by_header`, `locate_broken_tree_is_unusable`, `locate_tree_cap`; the
   file's own blob and tree in `unusable_missing_blob_partial`. Size ≈ 50.
   files: crates/pin-core/src/git/read_at.rs · verify: TC locate_ && TC unusable_ && OPT0 · check: `grep -q 'fn locate_symlink_entry_refused' crates/pin-core/src/git/read_at.rs` · depends: T7b
-- [ ] V1e2a.T8b: The blob's text (split from T8 for size; D641, D645; VD57). `blob` checks the blob's header again
+- [x] V1e2a.T8b: The blob's text (split from T8 for size; D641, D645; VD57). `blob` checks the blob's header again
   (≤ `BLOB_CAP`), decodes it, UTF-8 or `NotUtf8`. `read_at` = `open` + `locate` + `blob`; its id is the commit. RED:
   `blob_not_utf8`, `blob_checks_again`, property `read_at_ignores_working_tree` (∀ edits to the working file and the
   index: the text equals the committed blob). Planted: read the working file when the tree lookup fails →

@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 #[cfg(feature = "local")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "local")]
+use std::sync::Arc;
 
 #[cfg(feature = "local")]
 use gix::{
@@ -236,6 +238,31 @@ fn names(path: &str) -> Option<(&str, Vec<&str>)> {
         return None;
     }
     names.pop().map(|file| (file, names))
+}
+
+/// The text of a file found by [`locate`] in the same repository.
+#[cfg(feature = "local")]
+pub fn blob(r: &Repo, l: &Located) -> Result<Arc<str>, GitReadError> {
+    let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
+    let objects = r.repo.to_thread_local();
+    r.blob_size(&objects, id)?;
+    let blob = objects.find_blob(id).map_err(|_| OPEN)?;
+    let text = std::str::from_utf8(&blob.data);
+    text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
+}
+
+/// The commit and the text of the file `path` at `git_ref` in the checkout
+/// `dir`: [`open`], [`locate`], [`blob`].
+#[cfg(feature = "local")]
+pub fn read_at(
+    dir: &Path,
+    git_ref: Option<&str>,
+    path: &str,
+) -> Result<(String, Arc<str>), GitReadError> {
+    let r = open(dir)?;
+    let l = locate(&r, git_ref, path)?;
+    let text = blob(&r, &l)?;
+    Ok((l.commit, text))
 }
 
 /// `git_ref` can name a tag or a branch (D644). The rest of git's rules for
@@ -1533,5 +1560,98 @@ mod locate_tests {
         assert_eq!(blob_at(&f, &format!("fits/{last}")), Ok((file, 5)));
         assert_eq!(blob_at(&f, &format!("over/{last}")), Err(OPEN));
         cleanup(f);
+    }
+
+    /// `blob` does not rely on `locate` having looked: the [`Located`] may be
+    /// of another repository, or made up.
+    #[test]
+    fn blob_checks_again() {
+        let f = fixture("blob-again");
+        let full = "x".repeat(BLOB_CAP as usize);
+        f.tag("v1", &f.commit(&[(FILE, &full)]));
+        let r = open(f.root()).unwrap();
+        let l = locate(&r, Some("v1"), FILE).unwrap();
+        let len = |l: &Located| blob(&r, l).map(|text| text.len());
+        assert_eq!(len(&l), Ok(BLOB_CAP as usize));
+        let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor: false });
+        for (id, want) in [
+            (f.blob(full + "x"), GitReadError::TooLarge),
+            (l.commit.clone(), OPEN),
+            ("1".repeat(40), lacks),
+            ("x".to_owned(), OPEN),
+        ] {
+            let l = Located {
+                blob: id,
+                ..l.clone()
+            };
+            assert_eq!(len(&l), Err(want), "{}", l.blob);
+        }
+        cleanup(f);
+    }
+
+    /// VD54: the text as committed, or none.
+    #[test]
+    fn blob_not_utf8() {
+        let f = fixture("utf8");
+        let texts: [(&[u8], _); 4] = [
+            (b"a: \xc3\xa9\r\n", Ok("a: \u{e9}\r\n".into())),
+            (b"", Ok("".into())),
+            (b"a: \xe9\n", Err(GitReadError::NotUtf8)),
+            (b"a: \xc3", Err(GitReadError::NotUtf8)),
+        ];
+        for (n, (bytes, want)) in texts.into_iter().enumerate() {
+            let tree = f.tree(&[(FILE, Mode::File, &f.blob(bytes))]);
+            let commit = f.commit_tree(&tree);
+            f.tag(&n.to_string(), &commit);
+            let got = read_at(f.root(), Some(&n.to_string()), FILE);
+            assert_eq!(got, want.map(|text| (commit, text)), "{bytes:?}");
+        }
+        cleanup(f);
+    }
+
+    /// Property (VD57, S1): whatever the working tree and the index hold, a
+    /// read gives what is committed at the ref.
+    #[test]
+    fn read_at_ignores_working_tree() {
+        type Edit = fn(&Path);
+        let edits: [(&str, Edit); 5] = [
+            ("untouched", |_| {}),
+            ("edited", |p| std::fs::write(p, "edited: 1\n").unwrap()),
+            ("emptied", |p| std::fs::write(p, "").unwrap()),
+            ("deleted", |p| std::fs::remove_file(p).unwrap()),
+            ("a folder", |p| {
+                std::fs::remove_file(p).unwrap();
+                std::fs::create_dir(p).unwrap();
+            }),
+        ];
+        // None, no index at all, an empty one (its checksum is not looked at).
+        let empty = [&b"DIRC\0\0\0\x02\0\0\0\0"[..], &[0; 20]].concat();
+        for (n, index) in [None, Some(b"x".to_vec()), Some(empty)].iter().enumerate() {
+            for (edit, make) in edits {
+                let f = fixture(&format!("tree-{n}"));
+                let old = f.commit(&[(FILE, "old: 1\n")]);
+                let new = f.commit(&[(FILE, "new: 1\n"), ("ci/b.yml", "")]);
+                f.tag("old", &old);
+                f.branch("main", &new);
+                for path in [FILE, "ci/b.yml", "ci/new.yml"] {
+                    f.working_file(path, "checked: out\n");
+                    make(&f.root().join(path));
+                }
+                if let Some(index) = index {
+                    std::fs::write(f.git_dir().join("index"), index).unwrap();
+                }
+                for (git_ref, path, want) in [
+                    ("old", FILE, Ok((old.clone(), "old: 1\n".into()))),
+                    ("main", FILE, Ok((new.clone(), "new: 1\n".into()))),
+                    ("main", "ci/b.yml", Ok((new.clone(), "".into()))),
+                    ("old", "ci/b.yml", Err(NO_FILE)),
+                    ("main", "ci/new.yml", Err(NO_FILE)),
+                ] {
+                    let got = read_at(f.root(), Some(git_ref), path);
+                    assert_eq!(got, want, "{edit}, index {n}: {git_ref} {path}");
+                }
+                cleanup(f);
+            }
+        }
     }
 }
