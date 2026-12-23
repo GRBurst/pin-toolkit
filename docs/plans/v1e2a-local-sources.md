@@ -145,7 +145,7 @@ Acceptance:
 
 ### Lane G — reading git objects (`.worktrees/v1e2a-g`; ∥ O; T4–T9; legs G1 T4–T6, G2 T7–T9)
 
-- [ ] V1e2a.T4: Fixture builder (D659; §G.1). `pin_core::test_support::repo` (feature `test-support` + `local`):
+- [x] V1e2a.T4: Fixture builder (D659; §G.1). `pin_core::test_support::repo` (feature `test-support` + `local`):
   `Repo::init(dir)`, `blob`, `tree`, `commit`, `tag` (lightweight, annotated, tag-of-tag), `branch`, `remote_ref`,
   `origin_head(symref)`, `pack_refs`, `config(section.key, value)`, `remove_object`, `worktree(dir)` (a `.git` file with
   `gitdir:` and `commondir`), `origin(url)`, `working_file` (an uncommitted file), `replace(from, to)`
