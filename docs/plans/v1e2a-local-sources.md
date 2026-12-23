@@ -230,7 +230,7 @@ Lane G ends with TC ''.
 
 ### Lane O — discovery and ownership in the toolkit (`.worktrees/v1e2a-o`; ∥ G; T10–T15; legs O1 T10–T12, O2 T13–T15)
 
-- [ ] V1e2a.T10: `sources` local path base (D649 rev. 2; V §9 l.2116; review M5). `local_dir`: absolute as written;
+- [x] V1e2a.T10: `sources` local path base (D649 rev. 2; V §9 l.2116; review M5). `local_dir`: absolute as written;
   `~/…` against the canonical `$HOME` (`group::canonical_home`, as `trusted-groups`); else joined to `base` and
   normalised lexically (`.` dropped, `..` pops one component, as `cd -L`; no I/O). `base` = the lexical parent of the
   path the loader opened (the global file: `config::global_path` l.896, `--global-config`, `PIN_TOOLKIT_GLOBAL_CONFIG`,
@@ -242,7 +242,7 @@ Lane G ends with TC ''.
   (the global `config.toml` a symlink into a `store/` folder under `.tmp`, and a variant whose config folder is the
   link: `"../ci-lib"` resolves beside the link, never under `store/`). Stub: T2's. Planted: canonicalise `base` →
   `sources_base_symlinked_global_file` red. Size ≈ 40.
-  files: crates/pin-toolkit/src/config/{value.rs,mod.rs,global.rs,group.rs} · verify: TT local_dir && TT sources_base && OPT0 · check: `grep -q 'fn sources_base_nearest_group_wins' crates/pin-toolkit/src/config/mod.rs` · depends: T2
+  files: crates/pin-toolkit/src/config/{value.rs,mod.rs} · verify: TT local_dir && TT sources_base && OPT0 · check: `grep -q 'fn sources_base_nearest_group_wins' crates/pin-toolkit/src/config/mod.rs` · depends: T2
 - [ ] V1e2a.T11: Ownership (D648; VD49, D182). `local::owned(p, dir)`: the directory entry, its `.git` entry and, behind
   a `.git` file, the gitdir and common dir (`git::git_dirs(dir, |d| config::git_trusted(p, d))`, T1c; any `NoGitDirs`
   but `Missing` → not owned) all pass `config::git_trusted` (current user or root, D182 kept, main 2026-12-10;

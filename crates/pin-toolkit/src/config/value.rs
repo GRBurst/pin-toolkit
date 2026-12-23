@@ -235,11 +235,18 @@ pub fn source_value(name: &str, v: &str) -> Result<SourceValue, String> {
     }
 }
 
-/// The folder a `sources` local path `written` names (D649): `base` is the
-/// folder of the file that sets it, `home` the canonical `$HOME`.
+/// The folder a `sources` local path `written` names (D649): absolute as
+/// written; `~/…` in `home` (the canonical `$HOME`), as `trusted-groups`;
+/// else relative to `base`, the folder of the file that sets it as opened,
+/// normalised lexically (`..` drops one component, as `cd -L`). No I/O.
 pub fn local_dir(written: &str, base: &Path, home: Option<&Path>) -> PathBuf {
-    let _ = (written, home); // build-up: V1e2a.T2
-    base.to_path_buf()
+    if let (Some(rest), Some(home)) = (written.strip_prefix("~/"), home) {
+        return home.join(rest);
+    }
+    if Path::new(written).is_absolute() {
+        return PathBuf::from(written);
+    }
+    crate::walk::normalize(&base.join(written))
 }
 
 /// `plugins.gitlab-ci.sources."<key>"` as a message names an entry: the
@@ -451,6 +458,39 @@ mod tests {
     }
 
     const N: &str = "PIN_TOOLKIT_X";
+
+    /// V1e2a.T10 (D649): absolute as written, `~/` against `$HOME`, else
+    /// joined to the config file's folder and normalised without I/O, `..`
+    /// taking one component off (as `cd -L`), at the root none.
+    #[test]
+    fn local_dir_forms() {
+        let base = Path::new("/w/cfg/pin");
+        let home = Some(Path::new("/home/u"));
+        let rows = [
+            ("/srv/x", "/srv/x"),
+            ("~/x", "/home/u/x"),
+            ("~/x/y", "/home/u/x/y"),
+            ("x", "/w/cfg/pin/x"),
+            ("../x", "/w/cfg/x"),
+            ("x/./y", "/w/cfg/pin/x/y"),
+            ("a/../../x", "/w/cfg/x"),
+            ("../../../../x", "/x"),
+            (".", "/w/cfg/pin"),
+            ("..", "/w/cfg"),
+            // Only `~/` is `$HOME`, as in `trusted-groups`.
+            ("~", "/w/cfg/pin/~"),
+            ("~v/x", "/w/cfg/pin/~v/x"),
+        ];
+        for (written, want) in rows {
+            let got = local_dir(written, base, home);
+            assert_eq!(got.to_str(), Some(want), "{written}");
+        }
+        // The base as opened may hold `..` (`--global-config ../g.toml`).
+        let got = local_dir("../x", Path::new("/w/a/../cfg"), home);
+        assert_eq!(got.to_str(), Some("/w/x"));
+        let got = local_dir("~/x", base, None);
+        assert_eq!(got.to_str(), Some("/w/cfg/pin/~/x"), "no $HOME");
+    }
 
     /// Every rejection names `N` and never the value.
     fn rejected<T: std::fmt::Debug>(r: Result<T, String>, v: &str, want: &str) {
