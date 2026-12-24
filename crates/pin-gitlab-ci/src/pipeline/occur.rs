@@ -10,7 +10,7 @@ use pin_core::origin::{Composed, DefId, Definition, FileId, Leaf, Occurrence, Si
 use pin_core::plugin::ImagePaths;
 
 use super::entries::{EntryUse, entry_uses};
-use super::load::FileModel;
+use super::load::{FileModel, RefTag};
 use super::structure::{KEYWORDS, bases, dig, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
@@ -515,30 +515,17 @@ pub(super) type RefRead = ((FileId, usize), (FileId, usize), String);
 /// each site with its first reader by `(file, offset)`. Each node is walked
 /// once per kind of position (as `alias_reads`), not once per reference.
 pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> Vec<RefRead> {
-    let mut tags = Vec::new();
-    for m in models {
-        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
-            // H2 (T22): also at the paths aliases copy a tag to.
-            Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
-                if let Tree::Tagged {
-                    tag, args, span, ..
-                } = t
-                    && tag == "!reference"
-                {
-                    let path = open(path).unwrap_or(vec![Seg::Item]);
-                    tags.push(((m.id, span.start), m, path, args));
-                }
-            });
-        }
-    }
+    let mut tags: Vec<_> = (models.iter())
+        .flat_map(|m| m.facts.tags.iter().map(move |t| ((m.id, t.at), m, t)))
+        .collect();
     tags.sort_by_key(|t| t.0);
     let (mut seen, mut claimed, mut lines) = (HashSet::new(), HashSet::new(), HashMap::new());
     let mut out = Vec::new();
-    for (by, m, mut path, args) in tags {
-        let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
-        let Some(target) = dig(cfg, &args) else {
+    for (by, m, tag) in tags {
+        let Some(target) = dig(cfg, &tag.args) else {
             continue;
         };
+        let mut path: Vec<Seg<'a>> = tag.path.clone();
         let mut sites = Vec::new();
         read_value(target, &mut path, &mut seen, &mut |s| {
             let site = (s.site.file, s.site.span.start);
@@ -571,31 +558,74 @@ pub(super) fn reference_bindings(
             break; // every use fails anyway
         }
         let (mut seen, mut scalars) = (HashSet::new(), 0);
-        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
-            visit(root, &mut Vec::new(), false, &mut |t, _| {
-                let Tree::Tagged { tag, args, .. } = t else {
-                    return;
-                };
-                if tag != "!reference" {
-                    return;
-                }
-                let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
-                let Some(target) = dig(cfg, &args) else {
-                    return;
-                };
-                // Below `variables`, no position is a use: every scalar.
-                let mut at = vec![Seg::Key("variables")];
-                read_value(target, &mut at, &mut seen, &mut |s| {
-                    scalars += 1;
-                    let by = out.entry((s.site.file, s.site.span.start));
-                    let by = by.or_insert(Some(m.id));
-                    *by = by.filter(|f| *f == m.id);
-                });
+        for args in &m.facts.own_tags {
+            let Some(target) = dig(cfg, args) else {
+                continue;
+            };
+            // Below `variables`, no position is a use: every scalar.
+            let mut at = vec![Seg::Key("variables")];
+            read_value(target, &mut at, &mut seen, &mut |s| {
+                scalars += 1;
+                let by = out.entry((s.site.file, s.site.span.start));
+                let by = by.or_insert(Some(m.id));
+                *by = by.filter(|f| *f == m.id);
             });
         }
         budget::spend(seen.len() + scalars);
     }
     out
+}
+
+/// The `!reference` tags of a file: at each path they are read at, those its
+/// aliases copy them to included (H2, T22; for [`reference_reads`]), and the
+/// arguments of each once, at its own place (for [`reference_bindings`]).
+pub(super) fn reference_facts(docs: &[Doc]) -> (Vec<RefTag>, Vec<Rc<[String]>>) {
+    let (mut tags, mut own) = (Vec::new(), Vec::new());
+    // One copy of each tag's arguments, by its offset.
+    let mut words: HashMap<usize, Rc<[String]>> = HashMap::new();
+    let mut args_of = move |t: &Tree| match t {
+        Tree::Tagged {
+            tag, args, span, ..
+        } if tag == "!reference" => {
+            let copy = || args.iter().map(|w| w.value.clone()).collect();
+            Some((
+                span.start,
+                Rc::clone(words.entry(span.start).or_insert_with(copy)),
+            ))
+        }
+        _ => None,
+    };
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        visit(root, &mut Vec::new(), false, &mut |t, _| {
+            own.extend(args_of(t).map(|(_, args)| args));
+        });
+        Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
+            if let Some((at, args)) = args_of(t) {
+                let path = open(path).unwrap_or(vec![Seg::Item]);
+                let path = path.into_iter().map(lasting).collect();
+                tags.push(RefTag { at, path, args });
+            }
+        });
+    }
+    (tags, own)
+}
+
+/// `seg` without the tree's lifetime: an [`open`] path holds no other key than
+/// these and the blanked job key ([`at_use`]).
+fn lasting(seg: Seg) -> Seg<'static> {
+    const KEYS: [&str; 7] = [
+        "include",
+        "image",
+        "name",
+        "services",
+        "component",
+        "project",
+        "ref",
+    ];
+    match seg {
+        Seg::Item => Seg::Item,
+        Seg::Key(k) => Seg::Key(KEYS.into_iter().find(|s| *s == k).unwrap_or("")),
+    }
 }
 
 /// `f` on every scalar of `v` (read at `path`) that is not at a use position;
@@ -662,8 +692,8 @@ fn entry_path(path: &[Seg]) -> bool {
 }
 
 /// A step of a path in a file's tree.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Seg<'t> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Seg<'t> {
     Key(&'t str),
     Item,
 }
@@ -1902,6 +1932,46 @@ mod tests {
                 row("TAG", 8, 5, "include inputs")
             ]
         );
+    }
+
+    /// D629: a `RefTag`'s path borrows nothing, so every [`open`] path keeps
+    /// its segments without the tree (all paths of ≤ 4 steps).
+    #[test]
+    fn lasting_keeps_every_open_path() {
+        let steps = [
+            "job",
+            "include",
+            "image",
+            "name",
+            "services",
+            "component",
+            "project",
+            "ref",
+            "variables",
+        ];
+        let steps: Vec<Seg<'static>> = (steps.into_iter().map(Seg::Key))
+            .chain([Seg::Item])
+            .collect();
+        let mut paths: Vec<Vec<Seg<'static>>> = vec![Vec::new()];
+        let mut done = 0;
+        for _ in 0..4 {
+            let end = paths.len();
+            for i in done..end {
+                for &step in &steps {
+                    let mut longer = paths[i].clone();
+                    longer.push(step);
+                    paths.push(longer);
+                }
+            }
+            done = end;
+        }
+        let mut forms = HashSet::new();
+        for open in paths.iter().filter_map(|p| open(p)) {
+            let kept: Vec<Seg<'static>> = open.iter().map(|s| lasting(*s)).collect();
+            assert_eq!(kept, open);
+            forms.insert(open);
+        }
+        assert_eq!(forms.len(), 15, "{forms:?}");
     }
 
     #[test]

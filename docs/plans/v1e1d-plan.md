@@ -233,7 +233,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   before `load`, since the walk runs there. Planted: drop the `direct` clause → `include_entry_alias_reads_its_anchor` red.
   Size ≈ 25.
   files: crates/pin-gitlab-ci/src/pipeline/{load.rs,occur.rs,mod.rs} · verify: TG alias && TG scan_budget && OPT0 · check: `grep -q 'alias_reads: Vec<(usize, usize)>' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T15
-- [ ] V1e1d.T17: Facts, part 4: `!reference` tags. `Facts.tags: Vec<RefTag>` (offset, canonical open path of `Seg<'static>`,
+- [x] V1e1d.T17: Facts, part 4: `!reference` tags. `Facts.tags: Vec<RefTag>` (offset, canonical open path of `Seg<'static>`,
   arguments), from `Deep::visit`, and `Facts.own_tags` (arguments only), from `visit`; `reference_reads` and
   `reference_bindings` read them. The open path has 15 forms (`at_use`), so it borrows nothing from the tree. RED:
   `reference_facts_equal_the_walk`. Permitted change: `reference_read_scan_budget` as in T16. Planted: `own_tags` from

@@ -2237,12 +2237,12 @@ mod tests {
             .map(|i| format!("j{i}: {{script: !reference [.t]}}\n"))
             .collect();
         let files = MemFiles::new().run(MAIN, &format!(".t: {{{map}}}\n{refs}"));
+        value::steps::budget(4 * (n + n));
         let m = Loader::new(&files).load(MAIN).expect("loads");
         let Some(Value::Map(config)) = &m.config else {
             panic!("no config")
         };
         let (cfg, _) = resolve_reached(config);
-        value::steps::budget(4 * (n + n));
         assert_eq!(occur::reference_reads(&cfg, &[m]).len(), n);
     }
 

@@ -13,7 +13,7 @@ use pin_core::yaml::Doc;
 use super::budget;
 use super::entries::{EntryUse, entry_uses};
 use super::include::config_doc;
-use super::occur::alias_facts;
+use super::occur::{Seg, alias_facts, reference_facts};
 use super::uses::{declared_images, file_targets};
 use super::value::{Scalar, Value, file_value, file_value_checked, too_deep_msg};
 
@@ -27,10 +27,22 @@ pub(crate) struct FileModel {
     #[allow(dead_code)] // V1d: the run-time and claim paths read it
     pub in_run: bool,
     pub text: Arc<str>,
+    #[allow(dead_code)] // build-up: V1e1d.T18 (D337)
     pub docs: Vec<Doc>,
     pub config_index: Option<usize>,
     pub config: Option<Value>,
     pub facts: Facts,
+}
+
+/// A `!reference` tag of a file, at a path its readers may start at (D629).
+#[derive(Debug)]
+pub(crate) struct RefTag {
+    /// The offset of the tag in the file.
+    pub at: usize,
+    /// Where it is read, its job key blanked (`occur::open`), or an item of a
+    /// list where no use can be below it.
+    pub path: Vec<Seg<'static>>,
+    pub args: Rc<[String]>,
 }
 
 /// What later steps read from a file's YAML tree, taken while it is alive
@@ -46,6 +58,10 @@ pub(crate) struct Facts {
     pub others: Vec<(usize, Vec<EntryUse>)>,
     /// [`alias_facts`].
     pub alias_reads: Vec<(usize, usize)>,
+    /// [`reference_facts`]: also where an alias copies a tag to.
+    pub tags: Vec<RefTag>,
+    /// [`reference_facts`]: each tag once, at its own place.
+    pub own_tags: Vec<Rc<[String]>>,
 }
 
 /// Why a file did not load.
@@ -260,6 +276,7 @@ impl<'f> Loader<'f> {
         };
         let (id, display, paths) = (file.id, &file.display, &self.image_paths);
         let others = (0..docs.len()).filter(|&i| Some(i) != config_index);
+        let (tags, own_tags) = reference_facts(&docs);
         let facts = Facts {
             targets: file_targets(id, display, &text, &docs, paths),
             declared: declared_images(id, display, &text, &docs, paths),
@@ -271,6 +288,8 @@ impl<'f> Loader<'f> {
                 })
                 .collect(),
             alias_reads: alias_facts(&text, &docs),
+            tags,
+            own_tags,
         };
         Ok(Rc::new(FileModel {
             id: file.id,
@@ -346,6 +365,21 @@ mod tests {
         parity_models(|shape, m, _| {
             let walked = alias_facts(&m.text, &tree_of(m));
             assert_eq!(m.facts.alias_reads, walked, "{shape} {}", m.display);
+        });
+    }
+
+    /// D629: the `!reference` tags taken when a file is read are what the walk
+    /// of its tree finds.
+    #[test]
+    fn reference_facts_equal_the_walk() {
+        parity_models(|shape, m, _| {
+            let walked = reference_facts(&tree_of(m));
+            assert_eq!(
+                format!("{:?}", (&m.facts.tags, &m.facts.own_tags)),
+                format!("{walked:?}"),
+                "{shape} {}",
+                m.display
+            );
         });
     }
 
