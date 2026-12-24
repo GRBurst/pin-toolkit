@@ -197,7 +197,7 @@ Acceptance:
   line byte-identical). **Permitted changes:** that rename; toolkit `s55_variants`, the two-tag
   part (both `pinned`, `# 2.4.1, 2.5.0`). Planted: `after` without the unknown rule → the third red. Size ≈ 35.
   files: crates/pin-core/src/run/pass/route.rs, crates/pin-core/src/run/pass/site_edit.rs, crates/pin-toolkit/tests/variables_anyway.rs · verify: TC route && TC site_edit && TA && OPT0 · check: `grep -q 'fn site_pin_joins_a_record' crates/pin-core/src/run/pass/route.rs` · depends: T11
-- [ ] V1e1d.T13: One comment is written whole or not (D627). A *unit* = the groups of a line whose tags go into its planned
+- [x] V1e1d.T13: One comment is written whole or not (D627). A *unit* = the groups of a line whose tags go into its planned
   comment splice, when there are ≥ 2; `line_record::units(&routed, groups)` takes the units right after `route::edits`, so an
   image refused in routing (escapes, D433) is in none and stops nobody. `site_edit::whole(m, &units)`: a member that lost its
   splices since then drops the others with N2's text, as `stale pin … kept: not written: …` when it replaces a held digest

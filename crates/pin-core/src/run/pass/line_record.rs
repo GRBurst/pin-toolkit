@@ -3,7 +3,7 @@
 //! and what the comment says for each. Reading goes through [`Lines`], so
 //! every reader shares one rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::edit::record_in;
@@ -118,6 +118,11 @@ impl<'f> Lines<'f> {
         self.lines.get(&(at.file, line))
     }
 }
+
+/// The groups whose tags share one planned comment (D627), two or more, by
+/// index into the pass's `GroupPlan`s: written together or not at all
+/// (`site_edit::whole`).
+pub(super) type Unit = BTreeSet<usize>;
 
 /// One slot of a line after the run, for [`after`].
 #[derive(Clone, Copy, Debug, Default)]

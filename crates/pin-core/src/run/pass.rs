@@ -322,7 +322,7 @@ async fn over<'a, P: Plugin>(
         stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &lines, &sem).await;
     let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &lines, &sem).await;
     context.extend(failed.context);
-    let routed = route::edits(
+    let (routed, units) = route::edits(
         p, &project, &parsed, &groups, plans, i.files, &lines, &foreign,
     );
     let mut m = merge::merge(
@@ -330,7 +330,10 @@ async fn over<'a, P: Plugin>(
     );
     merge::guard(&mut m, i.files);
     site_edit::guard(&mut m, &project, &groups, i.files); // step 7 (c)
+    let whole = |m: &mut Merged| site_edit::whole(m, &project, &groups, &units); // D627
+    whole(&mut m);
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
+        whole(m);
         merge::def_pins(m, &project, &states, &groups, failed)
     };
     // L1 (checkpoint 2b): a group's members are its uses, not its leaves;

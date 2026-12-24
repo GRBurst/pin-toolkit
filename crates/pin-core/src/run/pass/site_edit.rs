@@ -10,7 +10,8 @@ use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::{GroupPlan, Merged, Routed, line_end, route};
+use super::line_record::Unit;
+use super::{GroupPlan, Merged, Routed, line_end, route, stale};
 
 /// The pin of a site group and the tag its line's comment gets.
 type Pin = ((FileId, Splice), String);
@@ -155,27 +156,60 @@ fn line_units(m: &mut Merged, groups: &[GroupPlan]) {
         }
     }
     for members in lines.into_values() {
-        let rows = members.iter().map(|&i| &m.routed[i]);
-        let refused = |r: &Routed| r.splices.is_empty().then(|| r.row.clone()).flatten();
-        let first = rows
-            .clone()
-            .find_map(|r| Some((refused(r)?, r.plan.status)));
-        let writes = rows.clone().any(|r| !r.splices.is_empty());
-        let Some((why, status)) = first.filter(|_| writes) else {
+        together(m, &members, |_| None);
+    }
+}
+
+/// D627: the groups of one unit (`route::edits`: their tags share a line's
+/// planned comment) are written together or not at all, re-pins too: when
+/// one lost its splices since, the others drop as [`line_units`] drops the
+/// site groups of a line, a held digest named as stale (D438).
+pub(crate) fn whole<T>(m: &mut Merged, project: &Project<T>, groups: &[GroupPlan], units: &[Unit]) {
+    let routed = m.routed.iter().enumerate();
+    let at: BTreeMap<usize, usize> = routed.map(|(i, r)| (r.group, i)).collect();
+    let held = |r: &Routed| {
+        let rep = groups[r.group].rep?;
+        stale::held(&project.uses[rep], &r.plan)
+    };
+    for unit in units {
+        let members: Vec<usize> = unit.iter().filter_map(|g| at.get(g).copied()).collect();
+        together(m, &members, held);
+    }
+}
+
+/// `members` (indexes into `m.routed`) write together: when one was refused
+/// or dropped, the others that write are dropped with its status and a row
+/// naming it (N2, D496), or as `stale pin … kept` where `held` gives the
+/// digest the plan replaces. Of several the first counts that did not
+/// itself drop with another.
+fn together(m: &mut Merged, members: &[usize], held: impl Fn(&Routed) -> Option<String>) {
+    let rows = members.iter().map(|&i| &m.routed[i]);
+    let refused = |r: &Routed| r.splices.is_empty().then(|| r.row.clone()).flatten();
+    let mut lost = (rows.clone()).filter_map(|r| Some((refused(r)?, r.plan.status)));
+    let own = lost.clone().find(|(why, _)| !why.text.contains(UNIT));
+    let first = own.or_else(|| lost.next());
+    let writes = rows.clone().any(|r| !r.splices.is_empty());
+    let Some((why, status)) = first.filter(|_| writes) else {
+        return;
+    };
+    // D496 (N2): a member that writes says why it is not written; a
+    // refused one keeps its own row and status.
+    let row = Skip::new(why.class, format!("{UNIT} ({})", why.text));
+    let plan = Plan {
+        reason: Some(row.clone()),
+        ..Plan::new(status)
+    };
+    for &i in members {
+        let r = &mut m.routed[i];
+        if r.splices.is_empty() {
             continue;
-        };
-        // D496 (N2): a member that writes says why it is not written; a
-        // refused one keeps its own row and status.
-        let row = Skip::new(why.class, format!("{UNIT} ({})", why.text));
-        let plan = Plan {
-            reason: Some(row.clone()),
-            ..Plan::new(status)
-        };
-        for i in members {
-            let r = &mut m.routed[i];
-            if !r.splices.is_empty() {
-                refuse(r, plan.clone(), row.clone());
+        }
+        match held(r) {
+            Some(held) => {
+                let why = stale::stale_pin(&held, &row.text);
+                refuse(r, Plan::unresolved(why.clone()), why);
             }
+            None => refuse(r, plan.clone(), row.clone()),
         }
     }
 }
@@ -1065,6 +1099,77 @@ pub(super) mod tests {
         assert_eq!(out[0], dropped(0, Plan::skipped, &row));
         assert_eq!(out[1], routed[1]);
         assert_eq!(out[2], routed[2], "another line");
+    }
+
+    /// [`lines`] whose use 1 is a re-pin of `reg/worker:$V@<held>` writing
+    /// its new digest, in one unit with uses 0 and 2, first pins; what
+    /// [`whole`] leaves once the members of `lost` dropped for its reasons.
+    fn unit_after(lost: &[(usize, &Skip)]) -> Vec<Routed> {
+        let held = format!("reg/worker:$V@{}", fake_digest("held"));
+        let text = LINES.replace("reg/worker:$V", &held);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let p = uses_model(
+            &files,
+            &[("V", "\"2.4.1\"")],
+            &["reg/api:$V", &held, "reg/app:$V"],
+        );
+        let first = [0, 2].map(|k| site_group_at(&p, k, Some("2.4.1")));
+        let repin = GroupPlan {
+            anyway: Vec::new(),
+            ..site_group_at(&p, 1, None)
+        };
+        let value = p.uses[1].value.as_ref().unwrap().text();
+        let digest = value.find("sha256:").unwrap()..value.len();
+        let edit = TextEdit {
+            range: digest,
+            with: fake_digest("new"),
+        };
+        let at = end_of(&text, &held);
+        let new = Splice::replace(at - 71, at, fake_digest("new"));
+        let pin = |k: usize, token: &str| writes(k, vec![pin_at(end_of(&text, token))]);
+        let mut routed = vec![
+            pin(0, "reg/api:$V"),
+            writes(1, vec![new]),
+            pin(2, "reg/app:$V"),
+        ];
+        routed[1].plan.edits = vec![edit];
+        for (k, why) in lost {
+            routed[*k] = dropped(*k, Plan::skipped, why);
+        }
+        let per_file = BTreeMap::new();
+        let mut m = Merged { routed, per_file };
+        let [a, b] = first;
+        whole(&mut m, &p, &[a, repin, b], &[Unit::from([0, 1, 2])]);
+        m.routed
+    }
+
+    /// D627: a re-pin that lost its splices takes the first pin of its unit
+    /// with it, with N2's text and its status; it keeps its own row.
+    #[test]
+    fn unit_covers_repins() {
+        let why = Skip::new(ReasonClass::Policy, "policy says no");
+        let out = unit_after(&[(1, &why)]);
+        assert_eq!(out[0], dropped(0, Plan::skipped, &unit_row(&why)));
+        assert_eq!(out[2], dropped(2, Plan::skipped, &unit_row(&why)));
+        assert_eq!(out[1], dropped(1, Plan::skipped, &why));
+    }
+
+    /// D627, D438: a re-pin dropped with its unit keeps a stale pin, and
+    /// its row says so. One already dropped by N2 is not the reason.
+    #[test]
+    fn unit_repin_names_the_stale_pin() {
+        let why = Skip::new(ReasonClass::Policy, "policy says no");
+        let row = |why: &Skip| {
+            let held = fake_digest("held");
+            Skip::new(
+                ReasonClass::Policy,
+                format!("stale pin {} kept: {}", &held[..19], unit_row(why).text),
+            )
+        };
+        let out = unit_after(&[(0, &why)]);
+        assert_eq!(out[1], dropped(1, Plan::unresolved, &row(&why)));
+        let out = unit_after(&[(0, &unit_row(&why)), (2, &why)]);
+        assert_eq!(out[1], dropped(1, Plan::unresolved, &row(&why)));
     }
 
     /// N2: a refused member keeps its own row and status, however many

@@ -11,7 +11,7 @@ use crate::plugin::{Plugin, ProjectFiles};
 use crate::report::{ReasonClass, Skip, Status};
 use crate::text::LineIndex;
 
-use super::line_record::{Line, LinePlace, Lines, Said, Slot, after};
+use super::line_record::{Line, LinePlace, Lines, Said, Slot, Unit, after};
 use super::merge::{in_file, token_after};
 use super::{GroupPlan, Routed, site_edit, stale};
 
@@ -20,7 +20,8 @@ use super::{GroupPlan, Routed, site_edit, stale};
 /// routed through every use of its group, its comment written at the
 /// edit site; a refusal sets the row and plan and keeps no splice (a
 /// re-pin's policy refusal names the stale pin, D438). The comments of
-/// one line are settled last ([`Settle::per_line`]).
+/// one line are settled last ([`Settle::per_line`]), which also says whose
+/// tags share one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn edits<P: Plugin>(
     p: &P,
@@ -31,7 +32,7 @@ pub(crate) fn edits<P: Plugin>(
     files: &dyn ProjectFiles,
     records: &Lines<'_>,
     foreign: &BTreeSet<(FileId, usize)>,
-) -> Vec<Routed> {
+) -> (Vec<Routed>, Vec<Unit>) {
     let mut lines = BTreeMap::new();
     let one = |(group, plan): (usize, Plan)| {
         let gp = &groups[group];
@@ -75,8 +76,8 @@ pub(crate) fn edits<P: Plugin>(
         files,
         records,
     };
-    pass.per_line(&mut out);
-    out.into_iter().map(|(r, _)| r).collect()
+    let units = pass.per_line(&mut out);
+    (out.into_iter().map(|(r, _)| r).collect(), units)
 }
 
 /// What a group writes at the end of its line (§F.6): a comment of its own
@@ -113,8 +114,9 @@ impl<P: Plugin> Settle<'_, P> {
     /// make one comment, written once, whole ([`Settle::comment`]; the first
     /// writer holds it); where it has no safe place they are refused, as is
     /// a first pin whose own token has none. First pins that cannot join, or
-    /// that N2 drops beside a refused one, stop no re-pin.
-    fn per_line(&self, out: &mut [Commented]) {
+    /// that N2 drops beside a refused one, stop no re-pin. The groups whose
+    /// tags make one planned comment are the units.
+    fn per_line(&self, out: &mut [Commented]) -> Vec<Unit> {
         let mut of_use = vec![None; self.project.uses.len()];
         let mut lines: BTreeMap<LinePlace, Vec<usize>> = BTreeMap::new();
         for (k, (r, c)) in out.iter().enumerate() {
@@ -125,12 +127,14 @@ impl<P: Plugin> Settle<'_, P> {
                 lines.entry(place).or_default().push(k);
             }
         }
+        let mut units = Vec::new();
         for members in lines.into_values() {
             let owns = |k: &usize| matches!(out[*k].1, Some(Comment::Own(_)));
             let (own, tags): (Vec<usize>, Vec<usize>) = members.into_iter().partition(owns);
             self.own_comments(out, &own);
-            self.tags(out, &tags, !own.is_empty(), &of_use);
+            units.extend(self.tags(out, &tags, !own.is_empty(), &of_use));
         }
+        units
     }
 
     /// The comments groups own on one line: equal replacements collapse to
@@ -146,14 +150,14 @@ impl<P: Plugin> Settle<'_, P> {
 
     /// The tags of one line's re-pins and first pins as its one comment, no
     /// place for it when it is `owned`; `members` holds the refused first
-    /// pins too.
+    /// pins too. Whose tags share the comment, when it is edited.
     fn tags(
         &self,
         out: &mut [Commented],
         members: &[usize],
         owned: bool,
         of_use: &[Option<usize>],
-    ) {
+    ) -> Option<Unit> {
         let site = |r: &Routed| &self.groups[r.group].group.site;
         let has_place = |k: &usize| {
             let site = site(&out[*k].0);
@@ -165,8 +169,8 @@ impl<P: Plugin> Settle<'_, P> {
         let settled = |out: &[Commented], tags: &[usize]| {
             let &first = tags.first().filter(|_| !owned)?;
             let site = site(&out[first].0);
-            let splice = self.comment(site, out, of_use)?;
-            Some((first, splice.map(|s| (site.file, s))))
+            let (splice, unit) = self.comment(site, out, of_use)?;
+            Some((first, splice.map(|s| ((site.file, s), unit))))
         };
         let mut all = settled(out, &tags);
         let pin = |k: &usize| self.is_site(&out[*k].0);
@@ -176,10 +180,13 @@ impl<P: Plugin> Settle<'_, P> {
             self.refuse(out, &pins);
             all = settled(out, &repins);
         }
-        match all {
-            Some((first, splice)) => out[first].0.splices.extend(splice),
-            None => self.refuse(out, &tags),
-        }
+        let Some((first, planned)) = all else {
+            self.refuse(out, &tags);
+            return None;
+        };
+        let (splice, unit) = planned?;
+        out[first].0.splices.push(splice);
+        (unit.len() > 1).then_some(unit)
     }
 
     /// `r` is a site group's (C1): a first pin, resolved anyway.
@@ -191,40 +198,44 @@ impl<P: Plugin> Settle<'_, P> {
     /// (`Some(None)`: it says so already): in place of its record, else at
     /// the line's end by `site_edit::comment`'s rules. `None`: a slot's tag
     /// is not known, or a comment there is no record of the slots (a note).
+    /// With the groups whose tags it names.
     fn comment(
         &self,
         site: &Site,
         out: &[Commented],
         of_use: &[Option<usize>],
-    ) -> Option<Option<Splice>> {
+    ) -> Option<(Option<Splice>, Unit)> {
         let line = self.records.line(site)?;
         let text = text_of(self.files, site.file)?;
-        let tags = self.after(line, out, of_use)?;
-        match &line.said {
+        let (tags, unit) = self.after(line, out, of_use)?;
+        let splice = match &line.said {
             Said::Record { body, .. } => {
                 let same = text.get(body.clone())? == tags;
-                Some((!same).then(|| Splice::replace(body.start, body.end, tags)))
+                (!same).then(|| Splice::replace(body.start, body.end, tags))
             }
-            Said::Note if !line.slots.is_empty() => None,
-            Said::Nothing | Said::Note => site_edit::comment(site, text, &tags).ok(),
-        }
+            Said::Note if !line.slots.is_empty() => return None,
+            Said::Nothing | Said::Note => site_edit::comment(site, text, &tags).ok()?,
+        };
+        Some((splice, unit))
     }
 
     /// What the comment of `line` says once `out` is written (D625), of tag
     /// tokens only (D78). Its slots are those its tokens then are, so a pin
-    /// this run adds counts.
+    /// this run adds counts. With the groups that write and whose tag it
+    /// takes from what they write, not from the record.
     fn after(
         &self,
         line: &Line<'_>,
         out: &[Commented],
         of_use: &[Option<usize>],
-    ) -> Option<String> {
+    ) -> Option<(String, Unit)> {
         let composed = |i: usize| {
             self.project.uses[i].value.as_ref().ok()?;
             self.p.composed_tag(self.parsed.get(i)?.as_ref()?)
         };
         let composed: Vec<_> = line.uses.iter().map(|&i| composed(i)).collect();
         let mut slots: BTreeMap<usize, Slot<'_>> = BTreeMap::new();
+        let mut unit = Unit::new();
         for (&i, composed) in line.uses.iter().zip(&composed) {
             #[cfg(test)]
             super::steps::tick();
@@ -249,6 +260,9 @@ impl<P: Plugin> Settle<'_, P> {
                 composed: composed.as_deref(),
                 current: routed.is_some_and(|(r, _)| right(r)),
             };
+            let writer = routed.filter(|(r, _)| !r.splices.is_empty());
+            let writer = writer.filter(|_| slot.write.is_some() || slot.item.is_none());
+            unit.extend(writer.map(|(r, _)| r.group));
             // A token jobs share is one slot: what they agree on.
             let shared = slots.entry(at.span.start).or_insert(slot);
             shared.write = shared.write.or(slot.write);
@@ -257,7 +271,8 @@ impl<P: Plugin> Settle<'_, P> {
         }
         let slots: Vec<Slot<'_>> = slots.into_values().collect();
         let single = matches!(&line.said, Said::Record { items, .. } if items.len() == 1);
-        after(&slots, single).filter(|tags| tags.split(", ").all(tag_token))
+        let tags = after(&slots, single)?;
+        (tags.split(", ").all(tag_token)).then_some((tags, unit))
     }
 
     /// The groups `members` have no place for their comment: none of them
@@ -503,6 +518,7 @@ mod tests {
     use crate::origin::{Failed, FileId, Part, TextEdit};
     use crate::plugin::ProjectEnv;
     use crate::report::{ReasonClass, Skip, Status};
+    use crate::run::pass::Merged;
     use crate::run::pass::fake::{FakeModel, FakeTarget, Model, fake_digest, pin_plan, var};
     use crate::run::pass::site_edit::tests::{site_group_at, uses_model};
     use crate::run::pass::steps;
@@ -517,6 +533,17 @@ mod tests {
         files: &MemFiles,
         foreign: &BTreeSet<(FileId, usize)>,
     ) -> Vec<Routed> {
+        with_units(project, groups, plans, files, foreign).0
+    }
+
+    /// [`edits`] with the units it found.
+    fn with_units(
+        project: &Project<FakeTarget>,
+        groups: &[GroupPlan],
+        plans: Vec<(usize, Plan)>,
+        files: &MemFiles,
+        foreign: &BTreeSet<(FileId, usize)>,
+    ) -> (Vec<Routed>, Vec<Unit>) {
         let (p, env) = (FakeModel::default(), ProjectEnv::default());
         let parse = |u: &Use<FakeTarget>| p.parse_use(u, &u.value.as_ref().ok()?.text(), &env).ok();
         let parsed: Vec<_> = project.uses.iter().map(parse).collect();
@@ -1118,6 +1145,56 @@ mod tests {
         assert!(out.ends_with("reg.example.com/b:$W]  # 2.5.0"), "{out}");
     }
 
+    /// D627: the units of `images` under `comment`, by index.
+    fn units(images: &[(&str, Is)], comment: &str) -> Vec<Vec<usize>> {
+        let units = flow_units(images, comment).units;
+        units.into_iter().map(|u| u.into_iter().collect()).collect()
+    }
+
+    /// D627: the groups whose tags go into the line's planned comment are a
+    /// unit: re-pins, first pins, and a pin whose composed tag it names; one
+    /// alone, or a comment that is not edited, makes none.
+    #[test]
+    fn units_share_a_planned_comment() {
+        let (a, b) = (Is::Repin(Some("2.5.0")), Is::Repin(Some("3.0.0")));
+        let new = Is::First("3.0.0");
+        let of = |images: &[(&str, Is)], comment| units(images, comment);
+        assert_eq!(of(&[("a:$V@", a), ("b:$W@", b)], "  # 1"), [[0, 1]]);
+        assert_eq!(of(&[("a:$V@", a), ("b:$W", new)], "  # 1"), [[0, 1]]);
+        assert_eq!(of(&[("b:$W", new), ("a:$V-x", Is::Pin)], ""), [[0, 1]]);
+        let none: [Vec<usize>; 0] = [];
+        assert_eq!(of(&[("a:$V@", a), ("b:$W@", Is::Ok)], "  # 1, 3.0.0"), none);
+        assert_eq!(of(&[("a:$V@", a), ("b:$V@", a)], "  # 2.5.0"), none);
+    }
+
+    /// D627: a re-pin that changes its digest only keeps its item, right
+    /// with either digest: it is in no unit.
+    #[test]
+    fn digest_only_repin_is_in_no_unit() {
+        let (a, b) = (Is::Repin(Some("2.5.0")), Is::Repin(Some("3.0.0")));
+        let images = [("a:$V@", a), ("b:$W@", b), ("c:$W@", Is::Repin(None))];
+        assert_eq!(units(&images, "  # 1, 2, 3.0.0"), [[0, 1]]);
+    }
+
+    /// D627: an image refused in routing (an escaped token) is known to the
+    /// comment: it is in no unit and stops no re-pin of the line.
+    #[test]
+    fn routing_refusal_stops_no_repin() {
+        let bump = Is::Repin(Some("2.5.0"));
+        let escaped = ("\\x61:$W@", Is::Escaped("3.0.0"));
+        let f = flow_units(
+            &[("a:$V@", bump), escaped, ("b:$V@", bump)],
+            "  # 1, 3.0.0, 2",
+        );
+        assert!(f.out.ends_with("]  # 2.5.0, 3.0.0, 2.5.0"), "{}", f.out);
+        let per_file = BTreeMap::new();
+        let routed = f.routed.clone();
+        let mut m = Merged { routed, per_file };
+        site_edit::whole(&mut m, &f.project, &f.groups, &f.units);
+        assert_eq!(m.routed, f.routed);
+        assert_refused(&m.routed[1], ReasonClass::Policy, ESCAPES);
+    }
+
     /// The first pins of `images` (the last one) are refused beside
     /// `comment`, the line unchanged.
     fn assert_first_refused(images: &[(&str, Is)], comment: &str) {
@@ -1261,6 +1338,20 @@ mod tests {
     /// held a pin ([`OLD`]) before the run; a `comment` ending in `]` closes
     /// the list on a line of its own.
     fn flow(images: &[(&str, Is)], comment: &str) -> (Vec<Routed>, String) {
+        let f = flow_units(images, comment);
+        (f.routed, f.out)
+    }
+
+    /// What [`flow`] routed: its model and groups, the units and the line.
+    struct Flow {
+        project: Project<FakeTarget>,
+        groups: Vec<GroupPlan>,
+        routed: Vec<Routed>,
+        units: Vec<Unit>,
+        out: String,
+    }
+
+    fn flow_units(images: &[(&str, Is)], comment: &str) -> Flow {
         let host = "reg.example.com/";
         let token = |(image, is): &(&str, Is)| {
             let token = format!("{host}{image}").replace('@', &format!("@{OLD}"));
@@ -1317,9 +1408,15 @@ mod tests {
             plans.push((groups.len(), plan));
             groups.push(group);
         }
-        let routed = edits(&p, &groups, plans, &files, &BTreeSet::new());
+        let (routed, units) = with_units(&p, &groups, plans, &files, &BTreeSet::new());
         let out = written_all(&files, &routed);
-        (routed, out.lines().last().unwrap().to_string())
+        Flow {
+            project: p,
+            groups,
+            routed,
+            units,
+            out: out.lines().nth(4).unwrap().to_string(),
+        }
     }
 
     /// The line [`flow`] writes: `@+` a pin of this run, `@` one kept.

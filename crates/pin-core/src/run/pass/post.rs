@@ -1780,4 +1780,110 @@ mod tests {
         let up = Some("updated to v1.1".to_string());
         assert_eq!(moved_to(&g(Status::Updated, Some("v1.1")), &files, &r), up);
     }
+
+    /// D627 with D568, through the pass: an include update leaves the uses
+    /// that read its old version unwritten after the guard, so the re-pin
+    /// sharing the line's comment waits too: only the include is edited.
+    #[tokio::test]
+    async fn updated_drop_takes_the_line() {
+        let (sha, held) = ("a".repeat(40), fake_digest("held"));
+        let images = [format!("a:$A@{held}"), format!("b:$B@{held}")];
+        let list = images.join(", ");
+        let head = "include:\n  - project: acme/go\n    ref: v1.0\n    file: t.yml\nj:\n";
+        let text = format!("{head}  s: [{list}]  # 1, 1\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        // Use 0 is the include, uses 1 and 2 the images; `a` is what `$A@…`
+        // reads.
+        let model = |files: &MemFiles, git_ref: &str, a: Option<&str>| {
+            let mut m = Model::over(files);
+            let at = m.site("ci.yml", git_ref);
+            let lit = m.lit(&at);
+            m.use_ok("include", at, "include", vec![lit]);
+            for token in &images {
+                let at = Site {
+                    comment_ok: true,
+                    ..m.site("ci.yml", token)
+                };
+                let lit = m.lit(&at);
+                m.use_ok("image", at, "j", vec![lit]);
+            }
+            let mut p = m.build();
+            if let Some(a) = a {
+                recompose(&mut p, 1, a);
+            }
+            p
+        };
+        let edited = text.replace("ref: v1.0", &format!("ref: {sha}  # v1.1"));
+        let after = MemFiles::new().run("ci.yml", &edited);
+        let models = vec![
+            model(&files, "v1.0", None),
+            model(&files, "v1.0", Some("a:unread")),
+            model(&after, &sha, None),
+        ];
+        let update = Plan {
+            edits: vec![TextEdit {
+                range: 0..4,
+                with: sha.clone(),
+            }],
+            comment: Some("v1.1".into()),
+            ..Plan::new(Status::Updated)
+        };
+        let repin = |tag: &str| Plan {
+            edits: vec![TextEdit {
+                range: 5..76,
+                with: fake_digest("new"),
+            }],
+            comment: Some(tag.into()),
+            ..Plan::new(Status::Pinned)
+        };
+        let include = Want {
+            label: "acme/go@v1.0:t.yml".into(),
+            ..want(
+                text.find("project").unwrap(),
+                vec![project("acme/go", "v1.0", "t.yml")],
+            )
+        };
+        let mut fake = FakeModel::new(models)
+            .wants(vec![include])
+            .plan(0, update)
+            .plan(1, repin("2"))
+            .plan(2, repin("3"));
+        fake.on_line = true;
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let i = PassIn {
+            files: &files,
+            env: &env,
+            sel: &sel,
+            concurrency: 1,
+        };
+        let phase = async |_: &tokio::sync::Semaphore| {
+            let mut f = crate::files::Followed::new(&files);
+            let read = project("acme/go", "v1.0", "t.yml");
+            f.insert(read, false, "acme/go@v1.0:t.yml", Ok(Arc::from("x: 1\n")));
+            f
+        };
+        let ctx = crate::run::Ctx::new(
+            crate::run::UpdatePolicy::for_tests(),
+            0,
+            crate::run::ResolverEnv::default(),
+        );
+        let out = super::super::over(&fake, &ctx, i, phase)
+            .await
+            .expect("a pass");
+        let rows = out.files[&FileId(0)].as_ref().expect("rows");
+        let findings: Vec<Finding> = rows.iter().map(|r| r.finding.clone()).collect();
+        assert_eq!(apply_edits(&text, &findings), edited, "{findings:#?}");
+        let why = update_not_read("acme/go@v1.0:t.yml", "updated to v1.1");
+        let unit = format!("not written: another image on this line is refused ({why})");
+        let seen: Vec<_> = (findings.iter())
+            .map(|f| (f.status, f.reason.as_deref().map(str::to_string)))
+            .collect();
+        let stale = format!("stale pin {} kept: {unit}", &held[..19]);
+        let want = [
+            (Status::Updated, None),
+            (Status::Skipped, Some(why)),
+            (Status::Unresolved, Some(stale)),
+        ];
+        assert_eq!(seen, want);
+    }
 }

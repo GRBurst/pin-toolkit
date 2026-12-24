@@ -141,7 +141,7 @@ pub(crate) struct FakeModel {
     pub live_at_entry: Mutex<Vec<usize>>,
     /// The run files' texts at each `project()` entry.
     pub seen: Mutex<Vec<BTreeMap<FileId, String>>>,
-    /// What `externals` returns for `Scope::Run`.
+    /// What `externals` returns for `Scope::Run` ([`ref_in`]).
     pub wants: Vec<Want>,
     /// At each `project()` entry: how many first alternatives of `wants`
     /// the files hold as followed files.
@@ -239,6 +239,21 @@ fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
         at += line.len();
     }
     out
+}
+
+/// `w` with the ref the run file has at its include: the first `ref: <x>`
+/// line after its position; as given without one.
+fn ref_in(files: &dyn ProjectFiles, w: &Want) -> Want {
+    let mut w = w.clone();
+    let text = files.file(w.pos.0).and_then(|f| f.text.as_deref().ok());
+    let rest = text.and_then(|t| t.get(w.pos.1..)?.split_once("ref: "));
+    let named = rest.and_then(|(_, r)| r.split([' ', '\n']).next());
+    for e in &mut w.alternatives {
+        if let (External::Project { git_ref, .. }, Some(named)) = (e, named) {
+            *git_ref = Some(named.to_string());
+        }
+    }
+    w
 }
 
 /// Pending once (the waker is woken), then ready.
@@ -350,7 +365,7 @@ impl Plugin for FakeModel {
         let ids = match scope {
             Scope::Run => {
                 self.scopes.lock().unwrap().push(None);
-                return self.wants.clone();
+                return self.wants.iter().map(|w| ref_in(files, w)).collect();
             }
             Scope::Followed(ids) => ids,
         };
