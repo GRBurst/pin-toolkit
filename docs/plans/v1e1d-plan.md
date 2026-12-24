@@ -290,7 +290,7 @@ merged meanwhile: rebase, repeat T0, GATE again.
   L1 D635. RED: `uses_of_an_unread_document_are_charged_per_pipeline` and the `budget_memory` shape `unreaddoc`,
   `many_documents_cost_linear_probes`, `guarded_neighbour_is_no_oracle`, `first_pin_writes_no_followed_neighbour_tag`,
   `comment_ok_false_inside_multiline_key_and_tag`, `relabel_never_writes_into_a_key`, `string_at_the_line_end_is_no_record`. Permitted change:
-  `spend_table`, + 64 units per use.
+  `spend_table`, + 80 units per use.
 
 **Fork B** (after every T22x/T23x fix): test-only lanes A1 ∥ A2, each with its own new test files; helpers live there.
 Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
@@ -454,7 +454,7 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
 | D635 | A comment is a record only when its `#` starts the line's comment or follows two blanks, as the tool appends a tag, and never on a line that ends inside a string (`comment_ok` false for a token starting there); else a note (narrows D620, D624) | `# see issue #3` is a sentence, and `3` is often a real tag: D620 rewrote it to `#3.19` (T22 H1). `X: "K # 0.9⏎ Y"` is a value (T23 L1). The site guard reads by the same rule | only the first `#` of a line: loses the tag the tool appends after a user's comment (M4b-2) |
 | D636 | Where the line keeps its slots and every tag written is the one its slot records, the comment stays and no other slot is asked (narrows D625). A re-pin D625 does refuse says how to go on: `…; write one tag per image in the comment` | `--accept-moved` beside an image whose variable is unknown was refused on every run with nothing to write (T22 H2); the refusal had no remedy in its row (T22 M1, main) | write the neighbour's unverified tag into a list: D625's rejected alternative |
 | D637 | Followed text does not reach a line's comment through a neighbour: a use holding some that was not looked up (leak guard) has no known tag, and a first pin writes no followed tag of another image; both refuse the first pin (`no safe place for comment`). Also with case D on: there the neighbour's own first pin writes its tag (narrows D625, D626) | the row told whether the comment names the withheld text, one guess per line (T23 M1; D501's rule for rows); the tag would land in a commit without the opt-in (T23 L2, main) | ask the policy for case D of the neighbour: a lookup for a hand-made line (a held pin of a followed tag without a comment) |
-| D638 | Every use spends `USE_UNITS` = 64 beside its texts, in every document (narrows D630, D633) | a use keeps up to 1 520 bytes across the post-check's two models; without the charge 63 KB of YAML took 5.3 GB (T23 H1). 500 MB at the default cap (D387) needs 59 | 24 (the review: 1.3 KB at 55 B/unit): holds for one model only, two peak at 1.1 GB; undo D630: leaves the uses of the configuration at 2 units |
+| D638 | Every use spends `USE_UNITS` = 80 beside its texts, in every document (narrows D630, D633) | a use keeps about 1 930 bytes in the whole pass; without the charge 63 KB of YAML took 5.3 GB (T23 H1). 500 MB at the default cap (D387, D408) needs 76 | 24 (the review: 1.3 KB at 55 B/unit): holds for one model only, two peak at 1.1 GB; 64: two models fit (450 MB), the pass does not (571 MB); undo D630: leaves the uses of the configuration at 2 units |
 | D639 | A line whose end lies in a mapping key, or in any scalar below a local tag or in a complex key, holds no comment; one rule for the pipeline and discover (`Doc::breaks`, `yaml::scan_breaks`; widens D297, main spec §6.2 "Not covered") | a plain run changed a variable's name (T23 M2) | the whole span of a tagged node: refuses pins beside `!reference [.a,⏎ b]`, where a comment is safe |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1d)")
@@ -479,7 +479,7 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
   comment (D637).
 - No comment is written on a line that ends inside a multi-line key or tagged string (before: into it; D639).
 - An older pin-toolkit does not read a list and reports a bump there as a moved tag.
-- Less memory for large projects; the limits are the same, and each image and include entry counts 64 units (D638).
+- Less memory for large projects; the limits are the same, and each image and include entry counts 80 units (D638).
 
 ### §E Scenario coverage
 

@@ -2703,20 +2703,20 @@ mod tests {
         }
         let want = [
             // (shape, pipelines, uses, units)
-            ("spec_two_docs", 1, 2, 531),
-            ("two_pipelines", 2, 7, 1210),
-            ("unread_component", 1, 2, 385),
-            ("image_paths", 2, 2, 536),
-            ("alias_dag12", 1, 1, 2237),
-            ("alias_read", 1, 1, 429),
-            ("alias_entry", 1, 1, 349),
-            ("anchored_include", 1, 1, 577),
-            ("reference_positions", 1, 3, 908),
-            ("reference_conditional", 1, 1, 715),
-            ("three_runs", 3, 6, 1570),
-            ("merge_9", 1, 2, 1020),
-            ("merge_8", 1, 2, 945),
-            ("followed", 1, 3, 765),
+            ("spec_two_docs", 1, 2, 563),
+            ("two_pipelines", 2, 7, 1322),
+            ("unread_component", 1, 2, 417),
+            ("image_paths", 2, 2, 568),
+            ("alias_dag12", 1, 1, 2253),
+            ("alias_read", 1, 1, 445),
+            ("alias_entry", 1, 1, 365),
+            ("anchored_include", 1, 1, 593),
+            ("reference_positions", 1, 3, 956),
+            ("reference_conditional", 1, 1, 731),
+            ("three_runs", 3, 6, 1666),
+            ("merge_9", 1, 2, 1052),
+            ("merge_8", 1, 2, 977),
+            ("followed", 1, 3, 813),
         ];
         assert_eq!(got, want);
     }

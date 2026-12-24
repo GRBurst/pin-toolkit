@@ -29,8 +29,9 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 //   of the merge shapes (`flat`, `extends`) stands for about 13 B;
 // - a 4 KB key is kept once, whatever copies it (D631), and each copy still
 //   spends one unit per `KEY_BYTES_PER_UNIT` bytes: `longkeys` peaks at 4 MB;
-// - a use keeps up to 1 520 bytes across two models, whatever its texts are
-//   (`unreaddoc`: 65 units, 23 B/unit): `USE_UNITS` (D638);
+// - a use keeps about 1 930 bytes in the whole pass (up to 1 520 of them in
+//   its two models), whatever its texts are; 500 MB at the default cap needs
+//   76 units for it (`unreaddoc`): `USE_UNITS` (D638);
 // - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
 //   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
 
@@ -53,7 +54,7 @@ const OCC_UNITS: usize = 14;
 const OCC_WHAT_BYTES_PER_UNIT: usize = 16;
 
 /// The units of one use beyond its texts ([`use_units`]).
-const USE_UNITS: usize = 64;
+const USE_UNITS: usize = 80;
 
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
