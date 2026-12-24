@@ -543,6 +543,7 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   files: crates/pin-gitlab-ci/src/pipeline/budget.rs, crates/pin-core/src/keys.rs, tests as T25p · depends: T25u
 - [x] V1e2a.T25w: (the sweep) the weight of a use, that of V1e-1d's D638 (D707). RED `two_models_of_uses_fit_the_target`.
   files: crates/pin-gitlab-ci/src/pipeline/budget.rs, tests as T25p · depends: T25v
+  Fixup (security review 5, M1): a `!reference` of a followed file keeps `<label>:<line>` cut to `TEXT_MAX` (D706). RED `references_do_not_copy_their_file_label`.
 - [x] V1e2a.T25x: (time) line ends are read once per file, not once per document, as V1e-1d's e80ff617. RED
   `many_documents_cost_linear_probes`.
   files: crates/pin-gitlab-ci/src/pipeline/{value,load,mod}.rs · depends: T25w
@@ -688,7 +689,8 @@ test file; repositories are built at run time (no committed fixture folders); he
   (T25a); read notes only for a run file's includes (D655 rev. 2). Security review 4, P4: the texts on `limits.project-units`
   ("about 25 B of heap" per unit; two models "within about 0.5 GB") hold for usual files; a hostile followed file reaches
   about 50 B per unit, 1.3 GB for a run at the default (R9). N3: the test doc `not read until V1e-2` in
-  `config/global.rs`. RED: `tests/readme_keys.rs`
+  `config/global.rs`. Security review 5, L2: say that image-heavy templates need up to 69 % more units than before, so a
+  project near the limit may now exceed it and must raise `limits.project-units`. RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e2a`; `scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-2a)' README.md` · depends: T37
 - [ ] V1e2a.T39: CLOSE-OUT. Main spec §12 rows D640–D659 (+ D660–D669 used); §14.1 "V1e-2a close-out" (built; deviations

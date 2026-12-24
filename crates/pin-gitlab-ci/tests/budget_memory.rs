@@ -1346,6 +1346,29 @@ fn reasons_of_a_run_file_are_cut() {
     assert!(copied.is_empty(), "{copied:?} of {rows:?}");
 }
 
+/// D706 (security review 5, M1): a `!reference` of a followed file keeps where
+/// it is written, cut as a printer cuts it, not the file's label: past
+/// `TEXT_MAX`, a longer label costs no more per tag.
+#[test]
+fn references_do_not_copy_their_file_label() {
+    let _lock = serial();
+    const TAGS: usize = 1000;
+    let peak = |tag: &str, label: usize| {
+        let list = format!("{tag},").repeat(TAGS);
+        let text = format!("j: {{needs: [{list}]}}\n");
+        let name = format!("{}.yml", "l".repeat(label));
+        followed_peak((&name, &text), &[], DEFAULT).0
+    };
+    let tags = ["!reference x", "!reference [a]"];
+    // Per tag, what 700 more bytes of label cost.
+    let rows = tags.map(|tag| {
+        let more = peak(tag, 1000).saturating_sub(peak(tag, 300));
+        (tag, more / TAGS)
+    });
+    let copied: Vec<_> = rows.iter().filter(|(_, bytes)| *bytes > 100).collect();
+    assert!(copied.is_empty(), "{copied:?} of {rows:?}");
+}
+
 /// D703: a value that reads many names is read outside a use: one occurrence
 /// per name, each with the reading variable's name.
 #[test]

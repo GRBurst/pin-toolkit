@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use pin_core::origin::{FileId, Site, Skip};
 use pin_core::report::ReasonClass;
+use pin_core::share::{TEXT_MAX, clip};
 use pin_core::text::LineIndex;
 use pin_core::yaml::{Doc, PathSeg, ScalarRef, Style, Tree};
 
@@ -515,10 +516,12 @@ impl Ctx<'_> {
                 while after.starts_with('#') {
                     after = after.split_once('\n').map_or("", |(_, r)| r).trim_start();
                 }
-                // D550: in a followed file the tag is named by label and line.
+                // D550: in a followed file the tag is named by label and line;
+                // each tag keeps that, so cut as a printer cuts it (D706).
                 let at = match (&self.label, &self.lines) {
                     (Some(l), Some(x)) => {
-                        Some(Rc::from(format!("{l}:{}", x.line_of(span.start) + 1)))
+                        let at = format!("{l}:{}", x.line_of(span.start) + 1);
+                        Some(Rc::from(clip(&at, TEXT_MAX)))
                     }
                     _ => None,
                 };
