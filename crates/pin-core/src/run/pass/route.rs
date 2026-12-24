@@ -195,7 +195,7 @@ impl<P: Plugin> Settle<'_, P> {
     }
 
     /// The splice of the comment on `site`'s line once `out` is written
-    /// (`Some(None)`: it says so already): in place of its record, else at
+    /// (no splice: it says so already): in place of its record, else at
     /// the line's end by `site_edit::comment`'s rules. `None`: a slot's tag
     /// is not known, or a comment there is no record of the slots (a note).
     /// With the groups whose tags it names.
@@ -208,6 +208,9 @@ impl<P: Plugin> Settle<'_, P> {
         let line = self.records.line(site)?;
         let text = text_of(self.files, site.file)?;
         let (tags, unit) = self.after(line, out, of_use)?;
+        let Some(tags) = tags else {
+            return Some((None, unit));
+        };
         let splice = match &line.said {
             Said::Record { body, .. } => {
                 let same = text.get(body.clone())? == tags;
@@ -222,13 +225,15 @@ impl<P: Plugin> Settle<'_, P> {
     /// What the comment of `line` says once `out` is written (D625), of tag
     /// tokens only (D78). Its slots are those its tokens then are, so a pin
     /// this run adds counts. With the groups that write and whose tag it
-    /// takes from what they write, not from the record.
+    /// takes from what they write, not from the record. No tags: they are the
+    /// same slots, and what is written for each is what it records, so the
+    /// comment stays, whatever the others' tags are (D636).
     fn after(
         &self,
         line: &Line<'_>,
         out: &[Commented],
         of_use: &[Option<usize>],
-    ) -> Option<(String, Unit)> {
+    ) -> Option<(Option<String>, Unit)> {
         let composed = |i: usize| {
             self.project.uses[i].value.as_ref().ok()?;
             self.p.composed_tag(self.parsed.get(i)?.as_ref()?)
@@ -269,10 +274,14 @@ impl<P: Plugin> Settle<'_, P> {
             shared.composed = shared.composed.filter(|_| shared.composed == slot.composed);
             shared.current &= slot.current;
         }
+        let kept = |s: &Slot<'_>| s.write.is_none_or(|tag| s.item == Some(tag));
+        if slots.keys().eq(&line.slots) && slots.values().all(kept) {
+            return Some((None, Unit::new()));
+        }
         let slots: Vec<Slot<'_>> = slots.into_values().collect();
         let single = matches!(&line.said, Said::Record { items, .. } if items.len() == 1);
         let tags = after(&slots, single)?;
-        (tags.split(", ").all(tag_token)).then_some((tags, unit))
+        (tags.split(", ").all(tag_token)).then_some((Some(tags), unit))
     }
 
     /// The groups `members` have no place for their comment: none of them
@@ -1496,6 +1505,25 @@ mod tests {
         assert_refused(&r[0], ReasonClass::Policy, why);
         assert_eq!(r[0].plan.status, Status::Unresolved);
         assert_eq!(out, line("reg/api:$V@, reg/x:$W@", "  # latest"));
+    }
+
+    /// D636: a moved re-pin whose tag the line's comment already names
+    /// writes no comment, so an image whose tag is not known stops it not.
+    #[test]
+    fn accept_beside_a_failed_slot_keeps_the_comment() {
+        let same = Is::Repin(Some("2.5.0"));
+        for before in ["  # 2.5.0", "  # 2.5.0, 9"] {
+            let f = flow_units(&[("a:$V@", same), ("b:$V@", Is::Failed)], before);
+            assert_all_written(&f.routed);
+            assert_eq!(f.routed[0].splices.len(), 1, "{before}");
+            assert_eq!(f.units, []);
+            assert_eq!(f.out, line("reg/a:$V@+, reg/b:$V@", before));
+        }
+        // Not where a pin of this run takes a place on the line.
+        let new = ("c:$V-x", Is::Pin);
+        let (r, out) = flow(&[("a:$V@", same), ("b:$W@", Is::Ok), new], "  # 2.5.0");
+        assert_eq!(r[0].plan.status, Status::Unresolved, "{r:?}");
+        assert_eq!(out, line("reg/a:$V@, reg/b:$W@, reg/c:$V-x@+", "  # 2.5.0"));
     }
 
     /// R6: settling a line costs a bounded number of steps per image.
