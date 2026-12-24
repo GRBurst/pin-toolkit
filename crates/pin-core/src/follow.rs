@@ -770,8 +770,15 @@ pub fn unknown_host(h: &str) -> String {
     format!("host not enabled: {h}")
 }
 
-/// D504: the one warning at the include limit.
+/// The line of a note or a warning about the include `label`, which can be
+/// text of a followed file: cut (D698).
+pub(crate) fn include_line(label: &str, text: &str) -> String {
+    format!("include {} {text}", clip(label, TEXT_MAX))
+}
+
+/// D504: the one warning at the include limit; the label cut (D698).
 pub fn limit_summary(n: usize, first: &str) -> String {
+    let first = clip(first, TEXT_MAX);
     format!("{LIMIT}: {n} include(s) not read, first {first}")
 }
 

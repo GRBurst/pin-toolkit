@@ -3,6 +3,7 @@
 use pin_core::follow::{External, FOLLOW_OFF, Refusal, catalog_version};
 use pin_core::origin::Skip;
 use pin_core::report::ReasonClass;
+use pin_core::share::{NAME_MAX, clip};
 use pin_core::yaml::{Doc, Tree};
 
 use super::load::Loader;
@@ -40,6 +41,9 @@ pub(crate) enum IncTarget {
     Remote(String),
     /// A `template:` name (VD51: not followed).
     Template(String),
+    /// An address over [`FILE_BYTES`] or [`NAME_BYTES`]: never read. `local`:
+    /// it was written as a file of the including file's repository.
+    TooLong { local: bool },
     /// An entry of no valid form.
     Invalid,
 }
@@ -127,18 +131,37 @@ fn invalid(written: String, conditional: bool) -> Vec<Include> {
     vec![include(IncTarget::Invalid, conditional, written)]
 }
 
+/// The most bytes of an include's file path, component reference or URL, and
+/// of its host, project and ref (as git's ref names) (D698). An alias repeats
+/// a text for a few bytes, and every include keeps copies of its address.
+const FILE_BYTES: usize = 1024;
+const NAME_BYTES: usize = 255;
+
+fn over_name(s: &str) -> bool {
+    s.len() > NAME_BYTES
+}
+
+/// Why an address over the limits is not read.
+pub(super) const TOO_LONG: &str = "its address is too long";
+
+/// An include whose address is over the limits; its label is cut, so that a
+/// reason still says why.
+fn too_long(local: bool, conditional: bool, written: &str) -> Vec<Include> {
+    let label = clip(written, NAME_MAX);
+    vec![include(IncTarget::TooLong { local }, conditional, label)]
+}
+
 /// The entries of one `include:` item: a string or a map (a `project` map
 /// gives one entry per file).
 fn entry(v: &Value) -> Vec<Include> {
     let Value::Map(m) = v else {
         return match text(Some(v)) {
             Some(s) if s.starts_with("http://") || s.starts_with("https://") => {
-                vec![include(
-                    IncTarget::Remote(s.into()),
-                    false,
-                    format!("remote:{s}"),
-                )]
+                let s = clip(s, FILE_BYTES);
+                let written = format!("remote:{s}");
+                vec![include(IncTarget::Remote(s), false, written)]
             }
+            Some(s) if s.len() > FILE_BYTES => too_long(true, false, s),
             Some(s) => vec![include(IncTarget::Local(s.into()), false, s.into())],
             None => invalid("<entry>".into(), false),
         };
@@ -153,20 +176,27 @@ fn entry(v: &Value) -> Vec<Include> {
         keys.as_slice(),
         text(m.get(keys.first().copied().unwrap_or(""))),
     ) {
+        (["local"], Some(p)) if p.len() > FILE_BYTES => too_long(true, conditional, p),
         (["local"], Some(p)) if p.contains('*') && p.contains('$') => {
             vec![include(IncTarget::Glob(p.into()), conditional, p.into())]
         }
         (["local"], Some(p)) => vec![include(IncTarget::Local(p.into()), conditional, p.into())],
         (["remote"], Some(u)) => {
-            let target = IncTarget::Remote(u.into());
-            vec![include(target, conditional, format!("remote:{u}"))]
+            let u = clip(u, FILE_BYTES);
+            let written = format!("remote:{u}");
+            vec![include(IncTarget::Remote(u), conditional, written)]
         }
         (["template"], Some(t)) => {
-            let target = IncTarget::Template(t.into());
-            vec![include(target, conditional, format!("template:{t}"))]
+            let t = clip(t, FILE_BYTES);
+            let written = format!("template:{t}");
+            vec![include(IncTarget::Template(t), conditional, written)]
         }
+        (["component"], Some(c)) if c.len() > FILE_BYTES => too_long(false, conditional, c),
         (["component"], Some(c)) => {
             let target = match parse_component_ref(c) {
+                Some(p) if over_name(&p.host) || over_name(&p.project) || over_name(&p.version) => {
+                    return too_long(false, conditional, c);
+                }
                 Some(p) => IncTarget::Component {
                     host: p.host,
                     project: p.project,
@@ -178,7 +208,12 @@ fn entry(v: &Value) -> Vec<Include> {
             vec![include(target, conditional, c.into())]
         }
         (["project"], Some(p)) => {
-            let at = text(m.get("ref")).map_or(String::new(), |r| format!("@{r}"));
+            let git_ref = text(m.get("ref"));
+            let at = git_ref.map_or(String::new(), |r| format!("@{}", clip(r, NAME_BYTES)));
+            if over_name(p) || git_ref.is_some_and(over_name) {
+                let written = format!("{}{at}", clip(p, NAME_BYTES));
+                return too_long(false, conditional, &written);
+            }
             let files: Vec<&str> = match m.get("file") {
                 Some(Value::Seq(xs)) => xs.iter().filter_map(|x| text(Some(x))).collect(),
                 f => text(f).into_iter().collect(),
@@ -186,16 +221,19 @@ fn entry(v: &Value) -> Vec<Include> {
             if files.is_empty() {
                 return invalid(format!("project:{p}"), conditional);
             }
-            let git_ref = text(m.get("ref")).map(str::to_owned);
             files
                 .into_iter()
-                .map(|f| {
+                .flat_map(|f| {
+                    if f.len() > FILE_BYTES {
+                        let written = format!("{p}{at}:{}", clip(f, NAME_MAX));
+                        return too_long(false, conditional, &written);
+                    }
                     let target = IncTarget::Project {
                         project: p.into(),
-                        git_ref: git_ref.clone(),
+                        git_ref: git_ref.map(str::to_owned),
                         file: f.into(),
                     };
-                    include(target, conditional, format!("{p}{at}:{f}"))
+                    vec![include(target, conditional, format!("{p}{at}:{f}"))]
                 })
                 .collect()
         }
@@ -299,7 +337,11 @@ impl IncTarget {
             IncTarget::Remote(_) | IncTarget::Template(_) => {
                 vec![External::Refused(Refusal::NotFollowed)]
             }
-            IncTarget::Local(_) | IncTarget::Glob(_) | IncTarget::Invalid => Vec::new(),
+            IncTarget::TooLong { local: false } => refuse(TOO_LONG),
+            IncTarget::Local(_)
+            | IncTarget::Glob(_)
+            | IncTarget::TooLong { local: true }
+            | IncTarget::Invalid => Vec::new(),
         }
     }
 }

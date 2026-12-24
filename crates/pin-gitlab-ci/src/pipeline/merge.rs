@@ -9,8 +9,8 @@ use pin_core::origin::FileId;
 use super::budget;
 use super::external::reads_of;
 use super::include::{
-    Cause, IncTarget, Include, NoMatch, Unfollowable, glob_targets, includes, local_targets,
-    server_of,
+    Cause, IncTarget, Include, NoMatch, TOO_LONG, Unfollowable, glob_targets, includes,
+    local_targets, server_of,
 };
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Scalar, Value, deep_merge};
@@ -162,6 +162,14 @@ impl Walk<'_, '_> {
                 IncTarget::Invalid => {
                     if self.count(&inc.written) {
                         self.broken(&inc.written, Cause::Invalid);
+                    }
+                    continue;
+                }
+                // Written in a run file: a followed one's is refused above.
+                IncTarget::TooLong { .. } => {
+                    if self.count(&inc.written) {
+                        let why = format!("could not be read ({TOO_LONG})");
+                        self.broken(&inc.written, Cause::Phase(why));
                     }
                     continue;
                 }

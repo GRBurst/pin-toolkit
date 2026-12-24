@@ -11,7 +11,9 @@ use pin_core::origin::FileId;
 use pin_core::plugin::ProjectEnv;
 
 use super::budget;
-use super::include::{Cause, IncTarget, Include, config_doc, includes, normalize, server_of};
+use super::include::{
+    Cause, IncTarget, Include, TOO_LONG, config_doc, includes, normalize, server_of,
+};
 use super::value::{Map, Value, file_value};
 use crate::discover::{PinTarget, discover};
 use crate::{predefined, project};
@@ -136,6 +138,7 @@ fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
     };
     let refuse = |why: &str| vec![External::Refused(Refusal::Unreadable(why.into()))];
     match target {
+        IncTarget::TooLong { .. } => refuse(TOO_LONG),
         IncTarget::Local(path) | IncTarget::Glob(path) if path.contains(['*', '$']) => {
             refuse(PATTERN)
         }

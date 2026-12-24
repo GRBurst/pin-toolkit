@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::diag::{Diagnostics, WarnClass};
 use crate::edit::{Splice, apply, coalesce_comments};
 use crate::files::Overlay;
-use crate::follow::{NotRead, overflow_summary};
+use crate::follow::{NotRead, include_line, overflow_summary};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 use crate::moved::MovedPolicy;
@@ -937,12 +937,7 @@ impl Ctx {
         let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
         let new = warned.insert((label.to_string(), text.to_string()));
         if new && self.in_pass.fetch_add(1, Ordering::Relaxed) < FOLLOW_WARNINGS {
-            diag.warn(
-                WarnClass::Follow,
-                None,
-                None,
-                format!("include {label} {text}"),
-            );
+            diag.warn(WarnClass::Follow, None, None, include_line(label, text));
         }
     }
 
@@ -962,7 +957,7 @@ impl Ctx {
         let Some(diag) = &self.diag else { return };
         let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
         if noted.insert((label.to_string(), text.to_string())) {
-            diag.note(None, None, format!("include {label} {text}"));
+            diag.note(None, None, include_line(label, text));
         }
     }
 

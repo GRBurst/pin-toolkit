@@ -1275,3 +1275,107 @@ fn as_seen_set_for_unread_external_only() {
     };
     none(as_seen_of(&rows[0], &follow_off), "E off, follow = false");
 }
+
+/// The text bytes `wants` hold: labels, addresses and refusals.
+fn held(wants: &[Want]) -> usize {
+    let one = |e: &External| match e {
+        External::Project {
+            host,
+            project,
+            git_ref,
+            file,
+        } => host.len() + project.len() + git_ref.as_ref().map_or(0, String::len) + file.len(),
+        External::Refused(Refusal::Unreadable(why)) => why.len(),
+        External::Refused(Refusal::NotFollowed) => 0,
+    };
+    (wants.iter())
+        .map(|w| w.label.len() + w.alternatives.iter().map(one).sum::<usize>())
+        .sum()
+}
+
+const TOO_LONG: &str = "its address is too long";
+
+#[test]
+fn externals_long_address_refused() {
+    // Security review 1, M3 (D698): one long text aliased into every include
+    // is not copied per include, in a run file and in a followed one.
+    let entries = |entry: &str| -> String { (0..150).map(|_| format!("  - {entry}\n")).collect() };
+    let long = "r".repeat(500 * 1024);
+    for (entry, refused) in [
+        ("{project: x/y, ref: *r, file: f.yml}", true),
+        ("{project: x/y, file: *r}", true),
+        ("{project: x/y, file: [a.yml, *r]}", true),
+        ("{project: *r, file: f.yml}", true),
+        ("{component: *r}", true),
+        ("{remote: *r}", false),
+        ("{template: *r}", false),
+    ] {
+        let text = format!(".r: &r \"{long}\"\ninclude:\n{}", entries(entry));
+        let run = wants_of(&MemFiles::new().run(
+            ".gitlab-ci.yml",
+            &format!("{text}variables:\n  TAG: \"1\"\n"),
+        ));
+        let (_, followed) = nested(project("build.yml", None), &text);
+        for wants in [run, followed] {
+            assert!(wants.len() >= 150, "{entry}: {}", wants.len());
+            assert!(held(&wants) < 1 << 20, "{entry}: {} bytes", held(&wants));
+            let last = &wants[wants.len() - 1].alternatives;
+            assert_eq!(*last == unreadable(TOO_LONG), refused, "{entry}: {last:?}");
+        }
+    }
+    // A nested `local:` is an address, too.
+    let text = format!(".r: &r \"{long}\"\ninclude:\n{}", entries("{local: *r}"));
+    let (_, wants) = nested(project("build.yml", None), &text);
+    assert!(held(&wants) < 1 << 20, "{} bytes", held(&wants));
+    assert_eq!(wants[149].alternatives, unreadable(TOO_LONG));
+}
+
+#[test]
+fn externals_address_limits() {
+    // D698: a host, project or ref of 255 bytes and a file of 1024 are read,
+    // one byte more is refused; the label of a refused one is cut.
+    let entry = |project: usize, git_ref: usize, file: usize| {
+        let n = |n: usize| "n".repeat(n);
+        let (p, r, f) = (n(project), n(git_ref), n(file));
+        wants_of(&app(&format!(
+            "  - project: {p}\n    ref: {r}\n    file: {f}\n"
+        )))
+        .remove(0)
+    };
+    let max = entry(255, 255, 1024);
+    assert!(
+        matches!(&max.alternatives[..], [External::Project { file, .. }] if file.len() == 1024),
+        "{:?}",
+        max.alternatives
+    );
+    assert_eq!(max.label.len(), 255 + 1 + 255 + 1 + 1024);
+    for (p, r, f) in [(256, 9, 9), (9, 256, 9), (9, 9, 1025)] {
+        let w = entry(p, r, f);
+        assert_eq!(w.alternatives, unreadable(TOO_LONG), "{p} {r} {f}");
+        assert!(w.label.ends_with('…') && w.label.len() < 700, "{}", w.label);
+    }
+    // A component: its version is a ref.
+    let component = |n: usize| {
+        let v = "1".repeat(n);
+        let files = app(&format!("  - component: {SERVER}/g/p/c@{v}\n"));
+        wants_of(&files).remove(0).alternatives
+    };
+    assert_ne!(component(255), unreadable(TOO_LONG));
+    assert_eq!(component(256), unreadable(TOO_LONG));
+}
+
+#[test]
+fn long_local_include_is_the_reason() {
+    // D698: a run file's own `local:` over the limit names no file; the
+    // reason says so whatever the switches, with the path cut.
+    let entry = format!("  - local: {}.yml\n", "n".repeat(2000));
+    let files = app(&entry);
+    assert_eq!(wants_of(&files), []);
+    for follow in [true, false] {
+        let mut inputs = inputs();
+        inputs.follow = follow;
+        let got = rows(&files, &inputs);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains(&format!("({TOO_LONG})")), "{got:?}");
+    }
+}

@@ -81,11 +81,11 @@ pub(super) async fn phase<'a, P: Plugin>(
         for w in wants {
             let n = per_file.entry(w.pos.0).or_insert(0usize);
             *n += 1;
-            let key = (w.label.clone(), w.alternatives.clone(), w.in_followed_file);
             if w.in_followed_file && *n > MAX_WANTS_PER_FILE {
-                over.push(key);
+                over.push((w.label, w.alternatives, w.in_followed_file));
                 continue;
             }
+            let key = (w.label.clone(), w.alternatives.clone(), w.in_followed_file);
             #[cfg(test)]
             super::steps::tick();
             if decided.insert(key) && !w.alternatives.is_empty() {
@@ -717,6 +717,33 @@ mod tests {
                 "include project:a/b:y.yml could not be read (HTTP 500)",
             ]
         );
+    }
+
+    /// D698: every printed line cuts a label ([`TEXT_MAX`]); two that differ
+    /// only past the cut are two includes.
+    #[tokio::test]
+    async fn follow_labels_clipped_every_line() {
+        use crate::share::{TEXT_MAX, clip};
+        let long = |n: usize| format!("{}{n}", "l".repeat(2000));
+        let cut = clip(&long(0), TEXT_MAX);
+        let server = stub(&[("x.yml", 500, ""), ("y.yml", 500, "")]).await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![
+            want_of(&long(0), vec![ext("x.yml")], 0),
+            want_of(&long(0), vec![ext("x.yml")], 3),
+            want_of(&long(1), vec![ext("y.yml")], 5),
+        ]);
+        let (ctx, files) = (ctx(&server, &diag), files());
+        run(&fake, &ctx, &env(), &files).await;
+        let failed = format!("include {cut} could not be read (HTTP 500)");
+        assert_eq!(warnings(&diag), [failed.clone(), failed]);
+        ctx.note_follow_once(&long(0), "is read");
+        ctx.note_follow_once(&long(0), "is read");
+        ctx.note_follow_once(&long(1), "is read");
+        let (notes, _) = notes_warnings(&diag);
+        assert_eq!(notes, vec![format!("include {cut} is read"); 2]);
+        assert_eq!(limit_summary(3, &long(0)), limit_summary(3, &cut));
+        assert!(limit_summary(3, &long(0)).ends_with(&cut));
     }
 
     #[tokio::test]

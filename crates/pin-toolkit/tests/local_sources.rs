@@ -350,6 +350,42 @@ async fn nested_includes_read_and_noted() {
     }
 }
 
+/// Security review 1, M3 (D698): the names a followed file writes are cut in
+/// every line, as notes and as warnings, below the limit of an address and
+/// over it.
+#[tokio::test]
+async fn long_nested_names_cut_in_every_line() {
+    for (len, body) in [(900, "x: 1\n"), (900, "x: [\n"), (100_000, "x: 1\n")] {
+        let s = Scene::new(&format!("long-{len}-{}", body.len()));
+        s.project("g/app", "teama/app", &[(".gitlab-ci.yml", APP)]);
+        let names: Vec<String> = (0..9)
+            .map(|i| format!("{}{i}.yml", "n".repeat(len)))
+            .collect();
+        let locals = names.iter().map(|n| format!("  - local: \"/{n}\"\n"));
+        let build = String::from("include:\n") + &locals.collect::<String>();
+        let mut tree = vec![("build.yml", build.as_str())];
+        tree.extend(names.iter().map(|n| (n.as_str(), body)));
+        s.checkout("g/lib", "teama/ci-lib", &tree);
+        s.trust_group("");
+        for flags in [&[][..], &["--json"]] {
+            let run = s.run("g/app", flags).await;
+            assert!(run.out.stderr.contains("nnn…"), "{}", run.out.stderr);
+            let json: serde_json::Value = match flags {
+                [] => serde_json::Value::Null,
+                _ => serde_json::from_str(&run.out.stdout).expect("JSON"),
+            };
+            let warnings = json["warnings"].as_array().cloned().unwrap_or_default();
+            let warned = !flags.is_empty() && body.ends_with("[\n");
+            assert_eq!(!warnings.is_empty(), warned, "{len} {flags:?} {json}");
+            let messages = warnings.iter().map(ToString::to_string);
+            let lines = run.out.stderr.lines().map(str::to_owned);
+            for line in lines.chain(messages) {
+                assert!(line.len() < 1024, "{len} {flags:?}: {} bytes", line.len());
+            }
+        }
+    }
+}
+
 /// The app of S21 with these includes, line for line.
 fn app(includes: &str) -> String {
     let image = "registry.example.com/teama/app:$TAG";
