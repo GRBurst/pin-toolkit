@@ -307,6 +307,10 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   V1e-2b (review N1). RED (`run/remote.rs` tests): `ctx_repo_opened_once`, `ctx_locate_memo`,
   `ctx_local_file_too_large`. Size ≈ 45.
   files: crates/pin-core/src/run.rs, crates/pin-core/src/run/remote.rs · verify: TC ctx_ && TT '' && OPT0 · check: `grep -q 'fn ctx_repo_opened_once' crates/pin-core/src/run/remote.rs` · depends: Join A
+- [x] V1e2a.T17a (split off T17, size): the texts of source (1), `entry_not_checkout`, `entry_foreign`, `local_miss`
+  with `LocalAt` and `LocalWhy` (§F.6; D646, D650, D654). RED: `entry_verdict_texts_as_in_f6`,
+  `local_miss_texts_as_in_f6`.
+  files: crates/pin-core/src/follow.rs · verify: TC texts_as_in_f6 && OPT0 · check: `grep -q 'fn local_miss_texts_as_in_f6' crates/pin-core/src/follow.rs` · depends: T16
 - [ ] V1e2a.T17: Route source (1), a `sources` path (D650, D651, D658, D661, D666; S32, S64).
   `route(env, loc, e, in_followed_file, pass)` (§F.3): `Pass::Local` runs (1)–(3) and stops before (4) (`read: None`
   when no local source served or ended the want); `Pass::Api { local }` runs (4) only. Until T20b the phase calls

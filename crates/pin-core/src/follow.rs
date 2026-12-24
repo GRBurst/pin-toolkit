@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::git::read_at::{GitReadError, Located};
+use crate::git::read_at::{GitReadError, Located, Miss, Unusable};
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
 use crate::policy::ProjectPath;
@@ -588,28 +588,95 @@ pub const PROJECT_MOVED: &str = "project moved";
 /// together are the URL (VD74).
 pub const PATH_NOT_ALLOWED: &str = "the URL's project is outside the host's remote-read-paths";
 
+/// `sources entry <K> (<layer> config)`: how every text names an entry.
+fn entry_name(e: &SourceEntry) -> String {
+    format!("sources entry {} ({} config)", e.key, e.layer)
+}
+
 /// `sources entry <K> (<layer> config) is not used (<why>)` (D475, VD74).
 pub fn not_used(e: &SourceEntry, why: &str) -> String {
-    format!(
-        "sources entry {} ({} config) is not used ({why})",
-        e.key, e.layer
-    )
+    format!("{} is not used ({why})", entry_name(e))
 }
 
 /// D578 (VD74): `sources entry <K> (<layer> config): <class>` (a `could
 /// not be read` tail), a read through the entry that failed in transport:
 /// the error's class, never its request URL.
 pub fn entry_failed(e: &SourceEntry, class: &str) -> String {
-    format!("sources entry {} ({} config): {class}", e.key, e.layer)
+    format!("{}: {class}", entry_name(e))
 }
 
 /// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a
 /// `could not be read` tail).
 pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String {
-    format!(
-        "sources entry {} ({} config): host not enabled: {h}",
-        e.key, e.layer
-    )
+    format!("{}: host not enabled: {h}", entry_name(e))
+}
+
+/// D650, a `follow` warning: `sources entry <K> (<layer> config): not a
+/// checkout of <K>`.
+pub fn entry_not_checkout(e: &SourceEntry) -> String {
+    format!("{}: not a checkout of {}", entry_name(e), e.key)
+}
+
+/// D650, D648, a `trust` warning: `sources entry <K> (<layer> config):
+/// owned by another user`.
+pub fn entry_foreign(e: &SourceEntry) -> String {
+    format!("{}: owned by another user", entry_name(e))
+}
+
+/// A local copy in a text: by its folder as `shown`, or, for the path of a
+/// `sources` entry, by the entry: its folder is never printed (D654).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalAt<'a> {
+    Copy(&'a LocalCopy),
+    Entry(&'a SourceEntry),
+}
+
+/// Why a local copy did not serve a want.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalWhy<'a> {
+    /// It has no `file` at `git_ref` (`None`: the remote's default branch).
+    Missing {
+        what: Miss,
+        git_ref: Option<&'a str>,
+        file: &'a str,
+    },
+    Unusable(Unusable),
+    /// Another user's, so it is not read (D648).
+    Foreign,
+}
+
+/// The `<local>` of a reason (V §6.1 L2, D654): `local copy <dir> …` or
+/// `local copy of sources entry <K> (<layer> config) …`.
+pub fn local_miss(at: LocalAt<'_>, why: LocalWhy<'_>) -> String {
+    let copy = match at {
+        LocalAt::Copy(c) => format!("local copy {}", c.shown),
+        LocalAt::Entry(e) => format!("local copy of {}", entry_name(e)),
+    };
+    let why = match why {
+        LocalWhy::Missing {
+            what,
+            git_ref,
+            file,
+        } => {
+            let at = git_ref.unwrap_or("refs/remotes/origin/HEAD");
+            match what {
+                Miss::NoRef => format!("has no {at}"),
+                Miss::NoFile => format!("has no file {file} at {at}"),
+                // It was one when it was found.
+                Miss::NoCheckout => "cannot be opened".into(),
+            }
+        }
+        LocalWhy::Unusable(why) => match why {
+            Unusable::Reftable => "uses reftable",
+            Unusable::Sha256 => "is a SHA-256 repository",
+            Unusable::LacksObject { promisor: true } => "lacks an object (partial clone)",
+            Unusable::LacksObject { promisor: false } => "lacks an object",
+            Unusable::Open => "cannot be opened",
+        }
+        .into(),
+        LocalWhy::Foreign => "is owned by another user".into(),
+    };
+    format!("{copy} {why}")
 }
 
 /// Row 91 without `no local copy`: remote reads to `h` are not allowed.
@@ -826,6 +893,12 @@ mod tests {
             kind,
             foreign: false,
         }
+    }
+
+    /// The `sources` entry of `key` with a local path.
+    fn local_entry(key: &str, layer: &'static str) -> SourceEntry {
+        let path = "/srv/secret".into();
+        src(key, layer, Source::Local { path })
     }
 
     /// The names of `s`'s candidates for `project` on `host`, in order.
@@ -1214,6 +1287,65 @@ mod tests {
             "sources entry teamA/ci-lib (repository config) is not used \
              (the URL's project is outside the host's remote-read-paths)"
         );
+    }
+
+    /// §F.6 (D650): the entry's key as written, twice, and its layer.
+    #[test]
+    fn entry_verdict_texts_as_in_f6() {
+        let e = local_entry("teamA/ci-lib", "group");
+        assert_eq!(
+            entry_not_checkout(&e),
+            "sources entry teamA/ci-lib (group config): not a checkout of teamA/ci-lib"
+        );
+        assert_eq!(
+            entry_foreign(&e),
+            "sources entry teamA/ci-lib (group config): owned by another user"
+        );
+    }
+
+    /// §F.6 (D646, D654): every form of `<local>`; a `sources` path is named
+    /// by its entry, never by its folder.
+    #[test]
+    fn local_miss_texts_as_in_f6() {
+        let c = copy(LocalKind::Run, "../lib", PRIMARY, "teama/ci-lib");
+        let missing = |what, git_ref| LocalWhy::Missing {
+            what,
+            git_ref,
+            file: "ci/a.yml",
+        };
+        let v1 = Some("v1");
+        let lacks = |promisor| LocalWhy::Unusable(Unusable::LacksObject { promisor });
+        let all = [
+            (missing(Miss::NoRef, v1), "has no v1"),
+            (
+                missing(Miss::NoRef, None),
+                "has no refs/remotes/origin/HEAD",
+            ),
+            (missing(Miss::NoFile, v1), "has no file ci/a.yml at v1"),
+            (
+                missing(Miss::NoFile, None),
+                "has no file ci/a.yml at refs/remotes/origin/HEAD",
+            ),
+            (missing(Miss::NoCheckout, v1), "cannot be opened"),
+            (LocalWhy::Unusable(Unusable::Reftable), "uses reftable"),
+            (
+                LocalWhy::Unusable(Unusable::Sha256),
+                "is a SHA-256 repository",
+            ),
+            (lacks(true), "lacks an object (partial clone)"),
+            (lacks(false), "lacks an object"),
+            (LocalWhy::Unusable(Unusable::Open), "cannot be opened"),
+            (LocalWhy::Foreign, "is owned by another user"),
+        ];
+        let e = local_entry("teamA/ci-lib", "global");
+        for (why, text) in all {
+            let at = LocalAt::Copy(&c);
+            assert_eq!(local_miss(at, why), format!("local copy ../lib {text}"));
+            assert_eq!(
+                local_miss(LocalAt::Entry(&e), why),
+                format!("local copy of sources entry teamA/ci-lib (global config) {text}")
+            );
+        }
     }
 
     /// D476: the address read, in the form a followed file keeps it.
