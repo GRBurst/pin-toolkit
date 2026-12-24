@@ -22,6 +22,7 @@
 //! that does not parse is a [`ScanError`] (no fallback, D32).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use pin_core::oci::ChartRef;
 use pin_core::plugin::{ImagePaths, ScanError};
@@ -111,15 +112,17 @@ pub enum PinTarget {
         end: usize,
         /// The decoded chart word (quotes stripped).
         value: String,
-        /// The `--version` argument of the same command, if any.
-        version: Option<HelmVersion>,
+        /// The `--version` argument of the same command, if any; its charts
+        /// share it (D708).
+        version: Option<Arc<HelmVersion>>,
         /// `--devel` is set.
         devel: bool,
         /// A discovery problem: the row is `skipped (<reason>)`.
         skip: Option<String>,
         /// The script scalar as scanned (the splice guard compares its edited
-        /// file with it, L1: no second scan of the original text).
-        scalar: ScalarRef,
+        /// file with it, L1: no second scan of the original text); the charts
+        /// of one script share it (D708).
+        scalar: Arc<ScalarRef>,
         /// The chart word's range in the scalar's decoded value (quotes
         /// excluded).
         dec: (usize, usize),
@@ -331,8 +334,10 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
                 "component" => out.push(yaml_target(text, s, COMPONENT, comment_ok(s.line))),
                 _ => {}
             }
-        } else if let ts @ [_, ..] = &script::helm_targets(text, &lines, s)[..] {
-            out.extend(ts.iter().cloned());
+        } else if let ts = script::helm_targets(text, &lines, s)
+            && !ts.is_empty()
+        {
+            out.extend(ts);
         } else if extra.matches(&s.path) {
             out.push(yaml_target(text, s, IMAGE, true));
         }

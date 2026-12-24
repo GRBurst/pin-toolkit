@@ -1037,6 +1037,25 @@ fn aliased_texts_are_not_copied_per_entry() {
     assert_eq!(copied(&rows), []);
 }
 
+/// D708: a script is kept once, not per chart that it names, and so is the
+/// version that the charts of one command share.
+#[test]
+fn charts_of_a_script_share_its_text() {
+    let _lock = serial();
+    let image = "a: {image: \"$TAG/x\"}\n";
+    let lines = "  - |\n".to_string() + &"    helm pull oci://r.io/a/b --version 1\n".repeat(1000);
+    let version = format!(
+        "  - \"helm pull --version {} {}\"\n",
+        "1".repeat(TEXT),
+        "oci://r.io/a/b ".repeat(TIMES)
+    );
+    let rows = [
+        ("lines", format!("{image}j:\n  script:\n{lines}")),
+        ("version", format!("{image}j:\n  script:\n{version}")),
+    ];
+    assert_eq!(copied(&rows), []);
+}
+
 /// Security review 4, P1 and P2: an alias of an anchor that lies in another
 /// anchor repeats what is below it for a few bytes; the copies share it.
 #[test]
