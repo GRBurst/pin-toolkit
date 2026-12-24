@@ -241,7 +241,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   `hostile_shapes_…` on `refalias`; above 55 B/unit or 500 MB → charge one unit per `RefTag` (D634; new `spend_table`
   literals) and report. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/{load.rs,occur.rs,mod.rs} · verify: TG reference && TG scan_budget && TG hostile_shapes && OPT0 · check: `grep -q 'own_tags' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T16
-- [ ] V1e1d.T18: Drop the tree (D629). `FileModel.docs` goes; the tree dies at the end of `Loader::read`. The type checker is
+- [x] V1e1d.T18: Drop the tree (D629). `FileModel.docs` goes; the tree dies at the end of `Loader::read`. The type checker is
   the red: any reader left does not compile. The rustdoc of `Loader.paths` and D567's comments now say what the budget bounds
   (the walk). MEM `pass_peak_memory_follow_heavy`: realistic ≤ **15.5 ×** or stop and report (§B.2; with another BA value `b` at
   T0: ≤ `b` − 8.1 ×); lower `FOLLOW_HEAP`/`FOLLOW_RSS` to measurement + 15 %. Planted: keep `docs` → the new bound red. Size ≈ 10.

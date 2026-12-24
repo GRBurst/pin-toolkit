@@ -8,7 +8,6 @@ use pin_core::files::{Globbed, ProjectFile, ProjectFiles};
 use pin_core::follow::External;
 use pin_core::origin::FileId;
 use pin_core::plugin::ImagePaths;
-use pin_core::yaml::Doc;
 
 use super::budget;
 use super::entries::{EntryUse, entry_uses};
@@ -17,7 +16,8 @@ use super::occur::{Seg, alias_facts, reference_facts};
 use super::uses::{declared_images, file_targets};
 use super::value::{Scalar, Value, file_value, file_value_checked, too_deep_msg};
 
-/// One loaded file: its text, every document and the configuration document.
+/// One loaded file: its text, the configuration and what else later steps read
+/// from its tree (D629).
 #[derive(Debug)]
 pub(crate) struct FileModel {
     pub id: FileId,
@@ -27,8 +27,6 @@ pub(crate) struct FileModel {
     #[allow(dead_code)] // V1d: the run-time and claim paths read it
     pub in_run: bool,
     pub text: Arc<str>,
-    #[allow(dead_code)] // build-up: V1e1d.T18 (D337)
-    pub docs: Vec<Doc>,
     pub config_index: Option<usize>,
     pub config: Option<Value>,
     pub facts: Facts,
@@ -89,8 +87,9 @@ pub(crate) struct Loader<'f> {
     follow: bool,
     api_includes: bool,
     api_sources: bool,
-    /// What the path budget has left (D567): the files of one model share
-    /// [`pin_core::yaml::MAX_PATH_BYTES`], since each keeps its tree.
+    /// What the path budget has left (D567): the walks of one model's files
+    /// share [`pin_core::yaml::MAX_PATH_BYTES`] of key paths. It bounds the
+    /// parsing; each tree is dropped when its file is read (D629).
     paths: usize,
     /// `image-paths`: which other values of a file are targets (V1c, D334).
     image_paths: ImagePaths,
@@ -297,7 +296,6 @@ impl<'f> Loader<'f> {
             display: file.display.clone(),
             in_run: file.in_run,
             text,
-            docs,
             config_index,
             config,
             facts,
@@ -313,6 +311,7 @@ mod tests {
     use crate::pipeline::{Inputs, parity_shapes};
     use crate::vars::Computed;
     use pin_core::files::{Followed, MemFiles};
+    use pin_core::yaml::Doc;
 
     /// The tree of `m` parsed again, as `read` parsed it.
     fn tree_of(m: &FileModel) -> Vec<Doc> {
