@@ -6,6 +6,7 @@
 mod tls_support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use pin_core::net::Trace;
@@ -13,6 +14,8 @@ use pin_core::net::tls::CaCerts;
 use pin_core::oci::{ImageRef, RegError};
 use pin_core::run::{Ctx, ResolverEnv};
 use tls_support::{TestCa, TlsProxy, scratch, tls_proxy, upgrade_proxy};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{any, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -369,4 +372,133 @@ async fn gitlab_token_stays_on_its_host_after_an_https_upgrade() {
     let at_a = u.https_a.received_requests().await.unwrap();
     assert!(at_a.last().unwrap().headers.contains_key("private-token"));
     assert!(u.b.received_requests().await.unwrap().is_empty());
+}
+
+/// An HTTP proxy on 127.0.0.1: a `CONNECT` to any host becomes a tunnel to
+/// the TLS endpoint `tls`; every other request goes to `plain` as it is.
+async fn http_proxy(plain: SocketAddr, tls: u16) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut first = [0u8; 1];
+                let connect = matches!(from.peek(&mut first).await, Ok(1)) && first[0] == b'C';
+                let mut to = if connect {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(from.read_u8().await.unwrap());
+                    }
+                    from.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                    TcpStream::connect(("127.0.0.1", tls)).await.unwrap()
+                } else {
+                    TcpStream::connect(plain).await.unwrap()
+                };
+                let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+            });
+        }
+    });
+    port
+}
+
+/// D761: reqwest puts the login of an `HTTP_PROXY` into the headers of an
+/// http request, so a hop that goes on to https must not copy them: the
+/// server behind the tunnel would get the proxy password. The registry
+/// login still survives the upgrade on its own host, and nothing but
+/// `Accept` reaches another one.
+#[tokio::test]
+async fn proxy_login_never_reaches_a_server_after_an_https_upgrade() {
+    let own = ["accept", "authorization", "host"].as_slice();
+    let foreign = ["accept", "host"].as_slice();
+    let rows = [
+        // (base, first redirect, https host, header names there)
+        ("http://a.test", "https://a.test/x", "a.test", own),
+        ("http://a.test:81", "https://a.test:81/x", "a.test:81", own),
+        ("http://a.test", "http://b.test/z", "b.test", foreign),
+    ];
+    let ca = TestCa::new("corp");
+    let ca_file = ca.write(&scratch("proxy-login"), "corp.pem");
+    for (base, first, host, names) in rows {
+        let (plain, https) = (MockServer::start().await, MockServer::start().await);
+        let to = |url: &str| ResponseTemplate::new(307).insert_header("location", url);
+        Mock::given(path("/z"))
+            .respond_with(to("https://b.test/x"))
+            .mount(&plain)
+            .await;
+        Mock::given(header_exists("authorization"))
+            .respond_with(to(first))
+            .mount(&plain)
+            .await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(401).insert_header("www-authenticate", "Basic realm=\"r\""),
+            )
+            .mount(&plain)
+            .await;
+        Mock::given(path("/x"))
+            .respond_with(to("/y"))
+            .mount(&https)
+            .await;
+        Mock::given(path("/y"))
+            .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+            .mount(&https)
+            .await;
+        let tls = tls_proxy(*https.address(), &ca, &["a.test", "b.test"]).await;
+        let port = http_proxy(*plain.address(), tls.port).await;
+
+        // reqwest reads the proxy from the process environment: the client
+        // runs in its own process, the test binary again.
+        let proxy = format!("http://pu:SECRET-VALUE-P@127.0.0.1:{port}");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["child_digest_by_proxy", "--exact", "--ignored"])
+            .env("PROXY_TEST_BASE", base)
+            .env("PROXY_TEST_CA", &ca_file);
+        for name in ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"] {
+            child.env_remove(name);
+        }
+        for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
+            child.env(name, &proxy);
+        }
+        let out = tokio::task::spawn_blocking(move || child.output().unwrap())
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{base} -> {first}: {text}");
+
+        // The proxy itself gets its login.
+        let at_proxy = plain.received_requests().await.unwrap();
+        assert!(
+            (at_proxy.iter()).all(|r| r.headers.contains_key("proxy-authorization")),
+            "{base} -> {first}"
+        );
+        let seen: Vec<_> = (https.received_requests().await.unwrap().iter())
+            .map(|r| {
+                let mut names: Vec<_> = r.headers.keys().map(|n| n.to_string()).collect();
+                names.sort();
+                let host = r.headers["host"].to_str().unwrap().to_string();
+                (host, r.url.path().to_string(), names)
+            })
+            .collect();
+        let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+        let want = ["/x", "/y"].map(|p| (host.to_string(), p.to_string(), names.clone()));
+        assert_eq!(seen, want, "{base} -> {first}");
+    }
+}
+
+/// The child of `proxy_login_never_reaches_a_server_after_an_https_upgrade`:
+/// one signed-in manifest HEAD at `PROXY_TEST_BASE`.
+#[tokio::test]
+#[ignore = "run by proxy_login_never_reaches_a_server_after_an_https_upgrade"]
+async fn child_digest_by_proxy() {
+    let Ok(base) = std::env::var("PROXY_TEST_BASE") else {
+        return; // `--ignored` by hand
+    };
+    let mut e = env(&[
+        ("SSL_CERT_FILE", &std::env::var("PROXY_TEST_CA").unwrap()),
+        ("DOCKERHUB_USER", "u"),
+        ("DOCKERHUB_TOKEN", "SECRET-VALUE-H1"),
+    ]);
+    e.base_urls.registry.insert("docker.io".into(), base);
+    assert_eq!(digest(e, "docker.io").await, Ok(DIGEST.into()));
 }
