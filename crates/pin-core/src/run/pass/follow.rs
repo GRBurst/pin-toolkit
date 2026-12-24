@@ -9,8 +9,8 @@ use tokio::sync::Semaphore;
 use crate::files::Followed;
 use crate::follow::{
     Admitted, External, LIMIT, LocalCopy, MOVED, NO_LOCAL_COPY, NotRead, PROJECT_MOVED, Pass,
-    Routed, S40_TAIL, Scope, Via, Want, admit_as, entry_failed, limit_summary, not_used,
-    read_local, relocal, route, same_source,
+    Routed, S40_TAIL, Scope, SourceEntry, Via, Want, admit_as, entry_failed, limit_summary,
+    not_used, read_local, relocal, route, same_copy, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -29,6 +29,10 @@ const MAX_REQUESTS: usize = 150;
 /// file's later wants are only counted as not read at the limit. Run files
 /// are the project's own, metered with its model.
 const MAX_WANTS_PER_FILE: usize = MAX_REQUESTS + 1;
+
+/// How each followed file was read (D477), and the local copy it was read
+/// from, with the `sources` entry that names it, if one does (D652).
+type Vias = BTreeMap<FileId, (Via, Option<(LocalCopy, Option<SourceEntry>)>)>;
 
 /// The pass's files plus every followed file the rounds read: round 0
 /// walks the run files, each later round only the files the previous one
@@ -56,10 +60,9 @@ pub(super) async fn phase<'a, P: Plugin>(
     // first (once a followed text is checked), then by each followed file in
     // want order.
     let mut paths = None;
-    // The source each followed file was read through (D477) with its local
-    // copy (D652), and the `external_ok` outcome per address read (D478,
-    // D572).
-    let (mut via, mut charged) = (BTreeMap::new(), BTreeMap::new());
+    // How each followed file was read, and the `external_ok` outcome per
+    // address read (D478, D572).
+    let (mut via, mut charged) = (Vias::new(), BTreeMap::new());
     if !env.follow {
         return f;
     }
@@ -182,7 +185,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                             f.insert_as(e.clone(), w.in_followed_file, read_as, &w.label, text);
                         // A file shared with an earlier key is walked once.
                         if f.count() > before {
-                            via.insert(id, (v, copy.map(|(c, _)| c)));
+                            via.insert(id, (v, copy.map(|(c, _)| (c, used))));
                             if walk {
                                 next.push(id);
                             }
@@ -267,7 +270,7 @@ fn next_read(
     env: &ProjectEnv,
     ctx: &Ctx,
     f: &Followed<'_>,
-    via: &BTreeMap<FileId, (Via, Option<LocalCopy>)>,
+    via: &Vias,
     w: &Want,
     at: &mut Stand,
 ) -> (Result<(Admitted, Via), NotRead>, Routed) {
@@ -291,26 +294,35 @@ fn next_read(
 }
 
 /// One pass of [`route`] for the alternative `at` stands at (D473). A want
-/// of a file read through a URL that names the file's own (host, project,
-/// ref) is read the same way, without a lookup (D477).
+/// that names its file's own (host, project, ref) is read as the file was
+/// (V §6.1): through its URL without a lookup (D477), or from its local copy,
+/// if that has it (D652).
 fn routed(
     env: &ProjectEnv,
     ctx: &Ctx,
     f: &Followed<'_>,
-    via: &BTreeMap<FileId, (Via, Option<LocalCopy>)>,
+    via: &Vias,
     w: &Want,
     at: &Stand,
 ) -> Routed {
     let e = &w.alternatives[at.stage];
     if w.in_followed_file
-        && matches!(via.get(&w.pos.0), Some((Via::Url, _)))
+        && let Some((v, copy)) = via.get(&w.pos.0)
         && let Some(o) = f.file(w.pos.0).and_then(|o| o.external.as_ref())
         && same_source(o, e)
     {
-        return Routed {
-            read: Some(admit_as(env, e, Via::Url).map(|a| (a, Via::Url))),
-            ..Routed::default()
+        let same = match (v, copy) {
+            (Via::Url, _) => Some(Routed {
+                read: Some(admit_as(env, e, Via::Url).map(|a| (a, Via::Url))),
+                ..Routed::default()
+            }),
+            // The API's turn comes after the copy was looked into.
+            (Via::Local, Some((c, used))) if !at.api => same_copy(ctx, c, used.as_ref(), e),
+            _ => None,
         };
+        if let Some(r) = same {
+            return r;
+        }
     }
     let pass = match (at.api, at.moved) {
         (true, _) => Pass::Api { local: at.local() },
@@ -2212,6 +2224,165 @@ mod tests {
             let f = run(&fake, &ctx, &env, &files).await;
             assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
             assert_eq!(bytes(lib.0.root()), before);
+        }
+
+        // Includes of a file read from a copy (D652).
+
+        const MAIN: &str = "at refs/remotes/origin/HEAD";
+
+        /// D652 (V §6.1 "fetched the same way"): what a file read from a copy
+        /// includes from its own project and ref is read from that copy, at
+        /// any depth, though one before it in source order has the file too;
+        /// what the copy lacks goes through the source order.
+        #[tokio::test]
+        async fn phase_nested_local_same_copy() {
+            let nested = "include: y.yml\ninclude: z.yml\ninclude: w.yml\n";
+            let app = Checkout::new(
+                "same-app",
+                &[
+                    ("y.yml", "app: y\n"),
+                    ("v.yml", "app: v\n"),
+                    ("z.yml", "app: z\n"),
+                ],
+            );
+            let lib = Checkout::new(
+                "same-lib",
+                &[
+                    ("x.yml", nested),
+                    ("y.yml", "include: either:gone.yml,v.yml\n"),
+                    ("v.yml", "lib: v\n"),
+                ],
+            );
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let copies = vec![app.copy("app", HOST, "a/b"), lib.copy("lib", HOST, "a/b")];
+            let env = with_copies(offline(), copies);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let why = "is not read (local copy app has no file w.yml at \
+                       refs/remotes/origin/HEAD; api-includes = false)";
+            for (file, text) in [
+                ("y.yml", Ok("include: either:gone.yml,v.yml\n".into())),
+                ("v.yml", Ok("lib: v\n".into())),
+                ("z.yml", Ok("app: z\n".into())),
+                ("w.yml", Err(why.into())),
+            ] {
+                assert_eq!(nested_rec(&f, &ext(file)), Some(text), "{file}");
+            }
+            assert_eq!(nested_rec(&f, &ext("gone.yml")), None);
+            assert!(paths(&server).await.is_empty());
+            let (in_app, in_lib) = (format!("app {MAIN}"), format!("lib {MAIN}"));
+            let notes = vec![
+                read_note(&label("x.yml"), &in_lib, &head(&lib)),
+                read_note(&label("y.yml"), &in_lib, &head(&lib)),
+                read_note(&label("z.yml"), &in_app, &head(&app)),
+                read_note("either:gone.yml,v.yml", &in_lib, &head(&lib)),
+            ];
+            assert_eq!(notes_warnings(&diag), (notes, vec![]));
+        }
+
+        /// D652, D645: a file its includer's copy has but that is too large
+        /// ends the route there: no other source.
+        #[tokio::test]
+        async fn phase_nested_same_copy_too_large() {
+            let large = "x".repeat(crate::git::read_at::BLOB_CAP as usize + 1);
+            let app = Checkout::new("small-app", &[("y.yml", "app: y\n")]);
+            let tree = [("x.yml", "include: y.yml\n"), ("y.yml", large.as_str())];
+            let lib = Checkout::new("large-lib", &tree);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let copies = vec![app.copy("app", HOST, "a/b"), lib.copy("lib", HOST, "a/b")];
+            let env = with_copies(env(), copies);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let why = "could not be read (too large)";
+            assert_eq!(nested_rec(&f, &ext("y.yml")), Some(Err(why.into())));
+            assert!(paths(&server).await.is_empty());
+            assert_eq!(
+                warnings(&diag),
+                [format!("include project:a/b:y.yml {why}")]
+            );
+        }
+
+        /// D655, R8.3-1: the note of an include read from the copy of a
+        /// `sources` path names the entry at every depth, never the folder.
+        #[tokio::test]
+        async fn phase_nested_same_copy_names_entry() {
+            let tree = [
+                ("x.yml", "include: y.yml\n"),
+                ("y.yml", "include: z.yml\n"),
+                ("z.yml", "l: 1\n"),
+            ];
+            let lib = Checkout::new("same-entry", &tree);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_path(offline(), "a/b", Ok(lib.copy("", HOST, "a/b")));
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(nested_rec(&f, &ext("z.yml")), Some(Ok("l: 1\n".into())));
+            let from = "is read from sources entry a/b (global config)";
+            let note = |f| format!("include project:a/b:{f} {from} {MAIN} ({})", head(&lib));
+            let notes = ["x.yml", "y.yml", "z.yml"].map(note).to_vec();
+            assert_eq!(notes_warnings(&diag), (notes, vec![]));
+        }
+
+        /// D652, row 74: another project's file is looked for by origin: in
+        /// the copy whose origin is that project on the file host, which is
+        /// the origin host of the includer's copy.
+        #[tokio::test]
+        async fn phase_nested_project_other_copy_by_origin() {
+            // The includer's copy has a z.yml of its own.
+            let nested = "include: project:teama/shared:z.yml\n";
+            let lib = Checkout::new("origin-lib", &[("x.yml", nested), ("z.yml", "lib: 1\n")]);
+            let other = Checkout::new("origin-other", &[("z.yml", "other: 1\n")]);
+            let shared = Checkout::new("origin-shared", &[("z.yml", "shared: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let copies = vec![
+                other.copy("other", HOST, "teama/shared"),
+                shared.copy("shared", MIRROR, "TeamA/Shared"),
+            ];
+            let env = with_copies(offline(), copies);
+            let env = with_path(env, "teama/lib", Ok(lib.copy("", MIRROR, "teama/lib")));
+            let fake = FakeModel::new(vec![]).wants(vec![want_in("teama/lib", "x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let z = External::Project {
+                host: MIRROR.into(),
+                project: "teama/shared".into(),
+                git_ref: None,
+                file: "z.yml".into(),
+            };
+            assert_eq!(nested_rec(&f, &z), Some(Ok("shared: 1\n".into())));
+            assert!(paths(&server).await.is_empty());
+            let (notes, warned) = notes_warnings(&diag);
+            let from = format!("shared {MAIN}");
+            let note = read_note("project:teama/shared:z.yml", &from, &head(&shared));
+            assert_eq!((notes.len(), notes.last()), (2, Some(&note)));
+            assert_eq!(warned, Vec::<String>::new());
+        }
+
+        /// D655, D221 (VD62): the read note of an include that a followed file
+        /// writes holds that file's text, its label: escaped where printed.
+        #[tokio::test]
+        async fn phase_nested_local_label_escaped() {
+            let hostile = "y\u{1b}[31m\u{202e}.yml";
+            let nested = format!("include: {hostile}\n");
+            let tree = [("x.yml", nested.as_str()), (hostile, "l: 1\n")];
+            let lib = Checkout::new("nested-label", &tree);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_copies(offline(), vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(nested_rec(&f, &ext(hostile)), Some(Ok("l: 1\n".into())));
+            let all = diag.take();
+            let printed: String = all.iter().map(crate::diag::line).collect();
+            let from = format!("lib {MAIN}");
+            let y = r"project:a/b:y\u{1b}[31m\u{202e}.yml";
+            let note = |label: &str| read_note(label, &from, &head(&lib));
+            let want = [note(&label("x.yml")), note(y)];
+            let want = want.map(|n| format!("pin-toolkit: note: {n}\n"));
+            assert_eq!(printed, want.concat());
         }
 
         // Components (D660): one want, two template paths at one version.

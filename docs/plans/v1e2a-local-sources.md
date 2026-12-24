@@ -397,7 +397,7 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   miss: `<local>` = `local copy lib has no file templates/build.yml at v1`). Planted: a local miss ends the want (rev.
   1's phase) → `phase_component_second_template_local` red. Size ≈ 25.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_component && TT '' && OPT0 · check: `grep -q 'fn phase_component_second_template_local' crates/pin-core/src/run/pass/follow.rs` · depends: T20
-- [ ] V1e2a.T21: Same copy for a nested include (D652; V §6.1 "fetched the same way"). A want of a locally read file
+- [x] V1e2a.T21: Same copy for a nested include (D652; V §6.1 "fetched the same way"). A want of a locally read file
   whose alternative names that file's (host, project, ref) is located in the same copy without a new lookup (`routed`'s
   `Via::Local` arm); a miss there goes through `route`. (Rev. 1's permitted test changes moved to T17, D661.) RED:
   `phase_nested_local_same_copy`, `phase_nested_project_other_copy_by_origin`. Size ≈ 20.
@@ -923,6 +923,10 @@ As built (T20b), different from the sketch:
 - The local pass over the alternatives is one step (`next_read`), not one round per alternative, so slots stay in want
   order. The state is `Stand { stage, from, moved, api, miss }`; `copies` is the second half of `via`'s values.
 - The probe past the limit (D577) follows the same steps over all alternatives and says nothing (no note or warning).
+- (T21) `Err → route(..)` is for a miss or an unusable copy. A file that the includer's copy has but that is too large
+  ends the route there, as in `route` (D645: no other source). `via` keeps the `sources` entry next to the copy, for the
+  read note (D655). A miss in the same copy is not named: `route` looks there again, in source order, and its first miss
+  is the `<local>`.
 
 **F.5 Toolkit** (`crates/pin-toolkit/src/local.rs`, T11–T15):
 ```rust

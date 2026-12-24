@@ -384,12 +384,12 @@ fn admit_with(env: &ProjectEnv, e: &External, local: &str) -> Result<Admitted, N
 }
 
 /// `admit` with the switch of `via` (`Url`: `api_sources`, `SOURCES_OFF`),
-/// for a same-source read (D477).
+/// for a same-source read (D477). A read of a local copy is not admitted
+/// (VD66): what the copy does not serve is the API's.
 pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admitted, NotRead> {
     match via {
-        Via::Api => admit(env, e),
+        Via::Api | Via::Local => admit(env, e),
         Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF, NO_LOCAL_COPY),
-        Via::Local => admit(env, e), // build-up: V1e2a.T1
     }
 }
 
@@ -528,6 +528,24 @@ pub(crate) fn route(
         }
     }
     r
+}
+
+/// `e` in the copy `c` its includer was read from, through the `sources`
+/// entry `used` or found without one (D652). `None`: the copy does not have
+/// it; [`route`] looks everywhere, there again, and says so.
+pub(crate) fn same_copy(
+    loc: &dyn Locate,
+    c: &LocalCopy,
+    used: Option<&SourceEntry>,
+    e: &External,
+) -> Option<Routed> {
+    let External::Project { git_ref, file, .. } = e else {
+        return None;
+    };
+    let mut r = Routed::default();
+    let name = used.map_or(LocalAt::Copy(c), LocalAt::Entry);
+    r.try_copy(loc, name, c, (git_ref.as_deref(), file));
+    r.read.is_some().then_some(r)
 }
 
 /// The ref and the file of a want.
