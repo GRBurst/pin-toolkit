@@ -13,6 +13,7 @@ use crate::text::LineIndex;
 
 use super::line_record::{Line, LinePlace, Lines, Said, Slot, Unit, after};
 use super::merge::{in_file, token_after};
+use super::site_edit::{NO_COMMENT, ONE_TAG};
 use super::{GroupPlan, Routed, site_edit, stale};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
@@ -144,7 +145,7 @@ impl<P: Plugin> Settle<'_, P> {
         let members: Vec<usize> = members.iter().copied().filter(replaces).collect();
         match members.windows(2).all(|w| out[w[0]].1 == out[w[1]].1) {
             true => members.iter().skip(1).for_each(|&k| drop_own(&mut out[k])),
-            false => self.refuse(out, &members),
+            false => self.refuse(out, &members, NO_COMMENT),
         }
     }
 
@@ -165,7 +166,7 @@ impl<P: Plugin> Settle<'_, P> {
         };
         let tags = members.iter().copied().filter(|&k| out[k].1.is_some());
         let (tags, none): (Vec<usize>, Vec<usize>) = tags.partition(has_place);
-        self.refuse(out, &none);
+        self.refuse(out, &none, NO_COMMENT);
         let settled = |out: &[Commented], tags: &[usize]| {
             let &first = tags.first().filter(|_| !owned)?;
             let site = site(&out[first].0);
@@ -177,11 +178,14 @@ impl<P: Plugin> Settle<'_, P> {
         let (pins, repins): (Vec<usize>, Vec<usize>) = tags.iter().partition(|k| pin(k));
         let refused = members.iter().any(|k| pin(k) && out[*k].0.row.is_some());
         if !pins.is_empty() && !repins.is_empty() && (refused || all.is_none()) {
-            self.refuse(out, &pins);
+            self.refuse(out, &pins, NO_COMMENT);
             all = settled(out, &repins);
         }
         let Some((first, planned)) = all else {
-            self.refuse(out, &tags);
+            self.refuse(out, &pins, NO_COMMENT);
+            // A re-pin's tag goes into a record: only one tag over several
+            // images may not be known for one of them (D625, D636).
+            self.refuse(out, &repins, if owned { NO_COMMENT } else { ONE_TAG });
             return None;
         };
         let (splice, unit) = planned?;
@@ -284,12 +288,12 @@ impl<P: Plugin> Settle<'_, P> {
         (tags.split(", ").all(tag_token)).then_some((Some(tags), unit))
     }
 
-    /// The groups `members` have no place for their comment: none of them
-    /// writes.
-    fn refuse(&self, out: &mut [Commented], members: &[usize]) {
+    /// The groups `members` have no place for their comment (`why`): none of
+    /// them writes.
+    fn refuse(&self, out: &mut [Commented], members: &[usize], why: &'static str) {
         for &k in members {
             let (r, c) = &mut out[k];
-            let why = Refusal::Skip(no_place());
+            let why = Refusal::Skip(Skip::new(ReasonClass::Policy, why));
             *r = refused(self.project, self.groups, r.group, &r.plan, why);
             *c = None;
         }
@@ -1501,7 +1505,8 @@ mod tests {
     fn repin_beside_a_word_is_refused() {
         let images = [("api:$V@", Is::Repin(Some("2.5.0"))), ("x:$W@", Is::Ok)];
         let (r, out) = flow(&images, "  # latest");
-        let why = "stale pin sha256:111111111111 kept: no safe place for comment";
+        let why = "stale pin sha256:111111111111 kept: no safe place for comment; \
+                   write one tag per image in the comment";
         assert_refused(&r[0], ReasonClass::Policy, why);
         assert_eq!(r[0].plan.status, Status::Unresolved);
         assert_eq!(out, line("reg/api:$V@, reg/x:$W@", "  # latest"));
@@ -1524,6 +1529,25 @@ mod tests {
         let (r, out) = flow(&[("a:$V@", same), ("b:$W@", Is::Ok), new], "  # 2.5.0");
         assert_eq!(r[0].plan.status, Status::Unresolved, "{r:?}");
         assert_eq!(out, line("reg/a:$V@, reg/b:$W@, reg/c:$V-x@+", "  # 2.5.0"));
+    }
+
+    /// D636: a re-pin refused for one tag that may not be every image's names
+    /// the remedy, which works; a first pin refused with it keeps its row.
+    #[test]
+    fn repin_beside_an_unknown_tag_names_the_remedy() {
+        let bump = ("a:$V@", Is::Repin(Some("2.5.0")));
+        let failed = ("b:$V@", Is::Failed);
+        let new = ("c:$W", Is::First("3.0.0"));
+        let (r, out) = flow(&[bump, failed, new], "  # 2.4.1");
+        let why = "stale pin sha256:111111111111 kept: no safe place for comment; \
+                   write one tag per image in the comment";
+        assert_refused(&r[0], ReasonClass::Policy, why);
+        assert_eq!(r[0].plan.status, Status::Unresolved);
+        assert_no_place(&r[1]);
+        assert_eq!(out, line("reg/a:$V@, reg/b:$V@, reg/c:$W", "  # 2.4.1"));
+        let (r, out) = flow(&[bump, failed], "  # 2.4.1, 2.4.1");
+        assert_all_written(&r);
+        assert_eq!(out, line("reg/a:$V@+, reg/b:$V@", "  # 2.5.0, 2.4.1"));
     }
 
     /// R6: settling a line costs a bounded number of steps per image.

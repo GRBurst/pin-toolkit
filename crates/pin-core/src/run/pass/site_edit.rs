@@ -66,6 +66,11 @@ pub(crate) fn route<T>(
 /// The row of a site group whose comment has no safe place (D418).
 pub(crate) const NO_COMMENT: &str = "no safe place for comment";
 
+/// The row of a re-pin whose line has one tag for several images, one of
+/// which may have another (D625), with the remedy (D636).
+pub(crate) const ONE_TAG: &str =
+    "no safe place for comment; write one tag per image in the comment";
+
 /// Whether the line of `site`'s token can hold its comment: it may follow
 /// the token, which lies on one line.
 pub(crate) fn has_place(site: &Site, text: &str) -> bool {
