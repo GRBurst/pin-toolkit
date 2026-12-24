@@ -532,6 +532,64 @@ fn unreaddoc(n: usize) -> MemFiles {
     })
 }
 
+/// The shapes of images whose variables have (short) values: what a use keeps
+/// grows with the parts of its value, and only those past the eighth are charged
+/// for it (D638), so two models of them may keep more than those of [`SHAPES`]
+/// ([`NAMES_BYTES`]).
+pub const NAMES: &[Shape] = &[
+    Shape {
+        name: "oneref",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 2_000, "$A"),
+    },
+    Shape {
+        name: "fourrefs",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 2_000, "$A$A$A$A"),
+    },
+    Shape {
+        name: "fourraw",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 2_000, "$R$R$R$R"),
+    },
+    Shape {
+        name: "chain8",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 2_000, "$C5"),
+    },
+    Shape {
+        name: "fiftyrefs",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 20, &"$A".repeat(50)),
+    },
+    Shape {
+        name: "chain50",
+        from: 1,
+        max: 1 << 12,
+        build: |n| names(n, 20, "$C49"),
+    },
+];
+
+/// `n` run files that each include one file with one job of `images` services
+/// `image`; `$A` is `a` and `$R` a raw one (two parts each), `$C<k>` reads `$A` through `k` + 1 more
+/// names (`k` + 3 parts, one in the other).
+fn names(n: usize, images: usize, image: &str) -> MemFiles {
+    let chain: String = (1..50).map(|k| format!(", C{k}: $C{}", k - 1)).collect();
+    let services = format!("{image},").repeat(images);
+    let two = format!(
+        "variables: {{A: a, R: {{value: a, expand: false}}, C0: $A{chain}}}\nx: {{script: [x], services: [{services}]}}\n"
+    );
+    let lib = MemFiles::new().repo("two.yml", &two);
+    (0..n).fold(lib, |f, r| {
+        f.run(&format!("r{r}.gitlab-ci.yml"), "include: two.yml\n")
+    })
+}
+
 // ---- measurements ----
 
 /// Does `shape` at size `n` exceed `cap`?
@@ -711,8 +769,13 @@ fn filtered(var: &str) -> Option<Vec<String>> {
 }
 
 fn shapes() -> Vec<&'static Shape> {
+    chosen(SHAPES)
+}
+
+/// Those of `all` that `BUDGET_SHAPES` names; every one without it.
+fn chosen(all: &'static [Shape]) -> Vec<&'static Shape> {
     let only = filtered("BUDGET_SHAPES");
-    (SHAPES.iter())
+    (all.iter())
         .filter(|s| only.as_ref().is_none_or(|o| o.iter().any(|n| n == s.name)))
         .collect()
 }
@@ -748,7 +811,7 @@ fn allocator_counts_a_known_allocation() {
 #[ignore = "release: prints the table"]
 fn measure_bytes_per_unit() {
     for cap in caps() {
-        for shape in shapes() {
+        for shape in [shapes(), chosen(NAMES)].concat() {
             print_row(&row(shape, cap));
         }
     }
@@ -815,6 +878,22 @@ fn hostile_shapes_cost_at_most_55_bytes_per_unit() {
             shape.name
         );
     }
+}
+
+/// D638 (security review 2 N1): one model of [`NAMES`] too.
+#[test]
+fn variable_names_cost_at_most_55_bytes_per_unit() {
+    let _lock = serial();
+    let mut misses = Vec::new();
+    for shape in NAMES {
+        let size = fit_size(shape, LOW_CAP).over;
+        let (one, _) = one_peak(shape, LOW_CAP, size);
+        let per_unit = per_unit(one, LOW_CAP);
+        if per_unit > MAX_BYTES_PER_UNIT as f64 {
+            misses.push(format!("{}: {per_unit:.1} B/unit", shape.name));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:?}");
 }
 
 /// The T45 row: the 2 MB extends-heavy config (12 000 jobs) needs at most 80 %
@@ -927,6 +1006,18 @@ fn two_models_fit_the_target_at_default() {
         let two = row(shape, DEFAULT).two;
         assert!(two <= TARGET_BYTES, "{}: {:.0} MB", shape.name, mb(two));
     }
+}
+
+/// The peak heap of two models of [`NAMES`] (D638): more than [`TARGET_BYTES`],
+/// as up to eight parts of a value are free. 500 MB for these too is open.
+const NAMES_BYTES: usize = 750_000_000;
+
+#[test]
+#[ignore = "release"]
+fn two_models_of_variable_names_stay_bounded() {
+    let two = NAMES.iter().map(|s| (s.name, row(s, DEFAULT).two));
+    let over: Vec<_> = two.filter(|(_, two)| *two > NAMES_BYTES).collect();
+    assert!(over.is_empty(), "{over:?}");
 }
 
 /// The 1-minute load average when it is above half the cores.

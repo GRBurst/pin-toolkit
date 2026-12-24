@@ -916,7 +916,7 @@ fn expand(
                     Some(Binding::Raw(id)) => {
                         st.read.insert(*id);
                         let v = defs.value(*id);
-                        let mut parts = Vec::new();
+                        let mut parts = Vec::with_capacity(1);
                         st.push(
                             &mut parts,
                             Part::Literal {
@@ -955,6 +955,9 @@ fn expand(
             }
         }
     }
+    // Kept as long as the use: room for four parts to hold one is most of what
+    // a name keeps (D638).
+    out.shrink_to_fit();
     out
 }
 

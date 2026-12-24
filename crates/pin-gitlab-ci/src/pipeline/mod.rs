@@ -553,14 +553,24 @@ fn spend_last(project: &Project<Target>) {
     budget::spend(budget::use_units() + texts + part_units(parts));
 }
 
-/// The units of a use's parts, each by the text it copies (M2, T43).
+/// The units of a use's parts, each by the text it copies (M2, T43), and of
+/// how many they are (D638).
 fn part_units(parts: &[Part]) -> usize {
-    let units = |p: &Part| match p {
-        Part::Literal { text, .. } => budget::copy_units(text.len()),
-        Part::Computed { value, .. } => budget::copy_units(value.len()),
-        Part::Var { parts, .. } => budget::copy_units(0) + part_units(parts),
-    };
-    parts.iter().map(units).sum()
+    /// The parts of `parts`, those within others too, and their texts' units.
+    fn texts(parts: &[Part]) -> (usize, usize) {
+        let one = |p: &Part| match p {
+            Part::Literal { text, .. } => (1, budget::copy_units(text.len())),
+            Part::Computed { value, .. } => (1, budget::copy_units(value.len())),
+            Part::Var { parts, .. } => {
+                let (n, units) = texts(parts);
+                (1 + n, budget::copy_units(0) + units)
+            }
+        };
+        let add = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
+        parts.iter().map(one).fold((0, 0), add)
+    }
+    let (n, units) = texts(parts);
+    units + budget::many_parts_units(n)
 }
 
 /// The failure of every use once the budget is exceeded (M2, T43).
@@ -2767,6 +2777,48 @@ mod tests {
         ] {
             let more = spent(&two, 51) - spent(&two, 1);
             assert!(more >= 50 * n * budget::use_units(), "{more}: {:.40}", two);
+            // In figures too: a charge of 0 passes the line above.
+            assert!(more >= 50 * n * 80, "{more}: {:.40}", two);
+        }
+    }
+
+    /// D638 (security review 2 N1): a use pays 20 units more for each part of
+    /// its value past the eighth, side by side or one in the other; up to eight,
+    /// as `$REG/app:$TAG` (five) and more names than that, cost their texts.
+    #[test]
+    fn parts_past_the_eighth_are_charged() {
+        let chain: String = (1..20).map(|k| format!("  C{k}: $C{}\n", k - 1)).collect();
+        let spent = |image: &str, parts: usize| {
+            let text = format!(
+                "variables:\n  A: a\n  R: r/x\n  C0: $A\n{chain}x:\n  script: [x]\n  image: {image}\n"
+            );
+            let ev = evaluated(&text);
+            let c = ev.project.uses[0].value.clone().expect("a value");
+            assert_eq!(count(&c.parts), parts, "{image}");
+            (budget::spent(), part_units(&c.parts))
+        };
+        fn count(parts: &[Part]) -> usize {
+            let within = |p: &Part| match p {
+                Part::Var { parts, .. } => count(parts),
+                _ => 0,
+            };
+            parts.iter().map(|p| 1 + within(p)).sum()
+        }
+        let (base, units) = spent("$R/app:$A", 5);
+        assert_eq!(units, 5);
+        let refs = |n: usize| "$A".repeat(n);
+        let table = [
+            (refs(4), 8, 8),
+            (refs(5), 10, 10 + 2 * 20),
+            (refs(20), 40, 40 + 32 * 20),
+            ("$C5".to_string(), 8, 8),
+            ("$C6".to_string(), 9, 9 + 20),
+            ("$C19".to_string(), 22, 22 + 14 * 20),
+        ];
+        for (image, parts, want) in table {
+            let (spent, units) = spent(&image, parts);
+            assert_eq!(units, want, "{image}");
+            assert_eq!(spent - base, want - 5, "{image}: spent by the use");
         }
     }
 
