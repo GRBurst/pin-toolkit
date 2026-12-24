@@ -1037,6 +1037,19 @@ fn aliased_texts_are_not_copied_per_entry() {
     assert_eq!(copied(&rows), []);
 }
 
+/// D707: a use's reason is cut when the use is kept, not when it is printed.
+#[test]
+fn reasons_of_uses_are_cut() {
+    let _lock = serial();
+    // Below the 64 KiB one value may read (D316), or that is the reason.
+    let (name, list) = ("v".repeat(TEXT - 1024), "*f,".repeat(TIMES));
+    let text = format!(
+        "variables:\n  B: &f \"${name}\"\n  ? \"{name}\"\n  : $B\n\
+         j: {{script: [x], services: [{list}]}}\n"
+    );
+    assert_eq!(copied(&[("cycle", text)]), []);
+}
+
 /// D708: a script is kept once, not per chart that it names, and so is the
 /// version that the charts of one command share.
 #[test]
@@ -1137,15 +1150,59 @@ fn bindings_of_shared_variables_cost_at_most_55_bytes_per_unit() {
             long + &jobs("parallel: {matrix: [*v]}, script: [x]"),
         ),
     ];
-    let rows = rows.map(|(what, text)| {
-        let (peak, over) = followed_peak((&file, &text), &[], LOW_CAP);
+    assert_eq!(dear(&file, &rows), []);
+}
+
+/// The rows `(what, text)` whose model, from a followed file `name`, peaks at
+/// more than [`MAX_BYTES_PER_UNIT`] at the low cap, which each exceeds.
+fn dear(name: &str, rows: &[(&'static str, String)]) -> Vec<(&'static str, usize)> {
+    let cost = |(what, text): &(&'static str, String)| {
+        // Below what a file reserves: the model parses it, then exceeds.
+        assert!(9 * text.len() < LOW_CAP, "{what}: {} bytes", text.len());
+        let (peak, over) = followed_peak((name, text), &[], LOW_CAP);
         assert!(over, "{what}: fits the cap");
-        (what, peak / LOW_CAP)
-    });
-    let dear: Vec<_> = (rows.iter())
-        .filter(|(_, bytes)| *bytes > MAX_BYTES_PER_UNIT)
+        eprintln!("{what}: {} B/unit", peak / LOW_CAP);
+        (*what, peak / LOW_CAP)
+    };
+    let costs = rows.iter().map(cost);
+    costs.filter(|(_, b)| *b > MAX_BYTES_PER_UNIT).collect()
+}
+
+/// D707: a use pays for all it keeps: itself, its parts, the definitions it
+/// read and the copy of the text that its target holds. Jobs repeat it through
+/// `extends`, a list through aliases.
+#[test]
+fn uses_cost_at_most_55_bytes_per_unit() {
+    let _lock = serial();
+    let list = "*f,".repeat(8000);
+    let jobs: String = (0..500)
+        .map(|j| format!("j{j}: {{extends: .t}}\n"))
         .collect();
-    assert!(dear.is_empty(), "{dear:?} of {rows:?}");
+    let shared = |image: &str| {
+        let services = format!("\"{image}\",").repeat(500);
+        format!("variables: {{A: x}}\n.t: {{script: [x], services: [{services}]}}\n{jobs}")
+    };
+    // `a`'s target is of the kind of `j`'s uses: they are joined to it.
+    let aliased = |image: &str, vars: &str| {
+        format!(
+            "variables: {{A: x{vars}}}\na: {{services: [&f \"{image}\"]}}\n\
+             j: {{script: [x], services: [{list}]}}\n"
+        )
+    };
+    let (reads, vars): (String, String) = (0..500)
+        .map(|i| (format!("$V{i}"), format!(", V{i}: x")))
+        .unzip();
+    let name = "v".repeat(4 << 10);
+    let rows = [
+        ("composed", shared("$A")),
+        ("two variables", shared("$A/$A:1")),
+        ("undefined", shared("$NOPE")),
+        ("parts", aliased(&"$A".repeat(2000), "")),
+        ("texts", aliased(&format!("$A/{name}"), "")),
+        ("definitions", aliased(&format!("{reads}$NOPE"), &vars)),
+        ("targets", aliased(&format!("$NOPE/{name}"), "")),
+    ];
+    assert_eq!(dear("build.yml", &rows), []);
 }
 
 /// D706: a definition keeps where it is written, cut as a printer cuts it.

@@ -827,7 +827,10 @@ fn compose_all(ats: &[&Scalar], scope: &Scope, defs: &Defs, env: &Env) -> Result
         parts.extend(expand(at, env.include.is_some(), scope, defs, env, &mut st));
     }
     match st.first {
-        None => Ok(Composed { parts }),
+        None => {
+            parts.shrink_to_fit(); // kept per use, mostly one part
+            Ok(Composed { parts })
+        }
         Some(reason) => Err(Failed {
             reason,
             defs: st.read,
@@ -890,8 +893,10 @@ fn expand(
     env: &Env,
     st: &mut State,
 ) -> Vec<Part> {
-    let mut out = Vec::new();
-    for tok in lex(&s.value, percent) {
+    let toks = lex(&s.value, percent);
+    // Of the exact size when all goes well: each use keeps its parts (D707).
+    let mut out = Vec::with_capacity(toks.len().min(MAX_PARTS));
+    for tok in toks {
         #[cfg(test)]
         steps::tick();
         if st.parts > MAX_PARTS || st.bytes > MAX_BYTES {
@@ -939,7 +944,7 @@ fn expand(
                     Some(Binding::Raw(id)) => {
                         st.read.insert(*id);
                         let v = defs.value(*id);
-                        let mut parts = Vec::new();
+                        let mut parts = Vec::with_capacity(1);
                         st.push(
                             &mut parts,
                             Part::Literal {

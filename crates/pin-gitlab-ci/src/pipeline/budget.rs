@@ -44,6 +44,11 @@ const KEY_BYTES_PER_UNIT: usize = 24;
 /// The text bytes one unit of a copied text stands for, beyond its entry.
 const COPY_BYTES_PER_UNIT: usize = 64;
 
+/// The units of one use beyond what it copies, and of one part of its value
+/// ([`use_units`], [`part_units`]).
+const USE_UNITS: usize = 14;
+const PART_UNITS: usize = 2;
+
 /// The units of one occurrence beyond its copies (`occ_units`).
 const OCC_UNITS: usize = 14;
 /// The `what` bytes one unit of each of its two copies stands for.
@@ -79,6 +84,17 @@ pub(crate) fn key_units(bytes: usize) -> usize {
 /// context).
 pub(crate) fn copy_units(bytes: usize) -> usize {
     1 + bytes / COPY_BYTES_PER_UNIT
+}
+
+/// The units of one use whose context, reason and written text are `texts`
+/// bytes long and that keeps `defs` definitions apart from its parts (D707).
+pub(crate) fn use_units(texts: usize, defs: usize) -> usize {
+    USE_UNITS + copy_units(texts) + defs
+}
+
+/// The units of one part of a use's value, a copy of `bytes` of text (D707).
+pub(crate) fn part_units(bytes: usize) -> usize {
+    PART_UNITS + copy_units(bytes)
 }
 
 /// The units of one recorded occurrence whose `what` is `bytes` long (T26

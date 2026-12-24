@@ -547,26 +547,31 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     out
 }
 
-/// Spends the units of the use added last: its context, reason and parts,
-/// each by the text it copies (M2, T43).
-fn spend_last(project: &Project<Target>) {
-    let Some(u) = project.uses.last() else { return };
-    let (text, parts) = match &u.value {
-        Ok(c) => (0, &c.parts[..]),
+/// Adds a use, its reason cut as printed, and spends its units: for itself, its
+/// parts, the definitions a failed one read, and each text it copies: its
+/// context, its reason and the written value, which its target holds (M2,
+/// T43; D707).
+fn add_use(project: &mut Project<Target>, u: Use<Target>) {
+    let value = clipped(u.value);
+    let (reason, defs, parts) = match &value {
+        Ok(c) => (0, 0, &c.parts[..]),
         Err(f) => (
             f.reason.text.len(),
+            f.defs.len(),
             f.seen().map_or(&[][..], |c| &c.parts[..]),
         ),
     };
-    budget::spend(budget::copy_units(u.context.len() + text) + part_units(parts));
+    let texts = u.context.len() + reason + u.at.span.len();
+    budget::spend(budget::use_units(texts, defs) + part_units(parts));
+    project.uses.push(Use { value, ..u });
 }
 
 /// The units of a use's parts, each by the text it copies (M2, T43).
 fn part_units(parts: &[Part]) -> usize {
     let units = |p: &Part| match p {
-        Part::Literal { text, .. } => budget::copy_units(text.len()),
-        Part::Computed { value, .. } => budget::copy_units(value.len()),
-        Part::Var { parts, .. } => budget::copy_units(0) + part_units(parts),
+        Part::Literal { text, .. } => budget::part_units(text.len()),
+        Part::Computed { value, .. } => budget::part_units(value.len()),
+        Part::Var { parts, .. } => budget::part_units(0) + part_units(parts),
     };
     parts.iter().map(units).sum()
 }
@@ -715,15 +720,17 @@ fn uses_of(
                 break;
             }
             covered.insert((s.site.file, s.site.span.start));
-            project.uses.push(Use {
-                kind: target_kind,
-                at: s.site.clone(),
-                context: format!("job {name}"),
-                value: outcome(&s, scope, built, defs, &env),
-                explicit: false,
-                target: Target::Image,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind: target_kind,
+                    at: s.site.clone(),
+                    context: format!("job {name}"),
+                    value: outcome(&s, scope, built, defs, &env),
+                    explicit: false,
+                    target: Target::Image,
+                },
+            );
         }
     }
     let empty = Map::default();
@@ -770,15 +777,17 @@ fn uses_of(
             } else {
                 format!("document {}", s.doc + 1)
             };
-            project.uses.push(Use {
-                kind: target_kind,
-                at: s.site.clone(),
-                context,
-                value,
-                explicit,
-                target: Target::Image,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind: target_kind,
+                    at: s.site.clone(),
+                    context,
+                    value,
+                    explicit,
+                    target: Target::Image,
+                },
+            );
         }
     }
     entry_uses_of(built, inputs, defs, project);
@@ -872,15 +881,17 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 Some(failed) => Err(failed.clone()),
                 None => finish(value, [gate.as_ref(), None, None]),
             };
-            project.uses.push(Use {
-                kind,
-                at,
-                context: format!("key {}", e.top()),
-                value,
-                explicit: false,
-                target,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind,
+                    at,
+                    context: format!("key {}", e.top()),
+                    value,
+                    explicit: false,
+                    target,
+                },
+            );
         }
     }
 }
