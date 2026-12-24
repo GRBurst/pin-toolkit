@@ -90,7 +90,7 @@ Acceptance:
   `refalias` (anchored nodes dense in `!reference` tags, each aliased at every kind of position of `occur::at_use`): the GATE
   test `hostile_shapes_cost_at_most_55_bytes_per_unit` covers it from here on; its MEM rows go to `$RD/base.md`. If it breaks
   a bound on BA's code: record and report. The commit is `$T1` (`$RD/base.md`).
-  files: crates/pin-gitlab-ci/tests/model_parity.rs, crates/pin-gitlab-ci/tests/snapshots/model_parity__*, crates/pin-gitlab-ci/src/pipeline/mod.rs (tests), crates/pin-gitlab-ci/tests/budget_memory.rs · verify: TG model_parity && TG spend_table && TG hostile_shapes && OPT0 · check: `grep -q 'fn model_parity' crates/pin-gitlab-ci/tests/model_parity.rs` · depends: T0
+  files: crates/pin-gitlab-ci/tests/model_parity.rs, crates/pin-gitlab-ci/tests/common/shapes.rs (§G.1, since T1b), crates/pin-gitlab-ci/tests/snapshots/model_parity__*, crates/pin-gitlab-ci/src/pipeline/mod.rs (tests), crates/pin-gitlab-ci/tests/budget_memory.rs · verify: TG model_parity && TG spend_table && TG hostile_shapes && OPT0 · check: `grep -q 'fn model_parity' crates/pin-gitlab-ci/tests/model_parity.rs` · depends: T0
 
 **Fork A** (orchestrator, from T1): lanes R and M; the file sets are disjoint (§B.3).
 
@@ -642,7 +642,7 @@ const SMALL: usize = 8;   // no index up to here
 
 ### §G Test data
 
-**G.1 Parity shapes** (inline, in `model_parity.rs` and `spend_table`): two documents with `spec:` first; two pipelines including
+**G.1 Parity shapes** (one text, `crates/pin-gitlab-ci/tests/common/shapes.rs`, since T1b; `model_parity.rs` and `spend_table` include it): two documents with `spec:` first; two pipelines including
 one two-document file; an unread document with `component: $X/…`; an `image-paths` file; `alias_dag(12)` read by a script;
 an anchored include entry with an alias and `<<:`; `!reference` at a script, an image, below an alias and in a conditional
 file; three run files including two shared ones; one followed file (`Followed`); a map of 9 and of 8 keys with `<<:`. `refalias` (T1)
