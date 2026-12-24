@@ -979,6 +979,35 @@ pub(super) mod tests {
         }
     }
 
+    /// D635 (security review 2 N2): the guard finds the record that `Lines`
+    /// finds after the line's last token, also past a string with a ` #`
+    /// between the group's own token and that one.
+    #[test]
+    fn anyway_guard_finds_the_record_past_a_string() {
+        let line = "svc: [reg/api:$V, {alias: \"y # z\", name: reg/worker:$W}] # 1.0";
+        let text = format!("variables:\n  V: \"2.4.1\"\n  W: \"3.0.0\"\n{line}\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let defs = [("V", "\"2.4.1\""), ("W", "\"3.0.0\"")];
+        let p = uses_model(&files, &defs, &["reg/api:$V", "reg/worker:$W"]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let end = end_of(&text, line);
+        let guarded = |start: usize, gp: &GroupPlan| {
+            let list = Splice::replace(start, end, "2.4.1, 3.0.0");
+            let splices = vec![pin_at(end_of(&text, "reg/api:$V")), list];
+            guarded(
+                &files,
+                &p,
+                std::slice::from_ref(gp),
+                vec![writes(0, splices)],
+            )
+        };
+        let out = guarded(end - "1.0".len(), &gp);
+        assert_eq!((out[0].splices.len(), &out[0].row), (2, &None));
+        // The string's bytes are not the record.
+        let from = text.find("z\", name").expect("the string");
+        assert_changed(&guarded(from, &gp)[0]);
+    }
+
     /// D628, D78: a list without the group's tag, or with an item that is
     /// no tag token, is not its own.
     #[test]

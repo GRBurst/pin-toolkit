@@ -179,14 +179,64 @@ fn token<'t>(files: &'t dyn ProjectFiles, at: &Site) -> Option<&'t str> {
 }
 
 /// The record in `rest`, the bytes after a token up to its line end
-/// ([`record_in`]), when it is a comment of its own or follows two blanks, as
-/// the tool appends it: a sentence ending in `#3` is a note (D635).
+/// ([`record_in`]), when it starts the line's comment or follows two blanks, as
+/// the tool appends it: a sentence ending in `#3` is a note (D635). The same
+/// from every token of the line.
 pub(super) fn record(rest: &str) -> Option<Record> {
+    let start = comment_start(rest)?;
     let r = record_in(rest)?;
     let before = rest[..r.body.start].trim_end_matches([' ', '\t']);
     let before = before.strip_suffix('#')?;
-    let first = ![" #", "\t#"].iter().any(|c| before.contains(c));
-    (first || before.ends_with("  ")).then_some(r)
+    (before.len() == start || before.ends_with("  ")).then_some(r)
+}
+
+/// Where the comment in `rest` (as [`record`]) starts: at the first `#` after
+/// a blank that is in no string. A quote opens a string where a value may
+/// start, not inside a plain one (`it's`). One not closed in `rest` is
+/// skipped as text: whether the line ends in a string is `Site::comment_ok`'s.
+fn comment_start(rest: &str) -> Option<usize> {
+    let b = rest.as_bytes();
+    let blank = |i: usize| b.get(i).is_none_or(|c| matches!(c, b' ' | b'\t'));
+    let (mut i, mut plain) = (0, false);
+    while i < b.len() {
+        match b[i] {
+            b'#' if i > 0 && blank(i - 1) => return Some(i),
+            b'"' | b'\'' if !plain => match string_end(b, i) {
+                Some(end) => i = end,
+                None => plain = true,
+            },
+            // A property (`!tag`, `&anchor`) stands before its value.
+            b'&' | b'!' if !plain => {
+                while !blank(i + 1) {
+                    i += 1;
+                }
+            }
+            b',' | b'[' | b']' | b'{' | b'}' => plain = false,
+            // A key's: also right after a string (`"k":"v"`).
+            b':' if !plain || blank(i + 1) => plain = false,
+            b' ' | b'\t' => {}
+            _ => plain = true,
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The closing quote of the string that `b[open]` opens (`\"` and `''` close
+/// none).
+fn string_end(b: &[u8], open: usize) -> Option<usize> {
+    let quote = b[open];
+    let mut i = open + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if quote == b'"' => i += 1,
+            c if c == quote && quote == b'\'' && b.get(i + 1) == Some(&quote) => i += 1,
+            c if c == quote => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// What `rest`, the bytes from offset `at` (after the last token) to the
@@ -328,6 +378,40 @@ mod tests {
             let (read, _) = read_flow(&[A, token], " # 1.0");
             assert_eq!(read[0].as_deref(), Some("1.0"), "{token}");
         }
+    }
+
+    /// D635 (security review 2 N3): a `#` in a string of the line starts no
+    /// comment, so the record after it is the first; a quote opens a string
+    /// only where a value starts.
+    #[test]
+    fn hash_in_a_string_starts_no_comment() {
+        for other in [
+            "\"echo # hi\"",
+            "'it''s # x'",
+            "\"q\\\" # x\"",
+            "{alias: \"y # z\"}",
+            "{\"k # 1\":\"v # 2\"}",
+            "!t \"x # 2\"",
+            "&a 'x # 2'",
+            "it's",
+            "say \"hi",
+        ] {
+            let read = |comment: &str| {
+                let files = flow(&[A, other], comment);
+                let project = uses(&files, &[A]);
+                let (read, said) = read(&files, &project);
+                (read[0].map(str::to_owned), format!("{said:?}"))
+            };
+            assert_eq!(read(" # 1.0").0.as_deref(), Some("1.0"), "{other}");
+            assert_eq!(read("  # 1.0").0.as_deref(), Some("1.0"), "{other}");
+            let note = (None, "Note".to_string());
+            assert_eq!(read(" # see #3"), note, "{other}");
+        }
+        // A quote inside a plain value opens nothing: the comment starts at
+        // the first `#`, and `#3` ends its sentence.
+        assert_eq!(record("], say \"x # y\" #3"), None);
+        // Nothing but a string: no comment.
+        assert_eq!(record(", \"x # 3\", 'y # 3'"), None);
     }
 
     /// D635: a line that ends inside a string holds no comment: its `# 0.9`
