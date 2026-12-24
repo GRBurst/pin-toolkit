@@ -302,6 +302,20 @@ async fn foreign_child_of_listed_folder_read() {
     }
 }
 
+/// Checkpoint 1, N1 (D648, D665): the user's own checkout whose git files
+/// name another git dir cannot be opened; it is not another user's.
+#[tokio::test]
+async fn own_unreadable_checkout_is_not_foreign() {
+    let (s, _) = s21("own-commondir");
+    let commondir = s.home.join("g/lib/.git/commondir");
+    std::fs::write(commondir, "../../app/.git\n").unwrap();
+    let run = s.run("g", &[]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    assert!(!stderr.contains("another user"), "{stderr}");
+    let why = "(local copy lib cannot be opened; api-includes = false)";
+    assert!(stdout.contains(why), "{stdout}");
+}
+
 /// PD33, D606: in CI a `trusted-groups` folder counts only with
 /// `group-config-in-ci`; without it the checkout of another user in one is as
 /// foreign as anywhere, also under a named global config.

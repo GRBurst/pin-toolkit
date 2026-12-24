@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::diag::Diagnostics;
 use pin_core::follow::{LocalCopies, LocalCopy, LocalKind, LocalRefusal};
-use pin_core::git::{self, NoGitDirs, git_dirs};
+use pin_core::git::{self, NoGitDirs, Refused, git_dirs};
 use pin_core::policy::ProjectPath;
 use pin_core::registry_host::host_key;
 use pin_core::share::{TEXT_MAX, clip};
@@ -26,6 +26,7 @@ pub(crate) struct Candidate {
     root: PathBuf,
     /// The host (`host_key` form) and path of its origin.
     origin: (String, ProjectPath),
+    /// Not another user's.
     owned: bool,
     /// The folder as [`shown`] gives it.
     shown: String,
@@ -101,16 +102,30 @@ impl<'a> GroupScan<'a> {
     }
 }
 
-/// Whether the checkout at `dir` is the user's own (D648): the folder, its
-/// `.git` entry and the git dirs behind a `.git` file are each the current
-/// user's or root's (D182), links judged as links. No `.git`, or git dirs
-/// [`git_dirs`] refuses: not owned; a `.git` file that names no git dir
-/// adds none.
-pub(crate) fn owned(p: &Process, dir: &Path) -> bool {
+/// Whose a checkout is (D648).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    User,
+    Another,
+    /// The user's folder and `.git`, but with git dirs that [`git_dirs`]
+    /// refuses for another reason: nothing of it can be opened.
+    Unclear,
+}
+
+/// Whose the checkout at `dir` is: the user's if the folder, its `.git` entry
+/// and the git dirs behind a `.git` file are each the current user's or root's
+/// (D182), links judged as links. A `.git` file that names no git dir adds
+/// none.
+fn whose(p: &Process, dir: &Path) -> Whose {
     let trusted = |d: &Path| config::git_trusted(p, d);
-    trusted(dir)
-        && trusted(&dir.join(".git"))
-        && matches!(git_dirs(dir, trusted), Ok(_) | Err(NoGitDirs::Missing))
+    if !trusted(dir) || !trusted(&dir.join(".git")) {
+        return Whose::Another;
+    }
+    match git_dirs(dir, trusted) {
+        Ok(_) | Err(NoGitDirs::Missing) => Whose::User,
+        Err(NoGitDirs::Refused(Refused::Untrusted)) => Whose::Another,
+        Err(NoGitDirs::Refused(_) | NoGitDirs::CommonDirInGitDir) => Whose::Unclear,
+    }
 }
 
 /// Whether `dir` (canonical) lies directly in a `listed` folder, one of
@@ -129,7 +144,7 @@ fn shown(p: &Process, dir: &Path) -> String {
 /// The checkout at `root`; `None` without a `.git` entry or an origin that
 /// names a project. The origin is read whoever owns the checkout: it only
 /// tells which project it would serve, so that a foreign one can be named
-/// (S41); whether its files may be read is [`owned`]'s answer (D648).
+/// (S41); whether its files may be read is [`whose`]'s answer (D648).
 fn candidate(p: &Process, root: &Path) -> Option<Candidate> {
     let dir = std::fs::canonicalize(root).ok()?;
     if !config::git_entry(&dir.join(".git")) {
@@ -142,7 +157,7 @@ fn candidate(p: &Process, root: &Path) -> Option<Candidate> {
     };
     Some(Candidate {
         origin: (host_key(&host)?, ProjectPath::parse(&remote.path)?),
-        owned: owned(p, &dir),
+        owned: whose(p, &dir) != Whose::Another,
         shown: shown(p, root),
         root: dir,
     })
@@ -305,6 +320,10 @@ pub(crate) mod tests {
             true => Owner::Other,
             false => Owner::CurrentUser,
         }
+    }
+
+    fn owned(p: &Process, dir: &Path) -> bool {
+        whose(p, dir) == Whose::User
     }
 
     /// `owned(dir)` through [`by_name`], and the entries asked about.
