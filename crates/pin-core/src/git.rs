@@ -254,22 +254,22 @@ fn entry(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
 }
 
 /// `Ok` when a plain blocking read of the git file `path` is safe (D663):
-/// there is none, or it is a regular file (not a link) of at most
-/// [`GIT_FILE_CAP`] bytes. An entry that cannot be looked at is refused.
+/// there is none, or it is a regular file (not a link) of at most `cap`
+/// bytes. An entry that cannot be looked at is refused.
 #[cfg(any(test, feature = "local"))]
-pub(crate) fn git_file_ok(path: &Path) -> Result<(), Refused> {
+pub(crate) fn git_file_ok(path: &Path, cap: u64) -> Result<(), Refused> {
     match entry(path) {
         Ok(None) => Ok(()),
-        Ok(Some(m)) => regular(&m),
+        Ok(Some(m)) => regular(&m, cap),
         Err(_) => Err(Refused::NotRegular),
     }
 }
 
-/// `Ok` for a regular file of at most [`GIT_FILE_CAP`] bytes.
-fn regular(m: &std::fs::Metadata) -> Result<(), Refused> {
+/// `Ok` for a regular file of at most `cap` bytes.
+fn regular(m: &std::fs::Metadata, cap: u64) -> Result<(), Refused> {
     if !m.is_file() {
         Err(Refused::NotRegular)
-    } else if m.len() > GIT_FILE_CAP {
+    } else if m.len() > cap {
         Err(Refused::TooLarge)
     } else {
         Ok(())
@@ -287,14 +287,14 @@ fn read_capped(path: &Path) -> Result<Option<String>, Refused> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(None);
     };
-    regular(&meta)?;
+    regular(&meta, GIT_FILE_CAP)?;
     let Some(file) = open_git_file(path) else {
         return Ok(None);
     };
     let Ok(meta) = file.metadata() else {
         return Ok(None);
     };
-    regular(&meta)?;
+    regular(&meta, GIT_FILE_CAP)?;
     let mut bytes = Vec::new();
     if file.take(GIT_FILE_CAP + 1).read_to_end(&mut bytes).is_err() {
         return Ok(None);
@@ -880,8 +880,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// D663: a git file is absent or a regular file of at most
-    /// [`GIT_FILE_CAP`] bytes; a link is not followed, a FIFO not opened.
+    /// D663: a git file is absent or a regular file of at most the cap's
+    /// bytes; a link is not followed, a FIFO not opened.
     #[test]
     fn git_file_ok_forms() {
         let root = tmp("file-ok");
@@ -899,7 +899,7 @@ mod tests {
             ("large", Err(Refused::TooLarge)),
             (".", Err(Refused::NotRegular)),
         ] {
-            assert_eq!(git_file_ok(&root.join(name)), want, "{name}");
+            assert_eq!(git_file_ok(&root.join(name), GIT_FILE_CAP), want, "{name}");
         }
         #[cfg(unix)]
         {
@@ -909,13 +909,14 @@ mod tests {
                 ("zero", "/dev/zero"),
             ] {
                 std::os::unix::fs::symlink(target, root.join(name)).unwrap();
-                let got = git_file_ok(&root.join(name));
+                let got = git_file_ok(&root.join(name), GIT_FILE_CAP);
                 assert_eq!(got, Err(Refused::NotRegular), "{name}");
             }
             let fifo = root.join("fifo");
             let made = std::process::Command::new("mkfifo").arg(&fifo).status();
             if made.is_ok_and(|s| s.success()) {
-                assert_eq!(git_file_ok(&fifo), Err(Refused::NotRegular));
+                let got = git_file_ok(&fifo, GIT_FILE_CAP);
+                assert_eq!(got, Err(Refused::NotRegular));
             } else {
                 eprintln!("skipped: no mkfifo");
             }

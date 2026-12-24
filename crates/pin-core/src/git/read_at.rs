@@ -18,7 +18,7 @@ use gix::{
 };
 
 #[cfg(feature = "local")]
-use super::{NoGitDirs, entry, git_dirs, git_file_ok, is_commit_sha, read_capped};
+use super::{GIT_FILE_CAP, NoGitDirs, entry, git_dirs, git_file_ok, is_commit_sha, read_capped};
 
 /// The most bytes a blob read may hold: the Files API's cap (VD54).
 pub const BLOB_CAP: u64 = 1 << 20;
@@ -30,6 +30,8 @@ pub const MAX_COMPONENTS: usize = 64;
 pub const SYMREF_DEPTH: usize = 5;
 /// The most bytes a tag or commit object may hold (D663).
 pub const HEADER_CAP: u64 = 1 << 20;
+/// The most bytes `packed-refs` may hold (D668): some 250 000 refs.
+pub const PACKED_REFS_CAP: u64 = 16 << 20;
 /// The most tag objects peeled to a commit (D663).
 pub const PEEL_DEPTH: usize = 5;
 
@@ -82,9 +84,16 @@ const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
 #[cfg(feature = "local")]
 const NO_FILE: GitReadError = GitReadError::NotFound(Miss::NoFile);
 
-/// The files of a git dir that `gix` reads whole, blocking and through links.
+/// The files of a git dir that `gix` reads whole, blocking and through links,
+/// and the most bytes each may hold.
 #[cfg(feature = "local")]
-const FIXED_FILES: [&str; 5] = ["HEAD", "config", "config.worktree", "gitdir", "packed-refs"];
+const FIXED_FILES: [(&str, u64); 5] = [
+    ("HEAD", GIT_FILE_CAP),
+    ("config", GIT_FILE_CAP),
+    ("config.worktree", GIT_FILE_CAP),
+    ("gitdir", GIT_FILE_CAP),
+    ("packed-refs", PACKED_REFS_CAP),
+];
 
 /// The most alternates in a chain (as git) and in all (D667).
 #[cfg(feature = "local")]
@@ -122,8 +131,8 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
     };
     let common = dirs.common.as_deref().unwrap_or(&dirs.git_dir);
     for dir in [&dirs.git_dir, common] {
-        for file in FIXED_FILES {
-            git_file_ok(&dir.join(file)).map_err(|_| OPEN)?;
+        for (file, cap) in FIXED_FILES {
+            git_file_ok(&dir.join(file), cap).map_err(|_| OPEN)?;
         }
     }
     alternates_ok(&common.join("objects"))?;
@@ -200,7 +209,7 @@ fn git_text(path: &Path) -> Result<Option<String>, GitReadError> {
     if entry(path).map_err(|_| OPEN)?.is_none() {
         return Ok(None);
     }
-    git_file_ok(path).map_err(|_| OPEN)?;
+    git_file_ok(path, GIT_FILE_CAP).map_err(|_| OPEN)?;
     let text = read_capped(path).ok().flatten();
     text.map(Some).ok_or(OPEN)
 }
@@ -1806,21 +1815,23 @@ mod locate_tests {
         cleanup(f);
     }
 
-    /// D663: `packed-refs` is read up to `GIT_FILE_CAP`
-    /// (some 18 000 tags of this length); 100 000 are over it.
+    /// D668: `packed-refs` has a cap of its own, for a repository of many
+    /// tags: one over 2 MiB is read, one over the cap is not.
     #[test]
     fn hostile_huge_packed_refs() {
         let f = fixture("huge-packed");
         let c = f.commit(&[(FILE, "a: 1\n")]);
         let good = Ok((c.clone(), "a: 1\n".into()));
-        for (n, want) in [(18_000, good), (100_000, Err(OPEN))] {
-            let rows = (0..n).map(|n| format!("{c} refs/tags/t{n:05}\n"));
+        for (n, over, want) in [
+            (40_000, 2 << 20, good),
+            (300_000, PACKED_REFS_CAP, Err(OPEN)),
+        ] {
+            let rows = (0..n).map(|n| format!("{c} refs/tags/t{n:06}\n"));
             let rows = rows.chain([format!("{c} refs/tags/v1\n")]);
             let head = "# pack-refs with: peeled fully-peeled sorted \n";
-            f.ref_file(
-                "packed-refs",
-                &(head.to_owned() + &rows.collect::<String>()),
-            );
+            let text = head.to_owned() + &rows.collect::<String>();
+            assert!(text.len() as u64 > over, "{n}");
+            f.ref_file("packed-refs", &text);
             assert_eq!(read_v1(f.root()), want, "{n}");
         }
         cleanup(f);
