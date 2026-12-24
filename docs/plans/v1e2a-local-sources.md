@@ -381,7 +381,7 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   the written key → `phase_local_file_host_is_origin_host` red; a local read without a slot →
   `phase_local_takes_slot` red. Size ≈ 50.
   files: crates/pin-core/src/run/pass/follow.rs, crates/pin-core/src/follow.rs (`Admitted::local`) · verify: TC phase_local && TT '' && OPT0 · check: `grep -q 'fn phase_local_file_host_is_origin_host' crates/pin-core/src/run/pass/follow.rs` · depends: T19
-- [ ] V1e2a.T20b: Component alternatives through local copies (D660; VD39; review H1). Today a component is two
+- [x] V1e2a.T20b: Component alternatives through local copies (D660; VD39; review H1). Today a component is two
   alternatives (`pin-gitlab-ci/src/pipeline/include.rs:293-296`: `templates/N.yml`, then `templates/N/template.yml`) and
   only an `HTTP 404` moves to the next (`run/pass/follow.rs:178-184`); every other `Err` ends the want (`not_read`,
   l.123, l.199), so a local miss of alternative 0 would end it (default) or spend a slot on a 404 before the local hit
@@ -913,6 +913,16 @@ on Ok(t): insert_as(e, scope, a.external(), label, checked) ; via.insert(id, v);
           ctx.note_follow_once(label, read_local(..))                                           // D655
 relocal(t, local) = t.strip_prefix("no local copy; ").map_or(t, |rest| format!("{local}; {rest}"))  // D654
 ```
+As built (T20b), different from the sketch:
+- **A `sources` URL that gets a 3xx (`passed`)** is not "as V1e-1b, (1) skipped, then `admit`": it is passed over as any
+  other entry (D651; main, 2026-12-24): the want goes on with the local copies (`Pass::Moved` = `Pass::Local` without
+  the entry), all alternatives first (D660), then the API; the `project moved` note stays and the entry is not asked
+  again. An alternative that a 404 answered before the 3xx is not asked for again. A same-source read (D477) that gets a
+  3xx used no entry and still ends there. Tests: `phase_url_moved_then_copies`, `phase_component_url_moved`,
+  `phase_component_url_404_then_moved`.
+- The local pass over the alternatives is one step (`next_read`), not one round per alternative, so slots stay in want
+  order. The state is `Stand { stage, from, moved, api, miss }`; `copies` is the second half of `via`'s values.
+- The probe past the limit (D577) follows the same steps over all alternatives and says nothing (no note or warning).
 
 **F.5 Toolkit** (`crates/pin-toolkit/src/local.rs`, T11–T15):
 ```rust

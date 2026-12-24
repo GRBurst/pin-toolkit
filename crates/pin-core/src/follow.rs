@@ -464,6 +464,9 @@ pub(crate) enum Pass<'a> {
     /// without one: the run's repositories, the group folders' checkouts
     /// (D651).
     Local,
+    /// `Local` without the entry: its URL was used, and its project moved
+    /// (D474, D651).
+    Moved,
     /// The API, after the miss `local` (the `<local>` of a reason, D654).
     Api { local: &'a str },
 }
@@ -503,9 +506,9 @@ pub(crate) fn route(
             r.read = Some(admit_with(env, e, local).map(|a| (a, Via::Api)));
         }
         // The API pass says why.
-        (Pass::Local, External::Refused(_)) => {}
+        (_, External::Refused(_)) => {}
         (
-            Pass::Local,
+            _,
             External::Project {
                 host,
                 project,
@@ -514,7 +517,8 @@ pub(crate) fn route(
             },
         ) => {
             let at = (git_ref.as_deref(), file.as_str());
-            if let Some(entry) = env.sources.entry(project, in_followed_file) {
+            let entry = env.sources.entry(project, in_followed_file);
+            if let Some(entry) = entry.filter(|_| !matches!(pass, Pass::Moved)) {
                 match &entry.source {
                     Source::GitLab { host, project } => r.try_url(env, entry, host, project, at),
                     Source::Local { .. } => r.try_path(loc, entry, env.local.entry(project), at),
