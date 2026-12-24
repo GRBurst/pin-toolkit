@@ -154,7 +154,9 @@ pub(super) async fn phase<'a, P: Plugin>(
             for ((w, mut at, a, v, r), text) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[at.stage];
                 let (used, copy) = (r.used, r.local);
-                if let (Ok(_), Some((c, l))) = (&text, &copy) {
+                // Not a nested one: its label is text of a followed file that
+                // no request carried (VD62, as D563).
+                if let (false, Ok(_), Some((c, l))) = (w.in_followed_file, &text, &copy) {
                     ctx.note_follow_once(&w.label, &read_local(c, used.as_ref(), l));
                 }
                 match text {
@@ -2373,14 +2375,8 @@ mod tests {
             }
             assert_eq!(nested_rec(&f, &ext("gone.yml")), None);
             assert!(paths(&server).await.is_empty());
-            let (in_app, in_lib) = (format!("app {MAIN}"), format!("lib {MAIN}"));
-            let notes = vec![
-                read_note(&label("x.yml"), &in_lib, &head(&lib)),
-                read_note(&label("y.yml"), &in_lib, &head(&lib)),
-                read_note(&label("z.yml"), &in_app, &head(&app)),
-                read_note("either:gone.yml,v.yml", &in_lib, &head(&lib)),
-            ];
-            assert_eq!(notes_warnings(&diag), (notes, vec![]));
+            let note = read_note(&label("x.yml"), &format!("lib {MAIN}"), &head(&lib));
+            assert_eq!(notes_warnings(&diag), (vec![note], vec![]));
         }
 
         /// D652, D645: a file its includer's copy has but that is too large
@@ -2407,7 +2403,8 @@ mod tests {
         }
 
         /// D655, R8.3-1: the note of an include read from the copy of a
-        /// `sources` path names the entry at every depth, never the folder.
+        /// `sources` path names the entry, never the folder; what the copy's
+        /// files include is read from it at every depth.
         #[tokio::test]
         async fn phase_nested_same_copy_names_entry() {
             let tree = [
@@ -2423,9 +2420,8 @@ mod tests {
             let f = run(&fake, &ctx, &env, &files).await;
             assert_eq!(nested_rec(&f, &ext("z.yml")), Some(Ok("l: 1\n".into())));
             let from = "is read from sources entry a/b (global config)";
-            let note = |f| format!("include project:a/b:{f} {from} {MAIN} ({})", head(&lib));
-            let notes = ["x.yml", "y.yml", "z.yml"].map(note).to_vec();
-            assert_eq!(notes_warnings(&diag), (notes, vec![]));
+            let note = format!("include project:a/b:x.yml {from} {MAIN} ({})", head(&lib));
+            assert_eq!(notes_warnings(&diag), (vec![note], vec![]));
         }
 
         /// D652, row 74: another project's file is looked for by origin: in
@@ -2456,18 +2452,20 @@ mod tests {
             };
             assert_eq!(nested_rec(&f, &z), Some(Ok("shared: 1\n".into())));
             assert!(paths(&server).await.is_empty());
-            let (notes, warned) = notes_warnings(&diag);
-            let from = format!("shared {MAIN}");
-            let note = read_note("project:teama/shared:z.yml", &from, &head(&shared));
-            assert_eq!((notes.len(), notes.last()), (2, Some(&note)));
-            assert_eq!(warned, Vec::<String>::new());
+            let from = "is read from sources entry teama/lib (global config)";
+            let note = format!(
+                "include project:teama/lib:x.yml {from} {MAIN} ({})",
+                head(&lib)
+            );
+            assert_eq!(notes_warnings(&diag), (vec![note], vec![]));
         }
 
-        /// D655, D221 (VD62): the read note of an include that a followed file
-        /// writes holds that file's text, its label: escaped where printed.
+        /// D655 rev. 2 (VD62, D563): an include that a followed file writes has
+        /// no read note: its label is that file's text, which no request
+        /// carried. Its record stands.
         #[tokio::test]
-        async fn phase_nested_local_label_escaped() {
-            let hostile = "y\u{1b}[31m\u{202e}.yml";
+        async fn phase_nested_read_has_no_note() {
+            let hostile = "glpat-secret\u{1b}[31m\u{202e}.yml";
             let nested = format!("include: {hostile}\n");
             let tree = [("x.yml", nested.as_str()), (hostile, "l: 1\n")];
             let lib = Checkout::new("nested-label", &tree);
@@ -2479,12 +2477,8 @@ mod tests {
             assert_eq!(nested_rec(&f, &ext(hostile)), Some(Ok("l: 1\n".into())));
             let all = diag.take();
             let printed: String = all.iter().map(crate::diag::line).collect();
-            let from = format!("lib {MAIN}");
-            let y = r"project:a/b:y\u{1b}[31m\u{202e}.yml";
-            let note = |label: &str| read_note(label, &from, &head(&lib));
-            let want = [note(&label("x.yml")), note(y)];
-            let want = want.map(|n| format!("pin-toolkit: note: {n}\n"));
-            assert_eq!(printed, want.concat());
+            let note = read_note(&label("x.yml"), &format!("lib {MAIN}"), &head(&lib));
+            assert_eq!(printed, format!("pin-toolkit: note: {note}\n"));
         }
 
         // Components (D660): one want, two template paths at one version.

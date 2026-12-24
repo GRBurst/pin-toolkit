@@ -319,11 +319,12 @@ fn nested(name: &str) -> (Scene, [String; 2]) {
 }
 
 /// D652, D655, VD62: what a file of a local copy includes is read from the
-/// same copy or its project's own; the notes name each, escaped, since the
-/// label is a followed file's text. Only what no copy has is asked of GitLab.
+/// same copy or its project's own. Only the run file's include is noted: a
+/// nested label is a followed file's text. Only what no copy has is asked of
+/// GitLab.
 #[tokio::test]
 async fn nested_includes_read_and_noted() {
-    let (s, [lib, shared]) = nested("nested");
+    let (s, [lib, _]) = nested("nested");
     let gone = "GET /gitlab/projects/teama%2Fshared/repository/files/gone.yml/raw";
     for (flags, asked, why) in [
         (
@@ -336,14 +337,9 @@ async fn nested_includes_read_and_noted() {
     ] {
         let run = s.run("g/app", flags).await;
         let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
-        let from = |dir: &str| format!("the local copy ../{dir}");
-        let notes = [
-            read_note("teama/ci-lib:build.yml", &from("lib"), &lib),
-            read_note(r"teama/ci-lib:own\u{1b}[31m.yml", &from("lib"), &lib),
-            read_note("teama/shared:all.yml", &from("shared"), &shared),
-        ];
-        assert_eq!(read_notes(&run), notes.concat(), "{stderr}");
-        assert!(!format!("{stdout}{stderr}").contains('\u{1b}'), "{stderr}");
+        let note = read_note("teama/ci-lib:build.yml", "the local copy ../lib", &lib);
+        assert_eq!(read_notes(&run), note, "{stderr}");
+        assert!(!format!("{stdout}{stderr}").contains("[31m"), "{stderr}");
         let why = format!("include teama/shared:gone.yml {why}");
         assert!(stdout.contains(&why), "{stdout}\n{stderr}");
         assert_eq!(run.files_api, asked);
@@ -351,8 +347,7 @@ async fn nested_includes_read_and_noted() {
 }
 
 /// Security review 1, M3 (D698): the names a followed file writes are cut in
-/// every line, as notes and as warnings, below the limit of an address and
-/// over it.
+/// every line that has them, below the limit of an address and over it.
 #[tokio::test]
 async fn long_nested_names_cut_in_every_line() {
     for (len, body) in [(900, "x: 1\n"), (900, "x: [\n"), (100_000, "x: 1\n")] {
@@ -369,7 +364,9 @@ async fn long_nested_names_cut_in_every_line() {
         s.trust_group("");
         for flags in [&[][..], &["--json"]] {
             let run = s.run("g/app", flags).await;
-            assert!(run.out.stderr.contains("nnn…"), "{}", run.out.stderr);
+            // An include that is read has no note (D655 rev. 2).
+            let shown = run.out.stderr.contains("nnn…");
+            assert_eq!(shown, (len, body) != (900, "x: 1\n"), "{}", run.out.stderr);
             let json: serde_json::Value = match flags {
                 [] => serde_json::Value::Null,
                 _ => serde_json::from_str(&run.out.stdout).expect("JSON"),
@@ -576,7 +573,7 @@ async fn local_group_order_independent() {
             }
             let (reads, stdout) = &seen[0];
             let why = "$TAG is also used at teama/tools:x.yml:";
-            assert!(*reads == 3 && stdout.contains(why), "{reads}: {stdout}");
+            assert!(*reads == 1 && stdout.contains(why), "{reads}: {stdout}");
         }
     }
 }
