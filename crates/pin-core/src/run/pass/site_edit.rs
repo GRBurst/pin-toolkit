@@ -248,14 +248,17 @@ fn own_splice<T>(
     let rep = gp.rep.map(|i| &project.uses[i]);
     let end = || rep.and_then(|u| u.splice_end(text, &s.text).ok());
     let pin = || digest_pin(&s.text) && end().is_some_and(|(_, e)| e.start == s.start);
-    let rest = text.get(site.span.end..).unwrap_or_default();
-    let rest = rest.split(['\n', '\r']).next().unwrap_or_default();
+    // For the one comment of a line only: a scan per pin is not linear (R6).
+    let rest = || {
+        let rest = text.get(site.span.end..).unwrap_or_default();
+        rest.split(['\n', '\r']).next().unwrap_or_default()
+    };
     let on = |at: usize| {
-        (site.span.end..=site.span.end + rest.len()).contains(&at) && on_line(project, site, at)
+        (site.span.end..=site.span.end + rest().len()).contains(&at) && on_line(project, site, at)
     };
     let inserted = || s.text.strip_prefix("  # ").is_some_and(|t| own_tags(gp, t));
     let replaced = || {
-        let body = record_in(rest).map(|r| r.body);
+        let body = record_in(rest()).map(|r| r.body);
         let own = body.map(|b| site.span.end + b.start..site.span.end + b.end);
         own == Some(s.start..s.end) && own_tags(gp, &s.text)
     };
