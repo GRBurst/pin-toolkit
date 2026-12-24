@@ -11,7 +11,7 @@ use pin_core::yaml::Doc;
 
 use super::budget;
 use super::include::config_doc;
-use super::value::{Value, file_value_checked, too_deep_msg};
+use super::value::{LineEnds, Value, file_value_checked, too_deep_msg};
 
 /// One loaded file: its text, every document and the configuration document.
 #[derive(Debug)]
@@ -224,14 +224,14 @@ impl<'f> Loader<'f> {
             }
         })?;
         let config_index = config_doc(&docs);
+        let ends = LineEnds::new(&text, &docs);
+        let value = |i| file_value_checked(file.id, &file.display, &text, &docs, i, &ends);
         // D549: a value nested past the cap through aliases is a parse error.
         let config = match config_index {
-            Some(i) => file_value_checked(file.id, &file.display, &text, &docs, i).map_err(
-                |(_, line)| match file.external {
-                    Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
-                    None => LoadError::Parse(too_deep_msg()),
-                },
-            )?,
+            Some(i) => value(i).map_err(|(_, line)| match file.external {
+                Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
+                None => LoadError::Parse(too_deep_msg()),
+            })?,
             None => None,
         };
         Ok(Rc::new(FileModel {

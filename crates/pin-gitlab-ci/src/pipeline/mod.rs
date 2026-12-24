@@ -15,6 +15,7 @@ pub(crate) mod structure;
 pub(crate) mod uses;
 pub(crate) mod value;
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -42,7 +43,7 @@ use structure::{
     resolve_reached, trigger_paths, trigger_project,
 };
 use uses::{declared_images, file_targets, job_targets};
-use value::{Map, Scalar, Value, file_value};
+use value::{LineEnds, Map, Scalar, Value, file_value_checked};
 
 /// The repository's CI file (V §6.1).
 const MAIN: &str = ".gitlab-ci.yml";
@@ -813,15 +814,17 @@ fn unread(m: &FileModel, doc: usize) -> Failed {
 }
 
 /// The documents of `m` with an entry value, each with why GitLab skips it (L2, T43).
-fn entry_docs(m: &FileModel) -> Vec<(Value, Option<Failed>)> {
-    let doc = |i| match m.config_index == Some(i) {
+/// One is built at a time.
+fn entry_docs(m: &FileModel) -> impl Iterator<Item = (Value, Option<Failed>)> {
+    let ends = LazyCell::new(|| LineEnds::new(&m.text, &m.docs));
+    let doc = move |i| match m.config_index == Some(i) {
         true => Some((m.config.clone()?, None)),
-        false => Some((
-            file_value(m.id, &m.display, &m.text, &m.docs, i)?,
-            Some(unread(m, i)),
-        )),
+        false => {
+            let value = file_value_checked(m.id, &m.display, &m.text, &m.docs, i, &ends);
+            Some((value.unwrap_or_else(|(v, _)| v)?, Some(unread(m, i))))
+        }
     };
-    (0..m.docs.len()).filter_map(doc).collect()
+    (0..m.docs.len()).filter_map(doc)
 }
 
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
@@ -954,6 +957,21 @@ mod tests {
             .iter()
             .find(|d| d.name == name)
             .and_then(|d| d.frozen.as_ref().map(|s| s.text.to_string()))
+    }
+
+    /// What tells where a comment may stand is computed once per file, not once
+    /// per document: 2 000 documents cost a bounded number of token probes each.
+    #[test]
+    fn many_documents_cost_linear_probes() {
+        let n = 2_000;
+        let text = format!("a: {{image: b}}\n{}", "---\ncomponent: $A\n".repeat(n));
+        let files = MemFiles::new().run("a.yml", &text);
+        let m = Loader::new(&files).load("a.yml").expect("it loads");
+        value::steps::probes(8 * n);
+        let others = entry_docs(&m).filter(|(_, unread)| unread.is_some());
+        let others = others.count();
+        value::steps::probes(usize::MAX);
+        assert_eq!(others, n);
     }
 
     #[test]
