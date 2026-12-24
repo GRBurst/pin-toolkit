@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use crate::files::Followed;
 use crate::follow::{
     External, LIMIT, MOVED, NO_LOCAL_COPY, NotRead, PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope,
-    Via, Want, admit_as, entry_failed, limit_summary, not_used, route, same_source,
+    Via, Want, admit_as, entry_failed, limit_summary, not_used, relocal, route, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -119,9 +119,9 @@ pub(super) async fn phase<'a, P: Plugin>(
                 let Some(e) = w.alternatives.get(stage) else {
                     continue;
                 };
-                // The source order (D473): a passed-over entry's note once.
+                // The source order (D473): once per text, what was passed over.
                 let r = routed(env, ctx, &f, &via, &w, e, passed);
-                if let Some(n) = &r.note {
+                for n in r.note.iter().chain(&r.notes) {
                     ctx.note_follow_text_once(n);
                 }
                 match r.read {
@@ -131,7 +131,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                         if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) =>
                     {
                         keys.insert(file_key(&a));
-                        batch.push((w, stage, a, v, r.used))
+                        batch.push((w, stage, a, v, r.used, r.first_miss))
                     }
                     Some(Ok(_)) => {
                         full = true;
@@ -141,12 +141,12 @@ pub(super) async fn phase<'a, P: Plugin>(
                     None => {} // build-up: V1e2a.T17: the API pass decides
                 }
             }
-            let reads = batch.iter().map(|(_, _, a, _, _)| async move {
+            let reads = batch.iter().map(|(_, _, a, ..)| async move {
                 let _permit = sem.acquire().await.expect("semaphore is never closed");
                 ctx.gitlab_file(a).await
             });
             let reads = join_all(reads.collect()).await;
-            for ((w, stage, a, v, used), r) in batch.into_iter().zip(reads) {
+            for ((w, stage, a, v, used, miss), r) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[stage];
                 match r {
                     // D572: read under another label in this scope
@@ -207,6 +207,11 @@ pub(super) async fn phase<'a, P: Plugin>(
                             not_read(ctx, &mut f, &w, e, why);
                         }
                     }
+                    Err(NotRead::Note(t)) => {
+                        let local = miss.as_deref().unwrap_or(NO_LOCAL_COPY);
+                        let why = NotRead::Note(relocal(t, local));
+                        not_read(ctx, &mut f, &w, e, why);
+                    }
                     Err(why) => not_read(ctx, &mut f, &w, e, why),
                 }
             }
@@ -262,8 +267,9 @@ fn routed(
         None | Some(Ok((_, Via::Local))) => {
             let local = r.first_miss.as_deref().unwrap_or(NO_LOCAL_COPY);
             Routed {
-                note: r.note,
-                ..route(Pass::Api { local })
+                read: route(Pass::Api { local }).read,
+                used: None,
+                ..r
             }
         }
         Some(_) => r,
@@ -1891,6 +1897,123 @@ mod tests {
         want.push(overflow_summary(150));
         assert_eq!(warnings(&diag), want);
         assert!(requested(&server).await.is_empty());
+    }
+
+    /// Wants read through local copies (V1e-2a): checkouts built in process
+    /// and one server for `HOST`.
+    #[cfg(feature = "local")]
+    mod local {
+        use std::path::Path;
+
+        use super::*;
+        use crate::follow::{LocalCopy, LocalKind};
+        use crate::policy::ProjectPath;
+        use crate::test_support::repo::Repo;
+
+        /// A checkout in a scratch folder of its own under
+        /// `$CARGO_MANIFEST_DIR/.tmp/`, gone when dropped.
+        struct Checkout(Repo);
+
+        impl Drop for Checkout {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(self.0.root());
+            }
+        }
+
+        impl Checkout {
+            /// `files` on the remote's default branch.
+            fn new(tag: &str, files: &[(&str, &str)]) -> Self {
+                let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(".tmp")
+                    .join(format!("phase-local-{tag}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let repo = Repo::init(&dir);
+                repo.remote_ref("main", &repo.commit(files));
+                repo.origin_head("refs/remotes/origin/main");
+                Self(repo)
+            }
+
+            /// A repository of the run named `shown`, its origin `project` on
+            /// `host`.
+            fn copy(&self, shown: &str, host: &str, project: &str) -> LocalCopy {
+                LocalCopy {
+                    dir: self.0.root().into(),
+                    shown: shown.into(),
+                    host: host.into(),
+                    project: ProjectPath::parse(project).expect("path"),
+                    kind: LocalKind::Run,
+                    foreign: false,
+                }
+            }
+        }
+
+        /// `env` with these copies.
+        fn with_copies(mut env: ProjectEnv, copies: Vec<LocalCopy>) -> ProjectEnv {
+            for c in copies {
+                env.local.push_auto(c);
+            }
+            env
+        }
+
+        /// D662, V §5.3: a copy that cannot be used is noted once, though the
+        /// API serves the wants; the note precedes nothing else.
+        #[tokio::test]
+        async fn phase_local_unusable_noted() {
+            let lib = Checkout::new("unusable", &[("x.yml", "l: 1\n")]);
+            lib.0.config("extensions.refStorage", "reftable");
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_copies(env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0), want("y.yml", 1)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(requested(&server).await, ["x.yml", "y.yml"]);
+            assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
+            let note = "local copy lib uses reftable; it is passed over".to_owned();
+            assert_eq!(notes_warnings(&diag), (vec![note], vec![]));
+        }
+
+        /// D654: a project that moved is not read after the copy's miss,
+        /// which the reason names.
+        #[tokio::test]
+        async fn phase_local_reason_moved() {
+            let lib = Checkout::new("moved", &[("x.yml", "l: 1\n")]);
+            let (server, diag) = (serve(|_| status(301)).await, Arc::default());
+            let env = with_copies(env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let wants = vec![want("y.yml", 0), want_in("c/d", "y.yml", 1)];
+            let fake = FakeModel::new(vec![]).wants(wants);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let why = "is not read (local copy lib has no file y.yml at \
+                       refs/remotes/origin/HEAD; project moved)";
+            assert_eq!(rec(&f, &ext("y.yml")), Some(Err(why.into())));
+            let none = "is not read (no local copy; project moved)";
+            assert_eq!(rec(&f, &of("c/d", "y.yml")), Some(Err(none.into())));
+            assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+        }
+
+        /// D669 (VD62): the file a followed file includes is that file's
+        /// text: escaped in its record, and in no note.
+        #[tokio::test]
+        async fn phase_local_reason_nested_escaped() {
+            let lib = Checkout::new("nested", &[("x.yml", "l: 1\n")]);
+            let nested = "include: project:c/d:y\u{1b}[31m.yml\n";
+            let (server, diag) = (serve(move |_| ok(nested)).await, Arc::default());
+            let mut env = with_copies(env(), vec![lib.copy("lib", HOST, "c/d")]);
+            let only = crate::policy::PathPrefix::parse("a").expect("prefix");
+            env.remote_reads.hosts.insert(HOST.into(), Some(vec![only]));
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let why = format!(
+                "is not read (local copy lib has no file y\\u{{1b}}[31m.yml at \
+                 refs/remotes/origin/HEAD; remote reads to {HOST} are not allowed for c/d)"
+            );
+            let e = of("c/d", "y\u{1b}[31m.yml");
+            assert_eq!(nested_rec(&f, &e), Some(Err(why)));
+            unread_notes(&fake, &ctx, &env, &f, &[]);
+            assert_eq!(requested(&server).await, ["x.yml"]);
+            assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+        }
     }
 }
 
