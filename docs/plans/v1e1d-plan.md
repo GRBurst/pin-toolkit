@@ -214,7 +214,7 @@ Lane R ends with TC '', TG '' and TT ''.
 
 Every task is a refactor: the before/after evidence is PARITY and `spend_table`, quoted in the commit body.
 
-- [ ] V1e1d.T14: Facts of a file, part 1 (D629; §F.7). `load.rs`: `FileModel.facts: Facts`, built in `Loader::read` while the
+- [x] V1e1d.T14: Facts of a file, part 1 (D629; §F.7). `load.rs`: `FileModel.facts: Facts`, built in `Loader::read` while the
   tree is alive; `Loader::with_image_paths(&ImagePaths)`; `evaluate_within` passes `inputs.image_paths`. `Facts.targets` and
   `Facts.declared` = what `uses.rs` `file_targets` and `declared_images` return; `mod.rs` l.719–720 read them. RED:
   `facts_targets_equal_the_walk` (∀ §G.1 shape). The walk functions take the documents, no longer the `FileModel`; the three

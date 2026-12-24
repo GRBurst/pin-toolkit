@@ -5,9 +5,8 @@ use std::rc::Rc;
 use pin_core::origin::FileId;
 use pin_core::plugin::ImagePaths;
 use pin_core::text::LineIndex;
-use pin_core::yaml::{PathSeg, ScalarRef};
+use pin_core::yaml::{Doc, PathSeg, ScalarRef};
 
-use super::load::FileModel;
 use super::value::{Map, Scalar, Value, file_scalars};
 use crate::discover::{image_kind, is_component_path, is_include_mapping};
 use crate::script;
@@ -39,44 +38,54 @@ pub(crate) fn job_targets(job: &Map) -> Vec<(&'static str, Rc<Scalar>)> {
 /// order (`image_kind`, component, include mapping, helm, image-paths; M1,
 /// D340) is kept by reusing its predicates.
 pub(crate) fn file_targets(
-    m: &FileModel,
+    file: FileId,
+    display: &str,
+    text: &str,
+    docs: &[Doc],
     extra: &ImagePaths,
 ) -> Vec<(&'static str, bool, Rc<Scalar>)> {
-    let lines = LineIndex::new(&m.text);
-    file_scalars(m.id, &m.display, &m.text, &m.docs, |s| {
+    let lines = LineIndex::new(text);
+    file_scalars(file, display, text, docs, |s| {
         if let Some(kind) = image_kind(&s.path) {
             return s.value.contains('$').then_some((kind, false));
         }
-        (s.value.contains('$') && image_path(m, &lines, extra, s)).then_some((IMAGE, true))
+        (s.value.contains('$') && image_path(text, &lines, extra, s)).then_some((IMAGE, true))
     })
     .into_iter()
     .map(|((kind, explicit), s)| (kind, explicit, s))
     .collect()
 }
 
-/// M1 (T39c): the sites of a file's `image-paths` scalars without `$`:
-/// declared images that discover pins per file (no use; `Project.declared`).
-pub(crate) fn declared_images(m: &FileModel, extra: &ImagePaths) -> Vec<(FileId, usize)> {
+/// M1 (T39c): the sites (span starts) of a file's `image-paths` scalars
+/// without `$`: declared images that discover pins per file (no use;
+/// `Project.declared`).
+pub(crate) fn declared_images(
+    file: FileId,
+    display: &str,
+    text: &str,
+    docs: &[Doc],
+    extra: &ImagePaths,
+) -> Vec<usize> {
     if extra.is_empty() {
         return Vec::new();
     }
-    let lines = LineIndex::new(&m.text);
+    let lines = LineIndex::new(text);
     let literal = |s: &ScalarRef| image_kind(&s.path).is_none() && !s.value.contains('$');
-    file_scalars(m.id, &m.display, &m.text, &m.docs, |s| {
-        (literal(s) && image_path(m, &lines, extra, s)).then_some(())
+    file_scalars(file, display, text, docs, |s| {
+        (literal(s) && image_path(text, &lines, extra, s)).then_some(())
     })
     .into_iter()
-    .map(|((), s)| (s.site.file, s.site.span.start))
+    .map(|((), s)| s.site.span.start)
     .collect()
 }
 
 /// `s` is an `image-paths` target: `extra` names it and no earlier kind of
 /// discover claims it (component, include mapping, helm).
-fn image_path(m: &FileModel, lines: &LineIndex, extra: &ImagePaths, s: &ScalarRef) -> bool {
+fn image_path(text: &str, lines: &LineIndex, extra: &ImagePaths, s: &ScalarRef) -> bool {
     extra.matches(&s.path)
         && !(is_component_path(&s.path)
             || matches!(&s.path[..], [pre @ .., PathSeg::Key(_)] if is_include_mapping(pre))
-            || !script::helm_targets(&m.text, lines, s).is_empty())
+            || !script::helm_targets(text, lines, s).is_empty())
 }
 
 /// `v` as a scalar, or its `name` key when it is a map.

@@ -7,11 +7,13 @@ use std::sync::Arc;
 use pin_core::files::{Globbed, ProjectFile, ProjectFiles};
 use pin_core::follow::External;
 use pin_core::origin::FileId;
+use pin_core::plugin::ImagePaths;
 use pin_core::yaml::Doc;
 
 use super::budget;
 use super::include::config_doc;
-use super::value::{Value, file_value_checked, too_deep_msg};
+use super::uses::{declared_images, file_targets};
+use super::value::{Scalar, Value, file_value_checked, too_deep_msg};
 
 /// One loaded file: its text, every document and the configuration document.
 #[derive(Debug)]
@@ -26,6 +28,17 @@ pub(crate) struct FileModel {
     pub docs: Vec<Doc>,
     pub config_index: Option<usize>,
     pub config: Option<Value>,
+    pub facts: Facts,
+}
+
+/// What later steps read from a file's YAML tree, taken while it is alive
+/// (D629).
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// [`file_targets`].
+    pub targets: Vec<(&'static str, bool, Rc<Scalar>)>,
+    /// [`declared_images`].
+    pub declared: Vec<usize>,
 }
 
 /// Why a file did not load.
@@ -56,6 +69,8 @@ pub(crate) struct Loader<'f> {
     /// What the path budget has left (D567): the files of one model share
     /// [`pin_core::yaml::MAX_PATH_BYTES`], since each keeps its tree.
     paths: usize,
+    /// `image-paths`: which other values of a file are targets (V1c, D334).
+    image_paths: ImagePaths,
 }
 
 /// D573: a run file that crosses the project's shared path budget (D567),
@@ -86,7 +101,14 @@ impl<'f> Loader<'f> {
             api_includes: false,
             api_sources: false,
             paths: pin_core::yaml::MAX_PATH_BYTES,
+            image_paths: ImagePaths::default(),
         }
+    }
+
+    /// Sets `image-paths`; the default is none.
+    pub(crate) fn with_image_paths(mut self, image_paths: &ImagePaths) -> Self {
+        self.image_paths = image_paths.clone();
+        self
     }
 
     /// Sets `follow`, `api-includes` (D456) and `api-sources` (D483); the
@@ -229,6 +251,11 @@ impl<'f> Loader<'f> {
             )?,
             None => None,
         };
+        let (id, display, paths) = (file.id, &file.display, &self.image_paths);
+        let facts = Facts {
+            targets: file_targets(id, display, &text, &docs, paths),
+            declared: declared_images(id, display, &text, &docs, paths),
+        };
         Ok(Rc::new(FileModel {
             id: file.id,
             rel: file.rel.clone(),
@@ -238,6 +265,7 @@ impl<'f> Loader<'f> {
             docs,
             config_index,
             config,
+            facts,
         }))
     }
 }
@@ -245,7 +273,55 @@ impl<'f> Loader<'f> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::merge::merge_pipeline;
+    use crate::pipeline::uses::{declared_images, file_targets};
+    use crate::pipeline::{Inputs, parity_shapes};
+    use crate::vars::Computed;
     use pin_core::files::{Followed, MemFiles};
+
+    /// The tree of `m` parsed again, as `read` parsed it.
+    fn tree_of(m: &FileModel) -> Vec<Doc> {
+        let mut paths = pin_core::yaml::MAX_PATH_BYTES;
+        pin_core::yaml::tree_within(&m.text, &mut paths).expect("it parsed before")
+    }
+
+    /// `f` on every file the pipelines of each §G.1 shape load, with the
+    /// shape's `image-paths`.
+    fn parity_models(mut f: impl FnMut(&str, &FileModel, &ImagePaths)) {
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
+        let inputs = Inputs::new(computed);
+        for s in parity_shapes::shapes() {
+            let paths = ImagePaths::parse_all(s.image_paths.iter().copied()).expect("paths");
+            let models = s.read(|files| {
+                let mut l = Loader::new(files).with_image_paths(&paths);
+                for file in files.run_files() {
+                    let root = l.load(&file.rel).expect("a run file of a shape loads");
+                    merge_pipeline(&mut l, &root, &inputs.computed, inputs.no_match);
+                }
+                l.by_id.values().cloned().collect::<Vec<_>>()
+            });
+            // The followed shape reaches its followed file.
+            assert!(s.name != "followed" || models.iter().any(|m| m.id.is_external()));
+            models.iter().for_each(|m| f(s.name, m, &paths));
+        }
+    }
+
+    /// D629: the targets and declared images taken when a file is read are
+    /// what the walk of its tree finds.
+    #[test]
+    fn facts_targets_equal_the_walk() {
+        parity_models(|shape, m, paths| {
+            let docs = tree_of(m);
+            let (id, display, text) = (m.id, &m.display, &m.text);
+            let targets = file_targets(id, display, text, &docs, paths);
+            let declared = declared_images(id, display, text, &docs, paths);
+            assert_eq!(
+                format!("{:?}", (&m.facts.targets, &m.facts.declared)),
+                format!("{:?}", (&targets, &declared)),
+                "{shape} {display}"
+            );
+        });
+    }
 
     #[test]
     fn load_memoises() {

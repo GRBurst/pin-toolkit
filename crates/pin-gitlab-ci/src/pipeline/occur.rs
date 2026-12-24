@@ -1572,7 +1572,6 @@ mod tests {
     use super::*;
     use crate::pipeline::budget;
     use crate::pipeline::load::Loader;
-    use crate::pipeline::uses::file_targets;
     use crate::pipeline::value::{alias_dag, steps};
     use crate::pipeline::{Inputs, MAIN, RootKind, Scopes, build, uses_of};
     use pin_core::files::MemFiles;
@@ -1598,17 +1597,17 @@ mod tests {
     /// `setup` with the plugin's `image-paths`.
     fn setup_with(text: &str, image_paths: &[&str]) -> Setup {
         let files = MemFiles::new().run(MAIN, text);
-        let mut loader = Loader::new(&files);
-        let root = loader.load(MAIN).unwrap();
         let inputs = Inputs {
             image_paths: ImagePaths::parse_all(image_paths.iter().copied()).unwrap(),
             ..Inputs::default()
         };
+        let mut loader = Loader::new(&files).with_image_paths(&inputs.image_paths);
+        let root = loader.load(MAIN).unwrap();
         let built = build(&mut loader, &inputs, &root);
         let explicit = built
             .models
             .iter()
-            .flat_map(|m| file_targets(m, &inputs.image_paths))
+            .flat_map(|m| &m.facts.targets)
             .filter(|(_, explicit, _)| *explicit)
             .map(|(_, _, s)| (s.site.file, s.site.span.start))
             .collect();

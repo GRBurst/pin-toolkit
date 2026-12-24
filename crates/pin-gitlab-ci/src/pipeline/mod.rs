@@ -41,7 +41,7 @@ use structure::{
     KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
     resolve_reached, trigger_paths, trigger_project,
 };
-use uses::{declared_images, file_targets, job_targets};
+use uses::job_targets;
 use value::{Map, Scalar, Value, file_value};
 
 /// The repository's CI file (V §6.1).
@@ -352,8 +352,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
 pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
     let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
-    let mut loader =
-        Loader::new(files).with_follow(inputs.follow, inputs.api_includes, inputs.api_sources);
+    let mut loader = Loader::new(files)
+        .with_follow(inputs.follow, inputs.api_includes, inputs.api_sources)
+        .with_image_paths(&inputs.image_paths);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
     let main = files.get(MAIN).map(|f| f.rel.clone());
     let g = edges(&mut loader, &walked, main.as_deref(), &inputs.computed);
@@ -716,8 +717,9 @@ fn uses_of(
     for m in &built.models {
         project
             .declared
-            .extend(declared_images(m, &inputs.image_paths));
-        for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
+            .extend(m.facts.declared.iter().map(|&start| (m.id, start)));
+        for (target_kind, explicit, s) in &m.facts.targets {
+            let (target_kind, explicit) = (*target_kind, *explicit);
             if budget::over() {
                 break;
             }
@@ -747,7 +749,7 @@ fn uses_of(
                     }
                     _ => &global_scope,
                 };
-                outcome(&s, scope, built, defs, &env)
+                outcome(s, scope, built, defs, &env)
             } else {
                 Err(unread(m, s.doc))
             };
