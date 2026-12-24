@@ -87,8 +87,9 @@ pub(super) struct Scan {
     steps: usize,
     /// D → the variable names in its value, lexed once (B3, review M3).
     names: HashMap<DefId, Rc<[Range<usize>]>>,
-    /// R-3: `(value site, name, at, what)` of definitions found by `settle`.
-    later: Vec<(Site, String, Site, String)>,
+    /// R-3: `(value site, d, at, what)`, `settle` finds the definition of
+    /// `d`'s name there. By id: every use adds one (D703).
+    later: Vec<(Site, DefId, Site, String)>,
     /// R-4 (D384): the scalars an alias or `!reference` reached, by site, and
     /// how; `settle` finds the definitions whose value each is.
     indirect: BTreeMap<(FileId, usize), (Site, &'static str)>,
@@ -181,8 +182,8 @@ impl Scan {
     /// R-3 (D368), R-4 (D384): the occurrences `later` and `indirect` hold,
     /// once every pipeline's definitions are known.
     pub(super) fn settle(&mut self, defs: &Defs) {
-        for (s, name, at, what) in std::mem::take(&mut self.later) {
-            if let Some(d) = defs.find(&s, &name) {
+        for (s, named, at, what) in std::mem::take(&mut self.later) {
+            if let Some(d) = defs.find(&s, defs.name(named)) {
                 self.emit(d, &at, &what);
             }
         }
@@ -888,8 +889,8 @@ pub(super) fn scan(
         let read = lists.names(value, Pos::Plain, out);
         let all = std::iter::once(None).chain(names.iter().map(|n| Some(*n)));
         let mut within: Vec<Option<&str>> = all.collect();
-        if names.contains(&top.as_str()) {
-            within = vec![Some(top.as_str())];
+        if names.contains(&&**top) {
+            within = vec![Some(&**top)];
         }
         for job in within {
             let sc = scope(job, out);
@@ -986,7 +987,7 @@ impl<'a> Unmatched<'a> {
                 } else {
                     continue;
                 };
-                let why = format!("${name} {why}");
+                let why = format!("${} {why}", clip(name, TEXT_MAX));
                 self.conditional_read(u, rel, why, out);
             }
         }
@@ -1155,6 +1156,7 @@ impl<'a> Unmatched<'a> {
                 let rel = rel.or(bound);
                 let global = inherit.filter(|_| read_by(self.global, name) == Some(d));
                 if let Some(r) = via(name).or(global).filter(|_| rel.is_none()) {
+                    let name = clip(name, TEXT_MAX);
                     let why = format!("${name} is not overridden when {r} does not match");
                     self.conditional_read(u, r, why, out);
                 }
@@ -1165,7 +1167,7 @@ impl<'a> Unmatched<'a> {
                 if let Some(at) = self.outer(chain, name, sc, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     budget::spend(2 * budget::copy_units(what.len()));
-                    out.later.push((at, name.into(), u.at.clone(), what));
+                    out.later.push((at, d, u.at.clone(), what));
                 }
             }
         }
@@ -1478,6 +1480,8 @@ pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Ve
             continue;
         }
         let Definition { name, at, .. } = &defs[f.0 as usize];
+        // Kept once per name the value reads; a printer cuts it so (D703).
+        let name = clip(name, TEXT_MAX);
         let what = match env_only {
             true => format!("${name}, read only through the environment"),
             false => format!("${name}"),

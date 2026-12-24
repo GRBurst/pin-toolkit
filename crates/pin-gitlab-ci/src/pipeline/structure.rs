@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use pin_core::origin::{FileId, Skip};
 use pin_core::report::ReasonClass;
+use pin_core::share::{TEXT_MAX, clip};
 
 use super::budget;
 use super::value::{Inherit, MAX_DEPTH, Map, Scalar, Value, deep_merge, inherit};
@@ -38,6 +39,12 @@ const EXTENDS_MAX: usize = 11;
 
 fn policy(text: String) -> Skip {
     Skip::new(ReasonClass::Policy, text)
+}
+
+/// A base's name in an error, one of which every job that names it keeps
+/// (D703); a printed reason is cut to as many chars (M4, T43).
+fn shown(name: &str) -> String {
+    clip(name, TEXT_MAX)
 }
 
 /// The bases of an entry (`extends:` a string or a list); `None` without one
@@ -147,14 +154,14 @@ impl<'a> Extender<'a> {
             if config.get(&s.value).is_none() {
                 return Err(policy(match s.followed_at() {
                     Some(at) => format!("extends: entry at {at} is not defined"),
-                    None => format!("extends: {} is not defined", s.value),
+                    None => format!("extends: {} is not defined", shown(&s.value)),
                 }));
             }
         }
         let bs: Vec<&str> = written.into_iter().map(|s| &*s.value).collect();
         for &b in &bs {
             if !matches!(config.get(b), Some(Value::Map(_))) {
-                return Err(policy(format!("extends: {b} is not a mapping")));
+                return Err(policy(format!("extends: {} is not a mapping", shown(b))));
             }
         }
         let h = self.hops(key, &mut Vec::new(), EXTENDS_MAX + 1);
@@ -164,7 +171,8 @@ impl<'a> Extender<'a> {
             ));
         }
         if let Some(i) = ancestors.iter().position(|a| *a == key) {
-            let path = [&ancestors[i..], &[key]].concat();
+            let path = ancestors[i..].iter().chain([&key]);
+            let path: Vec<String> = path.map(|k| shown(k)).collect();
             return Err(policy(format!(
                 "extends: circular dependency ({})",
                 path.join(" -> ")
@@ -246,6 +254,7 @@ pub(crate) fn resolve_reached(config: &Map) -> (Map, HashSet<(FileId, usize)>) {
 fn resolve_counted(config: &Map) -> (Map, usize, HashSet<(FileId, usize)>) {
     let mut refs = Refs {
         ext: config,
+        paths: HashMap::new(),
         memo: HashMap::new(),
         failed: HashMap::new(),
         chain: Vec::new(),
@@ -273,8 +282,9 @@ pub(super) fn dig<'a>(config: &'a Map, path: &[String]) -> Option<&'a Value> {
     Some(cur)
 }
 
-/// The references being resolved, outermost first.
-type Chain = Vec<Vec<String>>;
+/// The references being resolved, outermost first, each by its number in
+/// `Refs::paths`: every failed node below keeps a chain (D703).
+type Chain = Vec<usize>;
 
 /// The reference resolver. `memo` is keyed by the address of a map or
 /// sequence of the input (aliases share it, so they share the output), and
@@ -286,6 +296,8 @@ type Chain = Vec<Vec<String>>;
 /// memos also hold the value's height (D555).
 struct Refs<'a> {
     ext: &'a Map,
+    /// The paths of the references met, numbered.
+    paths: HashMap<&'a [String], usize>,
     memo: HashMap<*const (), (Value, usize, usize)>,
     failed: HashMap<(*const (), Chain), (Value, usize, usize)>,
     chain: Chain,
@@ -301,14 +313,14 @@ struct Refs<'a> {
     depth: usize,
 }
 
-impl Refs<'_> {
+impl<'a> Refs<'a> {
     /// `v` with its references resolved, its depth and its height (the
     /// collections on its longest path). A memo hit is used only when
     /// `chain + depth` stays within the limit (M2); a value with a failure
     /// goes to `failed`, and a hit there sets `broke`. D555: a collection that
     /// would end past `MAX_DEPTH` levels is a failure, checked before the walk
     /// descends and on every hit (a memoised value may be reused deeper).
-    fn walk(&mut self, v: &Value) -> (Value, usize, usize) {
+    fn walk(&mut self, v: &'a Value) -> (Value, usize, usize) {
         #[cfg(test)]
         super::value::steps::tick();
         let key = match v {
@@ -385,7 +397,7 @@ impl Refs<'_> {
     /// A failure inside the target is reported where it happens (innermost).
     /// A reference in a followed file is named by `at` (`<label>:<line>`,
     /// D550), never by its names.
-    fn reference(&mut self, p: &[String], at: Option<&str>) -> (Value, usize, usize) {
+    fn reference(&mut self, p: &'a [String], at: Option<&str>) -> (Value, usize, usize) {
         if self.over_budget() {
             return self.too_large();
         }
@@ -396,7 +408,9 @@ impl Refs<'_> {
         if p.is_empty() {
             return self.broken(&text, "is not valid");
         }
-        if self.chain.iter().any(|q| q == p) {
+        let next = self.paths.len();
+        let path = *self.paths.entry(p).or_insert(next);
+        if self.chain.contains(&path) {
             return self.broken(&text, "is part of a circular chain");
         }
         let ext = self.ext;
@@ -414,7 +428,7 @@ impl Refs<'_> {
         if c >= REFERENCE_MAX {
             return self.broken(&text, "nests more than 10 levels");
         }
-        self.chain.push(p.to_vec());
+        self.chain.push(path);
         let before = std::mem::replace(&mut self.broke, false);
         let (val, dt, h) = self.walk(target);
         self.mark(&val);

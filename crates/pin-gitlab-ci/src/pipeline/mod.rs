@@ -229,6 +229,7 @@ struct Started {
 
 /// The children the trigger jobs of `built` start: every local `include:` path
 /// is composed in the job's scope (L3) and kept when that file exists (L4).
+/// Each child is kept once, in the order found (D703).
 /// The names forwarded to a child are the names of the trigger job's scope (its
 /// inherited globals and its own variables), when the job forwards them.
 /// The scopes are built over a throwaway `Defs`, so `uses_of` keeps its ids.
@@ -243,6 +244,7 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
         display: &|_| String::new(),
     };
     let global = global_bindings(&built.cfg, &mut defs, &ctx);
+    let mut found = HashSet::new();
     for (name, job) in jobs(&built.cfg) {
         let mut paths = trigger_paths(job).peekable();
         if paths.peek().is_none() {
@@ -255,6 +257,10 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
         // D703: an alias repeats a path for a few bytes; it names one child.
         let mut seen = HashSet::new();
         for path in paths.filter(|p| seen.insert(Rc::as_ptr(p))) {
+            // Many jobs may share a list: a path is paid for by its length.
+            if !budget::spend(budget::copy_units(path.value.len())) {
+                return out;
+            }
             let Child::Read(rel) = child_of_path(path, &scope, &defs, computed, files) else {
                 continue;
             };
@@ -263,14 +269,16 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
                 for var in scope.vars.keys() {
                     #[cfg(test)]
                     value::steps::tick();
-                    // M2 (T43): one unit per name a trigger job forwards.
-                    if !budget::spend(budget::key_units(0)) {
+                    // M2 (T43): a trigger job pays for each name it forwards.
+                    if !budget::spend(budget::key_units(var.len())) {
                         return out;
                     }
                     names.insert(var.clone());
                 }
             }
-            out.rels.push(rel);
+            if found.insert(rel.clone()) {
+                out.rels.push(rel);
+            }
         }
     }
     out
@@ -702,6 +710,10 @@ fn uses_of(
             Rc::new(scope)
         });
         for (target_kind, s) in job_targets(job) {
+            // An alias repeats a use for a few bytes (D703).
+            if budget::over() {
+                break;
+            }
             covered.insert((s.site.file, s.site.span.start));
             project.uses.push(Use {
                 kind: target_kind,

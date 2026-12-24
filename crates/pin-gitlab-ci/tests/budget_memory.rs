@@ -1000,6 +1000,119 @@ fn aliased_extends_list_is_not_copied() {
     assert_eq!(copied(&[("unknown", unknown), ("known", known)]), []);
 }
 
+/// D703: the other places that copied a text, or a name of up to the file's
+/// length, once per list entry or job, and no unit paid for it.
+#[test]
+fn aliased_texts_are_not_copied_per_entry() {
+    let _lock = serial();
+    let (f, list) = ("f".repeat(TEXT), "*f,".repeat(TIMES));
+    let anchor = format!(".f: &f \"{f}\"\n");
+    let key = format!("? \"{f}\"\n:");
+    let jobs: String = (0..TIMES)
+        .map(|j| format!("j{j}: {{extends: *f}}\n"))
+        .collect();
+    let refs = "[!reference [none]],".repeat(TIMES);
+    let rows = [
+        ("extends: not a mapping", format!("{anchor}{key} x\n{jobs}")),
+        (
+            "extends: circular",
+            format!("{anchor}{key} {{extends: *f}}\n{jobs}"),
+        ),
+        (
+            "inherit",
+            format!("{anchor}j: {{inherit: {{variables: [{list}], default: [{list}]}}}}\n"),
+        ),
+        (
+            "!reference that fails",
+            format!(".l: &l [{refs}]\n{key} *l\nj:\n  script: !reference [\"{f}\"]\n"),
+        ),
+    ];
+    assert_eq!(copied(&rows), []);
+}
+
+/// D703: a value that reads many names is read outside a use: one occurrence
+/// per name, each with the reading variable's name.
+#[test]
+fn long_name_is_not_copied_per_read() {
+    let _lock = serial();
+    let name = "v".repeat(TEXT);
+    let (reads, others): (String, String) = (0..TIMES)
+        .map(|i| (format!("$V{i} "), format!("  V{i}: x\n")))
+        .unzip();
+    let text = format!("variables:\n  ? \"{name}\"\n  : \"{reads}\"\n{others}j: {{script: [x]}}\n");
+    assert_eq!(copied(&[("closure", text)]), []);
+}
+
+/// D703: a use that reads a conditional include's variable keeps why it
+/// fails and what it reads otherwise, not the variable's name.
+#[test]
+fn long_conditional_name_is_not_copied_per_use() {
+    let _lock = serial();
+    // Below the 64 KiB one value may read (D316), or the use fails before.
+    let (name, list) = ("v".repeat(TEXT - 1024), "*f,".repeat(TIMES));
+    let over = format!("j:\n  variables:\n    ? \"{name}\"\n    : x\n");
+    let include = "include: {local: over.yml, rules: [{if: $X}]}\n";
+    let build = format!(
+        "{include}.f: &f \"${name}/a\"\nvariables:\n  ? \"{name}\"\n  : y\nj: {{services: [{list}]}}\n"
+    );
+    let texts = followed_texts(&build, &[("over.yml", &over)]);
+    assert!(texts <= MAX_TEXTS, "{texts} texts");
+}
+
+/// D703: what a conditional include replaces is kept with the name of its
+/// job, once per replaced key.
+#[test]
+fn replaced_values_share_their_job_name() {
+    let _lock = serial();
+    let keys: String = (0..TIMES).map(|k| format!("k{k}: x,")).collect();
+    let job = format!(".m: &m {{{keys}}}\n? \"{}\"\n: *m\n", "f".repeat(TEXT));
+    let build = "include: [base.yml, {local: over.yml, rules: [{if: $X}]}]\n";
+    let texts = followed_texts(build, &[("base.yml", &job), ("over.yml", &job)]);
+    assert!(texts <= MAX_TEXTS, "{texts} texts");
+}
+
+/// D703: jobs that share a list of paths start each child once.
+#[test]
+fn started_children_are_kept_once() {
+    let _lock = serial();
+    let paths = format!("{MAIN},").repeat(2000);
+    let jobs: String = (0..500)
+        .map(|j| format!("j{j}: {{extends: .t}}\n"))
+        .collect();
+    let text = format!(".t: {{trigger: {{include: [{paths}]}}}}\n{jobs}");
+    // One million paths of 14 bytes.
+    let texts = followed_texts(&text, &[]);
+    assert!(texts <= 10 * MAX_TEXTS, "{texts} texts");
+}
+
+/// D703: a name forwarded to many children is paid for by its length.
+#[test]
+fn forwarded_names_are_paid_by_length() {
+    let _lock = serial();
+    let (name, n) = ("v".repeat(TEXT), 400);
+    let list: String = (0..n).map(|i| format!("c{i}.yml,")).collect();
+    let text =
+        format!("variables:\n  ? \"{name}\"\n  : x\nj: {{trigger: {{include: [{list}]}}}}\n");
+    let main = MemFiles::new().run(MAIN, &text);
+    let files = (0..n).fold(main, |f, i| f.repo(&format!("c{i}.yml"), "x: y\n"));
+    let model = project(&files, 9 * text.len());
+    assert_eq!(model.exceeded, Some(Exceeded::Budget));
+}
+
+/// D703: one job's uses stop at the budget. Below it each may copy its text;
+/// what they pay for that is the budget's part (D387).
+#[test]
+fn uses_of_one_job_stop_at_the_budget() {
+    let _lock = serial();
+    let (f, n) = ("f".repeat(16 << 10), 2000);
+    let list = "*f,".repeat(n);
+    let text = format!("variables: {{A: x}}\n.f: &f \"$A/{f}\"\nj: {{services: [{list}]}}\n");
+    // Just what the file reserves: room for the copies of some 700 uses.
+    let model = project(&MemFiles::new().run(MAIN, &text), 9 * text.len());
+    assert_eq!(model.exceeded, Some(Exceeded::Budget));
+    assert!(model.uses.len() < n / 2, "{} uses", model.uses.len());
+}
+
 // ---- the whole pass before it is enabled (V1d2b.T19b, D408) ----
 
 /// A shape's files: the walked run files, then the repository files.

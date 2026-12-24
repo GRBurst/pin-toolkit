@@ -286,14 +286,15 @@ pub(crate) fn inherit(job: &Map, key: &str) -> Inherit {
     };
     match inh.get(key) {
         Some(Value::Scalar(s)) if s.is_false() => Inherit::Nothing,
-        Some(Value::Seq(xs)) => Inherit::Only(
-            xs.iter()
-                .filter_map(|x| match x {
-                    Value::Scalar(s) => Some(s.value.clone()),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Some(Value::Seq(xs)) => {
+            let names = xs.iter().filter_map(|x| match x {
+                Value::Scalar(s) => Some(&*s.value),
+                _ => None,
+            });
+            // Each name is copied once, however often it is listed (D703).
+            let names: BTreeSet<&str> = names.collect();
+            Inherit::Only(names.into_iter().map(String::from).collect())
+        }
         _ => Inherit::All,
     }
 }

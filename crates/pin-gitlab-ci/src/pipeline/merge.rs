@@ -38,8 +38,9 @@ pub(crate) struct Shadowed {
     /// The replaced scalar sites, with the overriding rel (frozen).
     pub sites: BTreeMap<(FileId, usize), String>,
     /// H-2 (T45): each replaced value, with its top-level key and the
-    /// overriding rel; the occurrence scan reads it.
-    pub values: Vec<(String, Value, String)>,
+    /// overriding rel, which the values share (D703); the occurrence scan
+    /// reads it.
+    pub values: Vec<(Rc<str>, Value, Rc<str>)>,
     /// T45 R-1: the first rel that replaces an `extends` or a `!reference`,
     /// whose reads the scan cannot list; the pipeline is gated.
     pub opaque: Option<String>,
@@ -272,7 +273,13 @@ impl Walk<'_, '_> {
                 false => self.context(acc),
             };
             let out = &mut self.out.shadowed;
-            overridden(&base, &sub, (rel, None, ""), out, &mut HashSet::new());
+            overridden(
+                &base,
+                &sub,
+                (&rel.into(), None, ""),
+                out,
+                &mut HashSet::new(),
+            );
         }
         *acc = deep_merge(acc, &sub);
     }
@@ -334,13 +341,13 @@ impl Walk<'_, '_> {
 fn overridden(
     base: &Value,
     over: &Value,
-    (rel, top, key): (&str, Option<&str>, &str),
+    (rel, top, key): (&Rc<str>, Option<&Rc<str>>, &str),
     out: &mut Shadowed,
     seen: &mut HashSet<(*const Map, *const Map)>,
 ) {
     let mut put = |s: &Scalar| {
         let key = (s.site.file, s.site.span.start);
-        out.sites.entry(key).or_insert_with(|| rel.to_owned());
+        out.sites.entry(key).or_insert_with(|| rel.to_string());
     };
     match (base, over) {
         (Value::Map(b), Value::Map(o)) => {
@@ -349,7 +356,8 @@ fn overridden(
             }
             for (k, w) in o.iter() {
                 if let Some(v) = b.get(k) {
-                    overridden(v, w, (rel, Some(top.unwrap_or(k)), k), out, seen);
+                    let top = top.map_or_else(|| Rc::from(k), Rc::clone);
+                    overridden(v, w, (rel, Some(&top), k), out, seen);
                 }
             }
             return;
@@ -368,14 +376,14 @@ fn overridden(
         _ => false,
     };
     if key == "extends" || reference(base) || items {
-        out.opaque.get_or_insert_with(|| rel.to_owned());
+        out.opaque.get_or_insert_with(|| rel.to_string());
     }
     if budget::spend(budget::copy_units(0)) {
         if let Value::Scalar(o) = over {
             out.replaced.insert((o.site.file, o.site.span.start));
         }
-        let top = top.unwrap_or_default().to_owned();
-        out.values.push((top, base.clone(), rel.to_owned()));
+        let top = top.map_or_else(|| Rc::from(""), Rc::clone);
+        out.values.push((top, base.clone(), Rc::clone(rel)));
     }
 }
 
