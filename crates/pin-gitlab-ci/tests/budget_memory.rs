@@ -492,22 +492,26 @@ fn deepchain(n: usize) -> MemFiles {
     MemFiles::new().run(MAIN, &t)
 }
 
-/// V1e-1d T1: `n` anchored `!reference` nodes, each aliased at the use
-/// positions of `occur::at_use` (`image`, `image.name`, `services[i]`,
-/// `services[i].name`), one job per alias.
+/// V1e-1d T1: `n` anchored lists of 64 `!reference` tags, each aliased at every
+/// kind of position of `occur::at_use` a list of entries can hold (a key,
+/// `image`, `image.name`, `services`, `services[i]`, `services[i].name`,
+/// `include[n]` and its `component`, `project` and `ref`) and at two that
+/// reach no use (`script`, `variables`): a walk that keeps each tag per
+/// position holds 12 copies of it.
 fn refalias(n: usize) -> MemFiles {
+    let node = ["!reference [.base, image]"; 64].join(", ");
     let mut t =
         String::from("variables:\n  TAG: \"1.0\"\n.base:\n  image: reg/x:$TAG\n  script: [echo]\n");
+    let mut include = String::from("include:\n");
     for k in 0..n {
-        t += &format!(".r{k}: &r{k} !reference [.base, image]\n");
-    }
-    for j in 0..n {
         t += &format!(
-            "j{j}:\n  image: *r{j}\n  services:\n    - *r{j}\n    - name: *r{j}\n  script: [echo]\n\
-             i{j}:\n  image:\n    name: *r{j}\n  script: [echo]\n"
+            ".r{k}: &r{k} [{node}]\nk{k}: *r{k}\n\
+             i{k}:\n  image: *r{k}\n  services: *r{k}\n  variables: {{V: *r{k}}}\n  script: *r{k}\n\
+             j{k}:\n  image: {{name: *r{k}}}\n  services: [*r{k}, {{name: *r{k}}}]\n"
         );
+        include += &format!("  - *r{k}\n  - {{component: *r{k}, project: *r{k}, ref: *r{k}}}\n");
     }
-    MemFiles::new().run(MAIN, &t)
+    MemFiles::new().run(MAIN, &(t + &include))
 }
 
 // ---- measurements ----

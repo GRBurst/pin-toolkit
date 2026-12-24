@@ -3,15 +3,17 @@
 //! of the project model and an FNV-1a of its `Debug` text. The snapshot is
 //! taken on the code of V1e-1d's base; lane M's commits must keep it.
 mod common;
+#[path = "common/shapes.rs"]
+mod shapes;
 
 use common::fixtures;
-use pin_core::files::{Followed, MemFiles, ProjectFiles};
-use pin_core::follow::External;
+use pin_core::files::{MemFiles, ProjectFiles};
 use pin_core::git::Remote;
-use pin_core::origin::Project;
+use pin_core::origin::{Project, Site};
 use pin_core::plugin::{ImagePaths, KindSet, Plugin, ProjectEnv, Selection};
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{GitlabCi, KINDS};
+use shapes::shapes;
 
 /// The project env of `project_model.rs` (§G.1 `facts()`).
 fn env() -> ProjectEnv {
@@ -60,101 +62,150 @@ fn line(name: &str, p: &Project<PinTarget>) -> String {
     )
 }
 
-/// The §G.1 shapes, inline (also in `pipeline/mod.rs` `spend_table`). Images
-/// read `$TAG`, so the shapes exercise uses (a literal image is no use).
-fn shapes() -> Vec<(&'static str, MemFiles, Vec<&'static str>)> {
-    let tag = "variables:\n  TAG: \"1.0\"\n";
-    let deep_alias = {
-        let mut t = String::from("a0: &a0 [x]\n");
-        for k in 1..=12 {
-            t += &format!("a{k}: &a{k} [*a{}, *a{}]\n", k - 1, k - 1);
-        }
-        format!("{tag}{t}job:\n  image: reg/x:$TAG\n  script: *a12\n")
-    };
-    let merge = |n: usize| {
-        let keys: String = (0..n).map(|i| format!("  k{i}: v\n")).collect();
-        let text = format!("{tag}.a: &a\n{keys}j:\n  <<: *a\n  image: reg/x:$TAG\n  script: [x]\n");
-        MemFiles::new().run(".gitlab-ci.yml", &text)
-    };
-    vec![
-        (
-            "spec_two_docs",
-            MemFiles::new().run(
-                ".gitlab-ci.yml",
-                "spec:\n  inputs:\n    tag:\n      default: 1.0\n---\nvariables:\n  TAG: $[[ inputs.tag ]]\njob:\n  image: reg/a:$TAG\n  script: [x]\n",
-            ),
-            vec![],
-        ),
-        (
-            "two_pipelines",
-            MemFiles::new()
-                .run(".gitlab-ci.yml", &format!("{tag}include: ci/two.yml\njob: {{image: reg/a:$TAG, script: [x]}}\n"))
-                .run("ci/two.yml", "a: {image: $I, script: [x]}\n---\nb: {image: reg/b:$TAG, script: [y]}\n"),
-            vec![],
-        ),
-        (
-            "unread_component",
-            MemFiles::new().run(
-                ".gitlab-ci.yml",
-                &format!("{tag}job: {{image: reg/a:$TAG, script: [x]}}\n---\ncomponent: $X/tpl@1.0\n"),
-            ),
-            vec![],
-        ),
-        (
-            "image_paths",
-            MemFiles::new()
-                .run(".gitlab-ci.yml", &format!("{tag}job: {{image: reg/a:$TAG, script: [x]}}\n"))
-                .run("images/base.yml", "images:\n  base: reg/base:$TAG\n"),
-            vec!["images.*"],
-        ),
-        ("alias_dag12", MemFiles::new().run(".gitlab-ci.yml", &deep_alias), vec![]),
-        (
-            "anchored_include",
-            MemFiles::new()
-                .run(
-                    ".gitlab-ci.yml",
-                    &format!("{tag}include:\n  - &inc\n    local: ci/a.yml\n  - <<: *inc\n    rules: [{{if: $CI_COMMIT_BRANCH}}]\n"),
-                )
-                .run("ci/a.yml", "job: {image: reg/a:$TAG, script: [x]}\n"),
-            vec![],
-        ),
-        (
-            "reference_positions",
-            MemFiles::new().run(
-                ".gitlab-ci.yml",
-                &format!("{tag}.base:\n  script: [echo a]\n  image: reg/base:$TAG\nsrc: &b !reference [.base, image]\njob1:\n  image: !reference [.base, image]\n  script: !reference [.base, script]\njob2:\n  image: *b\n  script:\n    - !reference [.base, script]\n"),
-            ),
-            vec![],
-        ),
-        (
-            "reference_conditional",
-            MemFiles::new()
-                .run(
-                    ".gitlab-ci.yml",
-                    &format!("{tag}include:\n  - local: ci/c.yml\n    rules:\n      - if: $CI_COMMIT_BRANCH\n"),
-                )
-                .run(
-                    "ci/c.yml",
-                    ".base:\n  image: reg/base:$TAG\njob:\n  image: !reference [.base, image]\n  script: [x]\n",
-                ),
-            vec![],
-        ),
-        (
-            "three_runs",
-            MemFiles::new()
-                .run(
-                    "r0.yml",
-                    "include:\n  - local: shared/a.yml\n  - local: shared/b.yml\njob0: {image: reg/r0:$TAG, script: [x]}\n",
-                )
-                .run("r1.yml", "include:\n  - local: shared/a.yml\njob1: {image: reg/r1:$TAG, script: [x]}\n")
-                .run("r2.yml", "variables: {TAG: \"2.0\"}\njob2: {image: reg/r2:$TAG, script: [x]}\n")
-                .run("shared/a.yml", "shared_a: {image: reg/a:$TAG, script: [x]}\n")
-                .run("shared/b.yml", "shared_b: {image: reg/b:$TAG, script: [x]}\n"),
-            vec![],
-        ),
-        ("merge_9", merge(9), vec![]),
-        ("merge_8", merge(8), vec![]),
-    ]
+/// What a shape's name promises, in the order of the model: every use as
+/// `<file>:<line> <context> = <value | (reason)>`, every occurrence as
+/// `<file>:<line> $<name> in <what>`, every declared image as `<file>
+/// declares <text>`.
+fn facts(files: &dyn ProjectFiles, p: &Project<PinTarget>) -> Vec<String> {
+    let file = |id| files.file(id).expect("a file of the shape");
+    let at = |s: &Site| format!("{}:{}", file(s.file).display, s.line + 1);
+    let uses = p.uses.iter().map(|u| {
+        let value = match &u.value {
+            Ok(c) => c.text(),
+            Err(f) => format!("({})", f.reason.text),
+        };
+        format!("{} {} = {value}", at(&u.at), u.context)
+    });
+    let occurrences = p.occurrences.iter().map(|o| {
+        let def = p.defs.iter().find(|d| d.id == o.def).expect("its def");
+        format!("{} ${} in {}", at(&o.at), def.name, o.what)
+    });
+    let declared = p.declared.iter().map(|&(id, start)| {
+        let text = file(id).text.as_ref().expect("a readable file");
+        let line = text[start..].lines().next().unwrap_or_default();
+        format!("{} declares {line}", file(id).display)
+    });
+    uses.chain(occurrences).chain(declared).collect()
+}
+
+/// The `facts` of each shape.
+fn want(shape: &str) -> &'static [&'static str] {
+    match shape {
+        "spec_two_docs" => &[
+            ".gitlab-ci.yml:10 job job = ($[[ inputs.tag ]] interpolation (step 2))",
+            ".gitlab-ci.yml:11 job job = reg/b:2.0",
+        ],
+        // `a` twice, once per root with its own `$I`; document 2 in both.
+        "two_pipelines" => &[
+            "ci/two.yml:1 job a = reg/one:1.0",
+            ".gitlab-ci.yml:5 job job = reg/a:1.0",
+            "ci/two.yml:3 document 2 = (document 2 of ci/two.yml is not read by GitLab)",
+            "ci/two.yml:5 key include = (document 2 of ci/two.yml is not read by GitLab)",
+            "ci/two.yml:1 job a = reg/other:2.0",
+            "ci/two.yml:3 document 2 = (document 2 of ci/two.yml is not read by GitLab)",
+            "ci/two.yml:5 key include = (document 2 of ci/two.yml is not read by GitLab)",
+        ],
+        "unread_component" => &[
+            ".gitlab-ci.yml:3 job job = reg/a:1.0",
+            ".gitlab-ci.yml:5 key component = (document 2 of .gitlab-ci.yml is not read by GitLab)",
+        ],
+        // One `$` target and one declared literal.
+        "image_paths" => &[
+            ".gitlab-ci.yml:3 job job = reg/a:1.0",
+            "images/base.yml:3 job images = reg/base:3.0",
+            "images/base.yml declares reg/lit:1.0",
+        ],
+        "alias_dag12" => &[
+            ".gitlab-ci.yml:17 job job = reg/x:1.0",
+            ".gitlab-ci.yml:3 $TAG in a0",
+            ".gitlab-ci.yml:3 $TAG in a1",
+            ".gitlab-ci.yml:3 $TAG in a2",
+            ".gitlab-ci.yml:3 $TAG in a3",
+            ".gitlab-ci.yml:3 $TAG in a4",
+            ".gitlab-ci.yml:3 $TAG in a5",
+            ".gitlab-ci.yml:3 $TAG in a6",
+            ".gitlab-ci.yml:3 $TAG in a7",
+            ".gitlab-ci.yml:3 $TAG in a8",
+            ".gitlab-ci.yml:3 $TAG in a9",
+            ".gitlab-ci.yml:3 $TAG in a10",
+            ".gitlab-ci.yml:3 $TAG in a11",
+            ".gitlab-ci.yml:3 $TAG in a12",
+            ".gitlab-ci.yml:3 $TAG in script",
+        ],
+        // The first of two aliases names the line.
+        "alias_read" => &[
+            ".gitlab-ci.yml:4 job job = (the reference is also read through an alias at .gitlab-ci.yml:8)",
+            ".gitlab-ci.yml:4 $TAG in script",
+        ],
+        // The composable component fails: `<<: *e` reads it too.
+        "alias_entry" => &[
+            ".gitlab-ci.yml:5 key include = (the reference is also read through an alias at .gitlab-ci.yml:6)",
+        ],
+        "anchored_include" => &[
+            "ci/a.yml:1 job job = reg/a:1.0",
+            "ci/a.yml:1 $TAG in overridden by ci/a.yml",
+        ],
+        // Read at `src` (no use), below the alias `*b`, and at a use only (`job3`).
+        "reference_positions" => &[
+            ".gitlab-ci.yml:5 job job1 = (the reference is also read through !reference at .gitlab-ci.yml:8)",
+            ".gitlab-ci.yml:5 job job2 = (the reference is also read through !reference at .gitlab-ci.yml:8)",
+            ".gitlab-ci.yml:7 job job3 = reg/use:1.0",
+            ".gitlab-ci.yml:5 $TAG in src",
+            ".gitlab-ci.yml:4 $TAG in script",
+        ],
+        "reference_conditional" => &[
+            "ci/c.yml:2 job job = (the reference is also read through !reference at ci/c.yml:7)",
+            "ci/c.yml:2 $TAG in k",
+        ],
+        "three_runs" => &[
+            "shared/a.yml:1 job shared_a = reg/a:0.1",
+            "shared/b.yml:1 job shared_b = reg/b:0.1",
+            "r0.yml:5 job job0 = reg/r0:0.1",
+            "shared/a.yml:1 job shared_a = reg/a:1.1",
+            "r1.yml:4 job job1 = reg/r1:1.1",
+            "r2.yml:2 job job2 = reg/r2:2.0",
+        ],
+        // `j` keeps the merged keys' order; `image` and `k2` are its own.
+        "merge_9" => &[
+            ".gitlab-ci.yml:14 job j = reg/x:1.0",
+            ".gitlab-ci.yml:4 hidden job .a = reg/a:1.0",
+            ".gitlab-ci.yml:5 $TAG in k1",
+            ".gitlab-ci.yml:15 $TAG in k2",
+            ".gitlab-ci.yml:7 $TAG in k3",
+            ".gitlab-ci.yml:8 $TAG in k4",
+            ".gitlab-ci.yml:9 $TAG in k5",
+            ".gitlab-ci.yml:10 $TAG in k6",
+            ".gitlab-ci.yml:11 $TAG in k7",
+        ],
+        "merge_8" => &[
+            ".gitlab-ci.yml:13 job j = reg/x:1.0",
+            ".gitlab-ci.yml:4 hidden job .a = reg/a:1.0",
+            ".gitlab-ci.yml:5 $TAG in k1",
+            ".gitlab-ci.yml:14 $TAG in k2",
+            ".gitlab-ci.yml:7 $TAG in k3",
+            ".gitlab-ci.yml:8 $TAG in k4",
+            ".gitlab-ci.yml:9 $TAG in k5",
+            ".gitlab-ci.yml:10 $TAG in k6",
+        ],
+        // `$TAG` of the run file reaches the followed one; its aliases are read.
+        "followed" => &[
+            "g/p:one.yml:2 job job2 = reg/b:1.0",
+            ".gitlab-ci.yml:6 job job = reg/a:1.0",
+            "g/p:one.yml:1 hidden job .t = (the reference is also read through an alias at g/p:one.yml:2)",
+            "g/p:one.yml:1 $TAG in script",
+        ],
+        _ => panic!("no facts for {shape}"),
+    }
+}
+
+/// The snapshot below holds hashes: this says that each shape reaches the
+/// code it is there for.
+#[test]
+fn shapes_exercise_their_names() {
+    for s in shapes() {
+        let got = s.read(|files| facts(files, &model(files, &s.image_paths)));
+        assert_eq!(got, want(s.name), "{}", s.name);
+    }
 }
 
 #[test]
@@ -164,25 +215,8 @@ fn model_parity() {
         let files = MemFiles::new().run(".gitlab-ci.yml", &fx.text);
         lines.push(line(&fx.stem, &model(&files, &[])));
     }
-    for (name, files, paths) in shapes() {
-        lines.push(line(name, &model(&files, &paths)));
+    for s in shapes() {
+        lines.push(line(s.name, &s.read(|f| model(f, &s.image_paths))));
     }
-    let base = MemFiles::new().run(
-        ".gitlab-ci.yml",
-        "include:\n  - project: g/p\n    file: one.yml\njob: {image: reg/a:1.0, script: [x]}\n",
-    );
-    let mut followed = Followed::new(&base);
-    followed.insert(
-        External::Project {
-            host: "h".into(),
-            project: "g/p".into(),
-            git_ref: None,
-            file: "one.yml".into(),
-        },
-        false,
-        "g/p:one.yml",
-        Ok("job2: {image: reg/b:1.0, script: [y]}\n".into()),
-    );
-    lines.push(line("followed", &model(&followed, &[])));
     insta::assert_snapshot!(lines.join("\n") + "\n");
 }

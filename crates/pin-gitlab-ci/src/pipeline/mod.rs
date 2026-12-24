@@ -912,6 +912,10 @@ fn written_of<'a>(built: &'a Built, name: &str) -> Option<&'a Map> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/shapes.rs"]
+mod parity_shapes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use pin_core::files::MemFiles;
@@ -2676,144 +2680,62 @@ mod tests {
         assert_eq!(on_spent - off_spent, units);
     }
 
-    /// V1e-1d T1 (PARITY): the units `evaluate` spends on each §G.1 shape,
-    /// the same texts as `tests/model_parity.rs` (captured at V1e-1d's base).
+    /// V1e-1d T1 (PARITY): the pipelines, the uses and the units `evaluate`
+    /// spends on each §G.1 shape (`tests/common/shapes.rs`, as
+    /// `tests/model_parity.rs`), captured at V1e-1d's base.
     #[test]
     fn spend_table() {
-        let tag = "variables:\n  TAG: \"1.0\"\n";
-        let deep_alias = {
-            let mut t = String::from("a0: &a0 [x]\n");
-            for k in 1..=12 {
-                t += &format!("a{k}: &a{k} [*a{}, *a{}]\n", k - 1, k - 1);
-            }
-            format!("{tag}{t}job:\n  image: reg/x:$TAG\n  script: *a12\n")
-        };
-        let merge = |n: usize| {
-            let keys: String = (0..n).map(|i| format!("  k{i}: v\n")).collect();
-            let text =
-                format!("{tag}.a: &a\n{keys}j:\n  <<: *a\n  image: reg/x:$TAG\n  script: [x]\n");
-            MemFiles::new().run(MAIN, &text)
-        };
-        let shapes: Vec<(&str, MemFiles, Vec<&str>)> = vec![
-            (
-                "spec_two_docs",
-                MemFiles::new().run(
-                    MAIN,
-                    "spec:\n  inputs:\n    tag:\n      default: 1.0\n---\nvariables:\n  TAG: $[[ inputs.tag ]]\njob:\n  image: reg/a:$TAG\n  script: [x]\n",
-                ),
-                vec![],
-            ),
-            (
-                "two_pipelines",
-                MemFiles::new()
-                    .run(MAIN, &format!("{tag}include: ci/two.yml\njob: {{image: reg/a:$TAG, script: [x]}}\n"))
-                    .run("ci/two.yml", "a: {image: $I, script: [x]}\n---\nb: {image: reg/b:$TAG, script: [y]}\n"),
-                vec![],
-            ),
-            (
-                "unread_component",
-                MemFiles::new().run(
-                    MAIN,
-                    &format!("{tag}job: {{image: reg/a:$TAG, script: [x]}}\n---\ncomponent: $X/tpl@1.0\n"),
-                ),
-                vec![],
-            ),
-            (
-                "image_paths",
-                MemFiles::new()
-                    .run(MAIN, &format!("{tag}job: {{image: reg/a:$TAG, script: [x]}}\n"))
-                    .run("images/base.yml", "images:\n  base: reg/base:$TAG\n"),
-                vec!["images.*"],
-            ),
-            ("alias_dag12", MemFiles::new().run(MAIN, &deep_alias), vec![]),
-            (
-                "anchored_include",
-                MemFiles::new()
-                    .run(
-                        MAIN,
-                        &format!("{tag}include:\n  - &inc\n    local: ci/a.yml\n  - <<: *inc\n    rules: [{{if: $CI_COMMIT_BRANCH}}]\n"),
-                    )
-                    .run("ci/a.yml", "job: {image: reg/a:$TAG, script: [x]}\n"),
-                vec![],
-            ),
-            (
-                "reference_positions",
-                MemFiles::new().run(
-                    MAIN,
-                    &format!("{tag}.base:\n  script: [echo a]\n  image: reg/base:$TAG\nsrc: &b !reference [.base, image]\njob1:\n  image: !reference [.base, image]\n  script: !reference [.base, script]\njob2:\n  image: *b\n  script:\n    - !reference [.base, script]\n"),
-                ),
-                vec![],
-            ),
-            (
-                "reference_conditional",
-                MemFiles::new()
-                    .run(
-                        MAIN,
-                        &format!("{tag}include:\n  - local: ci/c.yml\n    rules:\n      - if: $CI_COMMIT_BRANCH\n"),
-                    )
-                    .run(
-                        "ci/c.yml",
-                        ".base:\n  image: reg/base:$TAG\njob:\n  image: !reference [.base, image]\n  script: [x]\n",
-                    ),
-                vec![],
-            ),
-            (
-                "three_runs",
-                MemFiles::new()
-                    .run(
-                        "r0.yml",
-                        "include:\n  - local: shared/a.yml\n  - local: shared/b.yml\njob0: {image: reg/r0:$TAG, script: [x]}\n",
-                    )
-                    .run("r1.yml", "include:\n  - local: shared/a.yml\njob1: {image: reg/r1:$TAG, script: [x]}\n")
-                    .run("r2.yml", "variables: {TAG: \"2.0\"}\njob2: {image: reg/r2:$TAG, script: [x]}\n")
-                    .run("shared/a.yml", "shared_a: {image: reg/a:$TAG, script: [x]}\n")
-                    .run("shared/b.yml", "shared_b: {image: reg/b:$TAG, script: [x]}\n"),
-                vec![],
-            ),
-            ("merge_9", merge(9), vec![]),
-            ("merge_8", merge(8), vec![]),
-        ];
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
         let mut got = Vec::new();
-        for (name, files, paths) in &shapes {
+        for s in parity_shapes::shapes() {
             let inputs = Inputs {
-                image_paths: ImagePaths::parse_all(paths.iter().copied()).expect("paths"),
-                ..Inputs::default()
+                image_paths: ImagePaths::parse_all(s.image_paths.iter().copied()).expect("paths"),
+                ..Inputs::new(computed.clone())
             };
-            evaluate(files, &inputs);
-            got.push((*name, budget::spent()));
+            let ev = s.read(|files| evaluate(files, &inputs));
+            got.push((
+                s.name,
+                ev.roots.len(),
+                ev.project.uses.len(),
+                budget::spent(),
+            ));
         }
-        let base = MemFiles::new().run(
-            MAIN,
-            "include:\n  - project: g/p\n    file: one.yml\njob: {image: reg/a:1.0, script: [x]}\n",
-        );
-        let mut followed = pin_core::files::Followed::new(&base);
-        followed.insert(
-            pin_core::follow::External::Project {
-                host: "h".into(),
-                project: "g/p".into(),
-                git_ref: None,
-                file: "one.yml".into(),
-            },
-            false,
-            "g/p:one.yml",
-            Ok("job2: {image: reg/b:1.0, script: [y]}\n".into()),
-        );
-        evaluate(&followed, &Inputs::default());
-        got.push(("followed", budget::spent()));
         let want = [
-            ("spec_two_docs", 319),
-            ("two_pipelines", 501),
-            ("unread_component", 257),
-            ("image_paths", 308),
-            ("alias_dag12", 1949),
-            ("anchored_include", 513),
-            ("reference_positions", 508),
-            ("reference_conditional", 448),
-            ("three_runs", 1034),
-            ("merge_9", 823),
-            ("merge_8", 764),
-            ("followed", 232),
+            // (shape, pipelines, uses, units)
+            ("spec_two_docs", 1, 2, 403),
+            ("two_pipelines", 2, 7, 932),
+            ("unread_component", 1, 2, 257),
+            ("image_paths", 2, 2, 408),
+            ("alias_dag12", 1, 1, 2173),
+            ("alias_read", 1, 1, 365),
+            ("alias_entry", 1, 1, 285),
+            ("anchored_include", 1, 1, 513),
+            ("reference_positions", 1, 3, 716),
+            ("reference_conditional", 1, 1, 651),
+            ("three_runs", 3, 6, 1186),
+            ("merge_9", 1, 2, 892),
+            ("merge_8", 1, 2, 817),
+            ("followed", 1, 3, 573),
         ];
         assert_eq!(got, want);
+    }
+
+    /// The keys of `.a` and of `j` (merge applied) in the two merge shapes:
+    /// 8 and 9 lie on both sides of T20's threshold.
+    #[test]
+    fn merge_shapes_have_8_and_9_keys() {
+        let keys = |shape: &str| {
+            let all = parity_shapes::shapes();
+            let s = all.iter().find(|s| s.name == shape).expect("the shape");
+            let m = s.read(|files| Loader::new(files).load(MAIN).expect("it loads"));
+            let Some(Value::Map(cfg)) = &m.config else {
+                panic!("a map");
+            };
+            [".a", "j"].map(|k| match cfg.get(k) {
+                Some(Value::Map(m)) => m.iter().count(),
+                other => panic!("{k}: {other:?}"),
+            })
+        };
+        assert_eq!((keys("merge_8"), keys("merge_9")), ([7, 8], [8, 9]));
     }
 }
