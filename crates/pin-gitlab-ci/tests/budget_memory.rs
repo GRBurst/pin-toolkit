@@ -1176,6 +1176,27 @@ fn bindings_of_shared_variables_cost_at_most_55_bytes_per_unit() {
     assert_eq!(dear(&file, &rows), []);
 }
 
+/// D706: a copied text costs at most as much per unit as anything else, however
+/// long it is: the value that each use of a list composes, its job's name.
+#[test]
+fn long_copies_cost_at_most_55_bytes_per_unit() {
+    let _lock = serial();
+    let (long, list) = ("k".repeat(32 << 10), "*f,".repeat(900));
+    let read = |value: &str| format!("variables: {{TAG: x}}\n.h: &f \"{value}\"\n");
+    let uses = format!("{{script: [x], services: [{list}]}}\n");
+    let rows = [
+        (
+            "a value per use",
+            read(&format!("$TAG/{long}")) + "j: " + &uses,
+        ),
+        (
+            "a job name per use",
+            read("$TAG") + &format!(".t: {uses}? \"{long}\"\n: {{extends: .t}}\n"),
+        ),
+    ];
+    assert_eq!(dear("build.yml", &rows), []);
+}
+
 /// The rows `(what, text)` whose model, from a followed file `name`, peaks at
 /// more than [`MAX_BYTES_PER_UNIT`] at the low cap, which each exceeds.
 fn dear(name: &str, rows: &[(&'static str, String)]) -> Vec<(&'static str, usize)> {

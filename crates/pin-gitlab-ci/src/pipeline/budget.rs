@@ -15,13 +15,18 @@ use std::collections::{HashMap, HashSet};
 use pin_core::yaml::{Doc, Tree};
 
 /// The units one project evaluation may spend: the default of
-/// `limits.project-units`, chosen so that two models alive together (the
-/// post-check) peak at 500 MB on every hostile shape (D387).
+/// `limits.project-units` (D387). It bounds the work, and the heap only by the
+/// weights below: two models alive together (the post-check) peak at 500 MB on
+/// the shapes of the table in `tests/budget_memory.rs`, but shapes found later
+/// keep up to about 55 bytes per unit, 1.1 GB for one model at the default
+/// (measured: 970 MB for one model, 1.26 GB for a whole run).
 pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
-// The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`): a unit
-// stands for at most 55 heap bytes on every hostile shape at its cap. What
-// sets each weight (release, counting allocator):
+// The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`). The aim is
+// at most 55 heap bytes per unit; it is measured per shape, not proven for all.
+// It can only hold if whatever is kept per entry, alias or use is shared or
+// paid for by its length (D703-D709). What sets each weight (release, counting
+// allocator):
 // - a parsed node keeps about 600 bytes (a flow sequence of 2-byte items),
 //   (20 units: 30 B/unit): `NODE_UNITS`;
 // - a map entry keeps about 300 bytes (key, value and index) and a merge
@@ -41,12 +46,13 @@ const RESERVE_UNITS_PER_BYTE: usize = 9;
 const KEY_UNITS: usize = 2;
 const KEY_BYTES_PER_UNIT: usize = 24;
 
-/// The text bytes one unit of a copied text stands for, beyond its entry.
-const COPY_BYTES_PER_UNIT: usize = 64;
+/// The text bytes one unit of a copied text stands for, beyond its entry:
+/// as for a key (at 64 bytes, long texts alone kept 1.4 GB at the default; D706).
+const COPY_BYTES_PER_UNIT: usize = 24;
 
 /// The units of one use beyond what it copies, and of one part of its value
 /// ([`use_units`], [`part_units`]).
-const USE_UNITS: usize = 14;
+const USE_UNITS: usize = 24;
 const PART_UNITS: usize = 2;
 
 /// The units of one occurrence beyond its copies (`occ_units`).

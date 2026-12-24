@@ -19,12 +19,13 @@ pub const DEFAULT_RESPONSE_MIB: u32 = 32;
 /// The largest `limits.tag-list-mib` and `limits.response-mib`.
 pub const MAX_LIMIT_MIB: u32 = 4096;
 /// The default `limits.project-units` (D387): the work units of one
-/// project model: two models alive together peak at 500 MB (V1d2a.T24).
+/// project model. What they bound of the heap is in `budget.rs` of
+/// pin-gitlab-ci: 500 MB for two models in general, at worst about 1.1 GB each.
 pub const DEFAULT_PROJECT_UNITS: usize = 19_500_000;
 /// The smallest `limits.project-units` (§L L2).
 pub const MIN_PROJECT_UNITS: usize = 100_000;
 /// The largest `limits.project-units` (§L L2: an operator opts in knowingly;
-/// about 25 B of heap and 35 B of RSS a unit).
+/// about 25 B of heap and 35 B of RSS a unit, at worst about 55 B of heap).
 pub const MAX_PROJECT_UNITS: usize = 100_000_000;
 /// The primary GitLab host when nothing names one.
 pub const DEFAULT_GITLAB_HOST: &str = "gitlab.com";
