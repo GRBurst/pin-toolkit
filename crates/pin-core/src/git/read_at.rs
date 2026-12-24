@@ -1878,6 +1878,11 @@ mod locate_tests {
         assert_eq!(blob_at(&f, "full"), Ok((full.clone(), BLOB_CAP)));
         assert_eq!(blob_at(&f, "over"), Err(GitReadError::TooLarge));
         assert_eq!(blob_at(&f, "huge"), Err(GitReadError::TooLarge));
+        // By its header: nothing of its size was decoded (security review 2).
+        let mut used = 0;
+        let found = counted(&open(f.root()).unwrap(), Some("v1"), "huge", &mut used);
+        assert_eq!(found, Err(GitReadError::TooLarge));
+        assert!(used < 10 * OBJECT_COST, "{used}");
         cleanup(f);
     }
 
