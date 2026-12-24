@@ -225,6 +225,12 @@ pub const SHAPES: &[Shape] = &[
         max: 1 << 14,
         build: refalias,
     },
+    Shape {
+        name: "unreaddoc",
+        from: 1,
+        max: 1 << 12,
+        build: unreaddoc,
+    },
 ];
 
 /// 2000 jobs × 200 globals × 50 includes at `n` = 40 (`jobs` jobs over
@@ -512,6 +518,18 @@ fn refalias(n: usize) -> MemFiles {
         include += &format!("  - *r{k}\n  - {{component: *r{k}, project: *r{k}, ref: *r{k}}}\n");
     }
     MemFiles::new().run(MAIN, &(t + &include))
+}
+
+/// `n` run files that each include one file with 2 000 images in a document
+/// GitLab does not read: a use per image and pipeline, next to no text (D638).
+/// Its nodes are a tenth of the lowest cap, so the uses fill the rest.
+fn unreaddoc(n: usize) -> MemFiles {
+    let images = "$A,".repeat(2_000);
+    let two = format!("a: {{script: [x]}}\n---\nx: {{services: [{images}]}}\n");
+    let lib = MemFiles::new().repo("two.yml", &two);
+    (0..n).fold(lib, |f, r| {
+        f.run(&format!("r{r}.gitlab-ci.yml"), "include: two.yml\n")
+    })
 }
 
 // ---- measurements ----

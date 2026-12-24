@@ -29,6 +29,8 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 //   of the merge shapes (`flat`, `extends`) stands for about 13 B;
 // - a 4 KB key is kept once, whatever copies it (D631), and each copy still
 //   spends one unit per `KEY_BYTES_PER_UNIT` bytes: `longkeys` peaks at 4 MB;
+// - a use keeps up to 1 520 bytes across two models, whatever its texts are
+//   (`unreaddoc`: 65 units, 23 B/unit): `USE_UNITS` (D638);
 // - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
 //   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
 
@@ -50,11 +52,14 @@ const OCC_UNITS: usize = 14;
 /// The `what` bytes one unit of each of its two copies stands for.
 const OCC_WHAT_BYTES_PER_UNIT: usize = 16;
 
+/// The units of one use beyond its texts ([`use_units`]).
+const USE_UNITS: usize = 64;
+
 /// The listing entries a glob tests in the time of one unit (M-1, T45).
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
 
 // The charge points (V1d2a.T23b, D387): every unit the model spends comes from
-// one of these four, so the weights live in this file and nowhere else.
+// one of these, so the weights live in this file and nowhere else.
 
 /// The units of one parsed node.
 pub(crate) fn node_units() -> usize {
@@ -92,6 +97,12 @@ pub(crate) fn copy_units(bytes: usize) -> usize {
 /// target.
 pub(crate) fn occ_units(bytes: usize) -> usize {
     OCC_UNITS + 2 * (1 + bytes / OCC_WHAT_BYTES_PER_UNIT)
+}
+
+/// The units of one use, whatever its texts (D638): each pipeline adds one per
+/// image and include entry of its files, also of a document charged once.
+pub(crate) fn use_units() -> usize {
+    USE_UNITS
 }
 
 /// The most bytes of a followed file (VD54).

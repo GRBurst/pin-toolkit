@@ -538,8 +538,8 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     out
 }
 
-/// Spends the units of the use added last: its context, reason and parts,
-/// each by the text it copies (M2, T43).
+/// Spends the units of the use added last: what every use keeps (D638), and
+/// its context, reason and parts, each by the text it copies (M2, T43).
 fn spend_last(project: &Project<Target>) {
     let Some(u) = project.uses.last() else { return };
     let (text, parts) = match &u.value {
@@ -549,7 +549,8 @@ fn spend_last(project: &Project<Target>) {
             f.seen().map_or(&[][..], |c| &c.parts[..]),
         ),
     };
-    budget::spend(budget::copy_units(u.context.len() + text) + part_units(parts));
+    let texts = budget::copy_units(u.context.len() + text);
+    budget::spend(budget::use_units() + texts + part_units(parts));
 }
 
 /// The units of a use's parts, each by the text it copies (M2, T43).
@@ -2681,7 +2682,8 @@ mod tests {
 
     /// V1e-1d T1 (PARITY): the pipelines, the uses and the units `evaluate`
     /// spends on each §G.1 shape (`tests/common/shapes.rs`, as
-    /// `tests/model_parity.rs`), captured at V1e-1d's base.
+    /// `tests/model_parity.rs`), captured at V1e-1d's base; since D638 each use
+    /// spends `USE_UNITS` more.
     #[test]
     fn spend_table() {
         let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
@@ -2701,20 +2703,20 @@ mod tests {
         }
         let want = [
             // (shape, pipelines, uses, units)
-            ("spec_two_docs", 1, 2, 403),
-            ("two_pipelines", 2, 7, 762),
-            ("unread_component", 1, 2, 257),
-            ("image_paths", 2, 2, 408),
-            ("alias_dag12", 1, 1, 2173),
-            ("alias_read", 1, 1, 365),
-            ("alias_entry", 1, 1, 285),
-            ("anchored_include", 1, 1, 513),
-            ("reference_positions", 1, 3, 716),
-            ("reference_conditional", 1, 1, 651),
-            ("three_runs", 3, 6, 1186),
-            ("merge_9", 1, 2, 892),
-            ("merge_8", 1, 2, 817),
-            ("followed", 1, 3, 573),
+            ("spec_two_docs", 1, 2, 531),
+            ("two_pipelines", 2, 7, 1210),
+            ("unread_component", 1, 2, 385),
+            ("image_paths", 2, 2, 536),
+            ("alias_dag12", 1, 1, 2237),
+            ("alias_read", 1, 1, 429),
+            ("alias_entry", 1, 1, 349),
+            ("anchored_include", 1, 1, 577),
+            ("reference_positions", 1, 3, 908),
+            ("reference_conditional", 1, 1, 715),
+            ("three_runs", 3, 6, 1570),
+            ("merge_9", 1, 2, 1020),
+            ("merge_8", 1, 2, 945),
+            ("followed", 1, 3, 765),
         ];
         assert_eq!(got, want);
     }
@@ -2739,6 +2741,33 @@ mod tests {
         let doc = n * budget::node_units();
         assert!(one >= doc, "charged: {one}");
         assert!(both - one < doc, "once: {one} -> {both}");
+    }
+
+    /// D638: every pipeline pays what each of its uses keeps, whatever
+    /// document it is in: images and include entries of a document GitLab does
+    /// not read (which D630 charges once), and images of the configuration.
+    #[test]
+    fn uses_of_an_unread_document_are_charged_per_pipeline() {
+        let n = 100;
+        let spent = |two: &str, roots: usize| {
+            let lib = MemFiles::new().repo("two.yml", two);
+            let files = (0..roots).fold(lib, |f, r| {
+                f.run(&format!("r{r}.gitlab-ci.yml"), "include: two.yml\n")
+            });
+            let ev = evaluate(&files, &Inputs::default());
+            assert_eq!((ev.roots.len(), ev.over), (roots, false));
+            assert_eq!(ev.project.uses.len(), roots * n);
+            budget::spent()
+        };
+        let (images, entries) = ("$A,".repeat(n), "{component: $A},".repeat(n));
+        for two in [
+            format!("a: {{script: [x]}}\n---\nx: {{services: [{images}]}}\n"),
+            format!("a: {{script: [x]}}\n---\ninclude: [{entries}]\n"),
+            format!("x: {{script: [x], services: [{images}]}}\n"),
+        ] {
+            let more = spent(&two, 51) - spent(&two, 1);
+            assert!(more >= 50 * n * budget::use_units(), "{more}: {:.40}", two);
+        }
     }
 
     /// D630: include-entry uses are in document order, an unread document
