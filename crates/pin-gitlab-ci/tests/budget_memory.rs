@@ -1030,6 +1030,29 @@ fn aliased_texts_are_not_copied_per_entry() {
     assert_eq!(copied(&rows), []);
 }
 
+/// Security review 4, P1 and P2: an alias of an anchor that lies in another
+/// anchor repeats what is below it for a few bytes; the copies share it.
+#[test]
+fn nested_anchors_share_what_they_hold() {
+    let _lock = serial();
+    let nested = |inner: String| {
+        let anchors = (0..TIMES).rev();
+        let nest = anchors.fold(inner, |inner, i| format!("&a{i} [{inner}]"));
+        let aliases: String = (0..TIMES).map(|i| format!("*a{i},")).collect();
+        format!("j: {{script: [{nest}, {aliases}]}}\n")
+    };
+    let rows = [
+        ("text", nested(format!("\"{}\"", "xa".repeat(TEXT / 2)))),
+        ("names", nested(format!("\"{}\"", "$a".repeat(TEXT / 2)))),
+        ("key", nested(format!("{{? \"{}\" : x}}", "k".repeat(TEXT)))),
+        (
+            "!reference",
+            nested(format!("!reference [\"{}\", x]", "r".repeat(TEXT))),
+        ),
+    ];
+    assert_eq!(copied(&rows), []);
+}
+
 /// Security review 4, P1: the lists that read one long text share its names.
 #[test]
 fn long_name_is_shared_by_the_lists_that_read_it() {

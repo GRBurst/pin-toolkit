@@ -361,7 +361,7 @@ struct Ctx<'a> {
     memo: HashMap<usize, (Value, usize)>,
     busy: Vec<usize>,
     /// Open collections above the node being built, counted from the root
-    /// of this build: the document's, or the anchor's node in `anchor`.
+    /// of this build: the document's, or the anchor's node in `shared`.
     depth: usize,
     /// D549: the 1-based line of the first alias whose value would nest
     /// past [`MAX_DEPTH`] there.
@@ -381,7 +381,23 @@ impl Ctx<'_> {
     /// (0 for a scalar). An alias that would put its value deeper than
     /// [`MAX_DEPTH`] is `Opaque` and noted in `too_deep` (D549), so no value
     /// is higher than that.
+    ///
+    /// Of each node there are at most two values: the one where it is written
+    /// and the one its aliases read (D705). So in a build for an alias, a node
+    /// with an anchor of its own is that anchor's value, not a copy more.
     fn value(&mut self, t: &Tree) -> (Value, usize) {
+        if let Some(anchor) = t.anchor().filter(|_| !self.busy.is_empty()) {
+            return match self.shared(anchor, || Some(t)) {
+                (v, h) if self.depth + h <= MAX_DEPTH => (v, h),
+                // Noted where the node is written, which is as deep or deeper.
+                _ => (Value::Opaque, 0),
+            };
+        }
+        self.build(t)
+    }
+
+    /// [`Ctx::value`] of a node that is not shared.
+    fn build(&mut self, t: &Tree) -> (Value, usize) {
         if !self.check {
             budget::spend(budget::node_units());
         }
@@ -391,7 +407,7 @@ impl Ctx<'_> {
                 let comment_ok = self.comment_ok(s.line);
                 let mut v = scalar(self.file, self.label.as_ref(), self.text, s, comment_ok);
                 if let Some(v) = Rc::get_mut(&mut v) {
-                    // Built for an alias (`anchor`): a copy, not the anchor's own.
+                    // Built for an alias (`shared`): a copy, not the anchor's own.
                     v.aliased = !self.busy.is_empty();
                 }
                 Value::Scalar(v)
@@ -481,19 +497,28 @@ impl Ctx<'_> {
         (v, 0)
     }
 
-    /// The value of the node carrying `anchor` and its height, built once
-    /// from depth 0 (the height does not depend on where the alias is); an
-    /// alias that is still being built is `Opaque`.
+    /// The value that the aliases of `anchor` read.
     fn anchor(&mut self, anchor: usize) -> (Value, usize) {
+        let doc = self.doc;
+        self.shared(anchor, || doc.anchored(anchor))
+    }
+
+    /// The value of `target`, the node carrying `anchor`, and its height,
+    /// built once from depth 0 (the height does not depend on where the alias
+    /// is); one that is still being built is `Opaque`.
+    fn shared<'t>(
+        &mut self,
+        anchor: usize,
+        target: impl FnOnce() -> Option<&'t Tree>,
+    ) -> (Value, usize) {
         if let Some(v) = self.memo.get(&anchor) {
             return v.clone();
         }
-        let doc = self.doc;
-        match doc.anchored(anchor) {
+        match target() {
             Some(target) if !self.busy.contains(&anchor) => {
                 self.busy.push(anchor);
                 let depth = std::mem::take(&mut self.depth);
-                let v = self.value(target);
+                let v = self.build(target);
                 self.depth = depth;
                 self.busy.pop();
                 self.memo.insert(anchor, v.clone());
@@ -742,6 +767,40 @@ mod tests {
             (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// D705: in the value an alias reads, an anchor nested in it is the value
+    /// that anchor's own aliases read, and the values are as written.
+    #[test]
+    fn nested_anchor_is_shared_by_its_aliases() {
+        let m = parse_map("a: &a {k: &b {x: 1}, l: &c two}\nb: *a\nc: *b\nd: *c\n");
+        let inner = |key: &str| match (key, m.get(key)) {
+            ("c", Some(Value::Map(v))) => Rc::clone(v),
+            (_, Some(Value::Map(v))) => match v.get("k") {
+                Some(Value::Map(v)) => Rc::clone(v),
+                other => panic!("{other:?}"),
+            },
+            (_, other) => panic!("{other:?}"),
+        };
+        assert!(Rc::ptr_eq(&inner("b"), &inner("c")));
+        assert!(!Rc::ptr_eq(&inner("a"), &inner("c")));
+        assert!(!scalar_at(&m, &["a", "k", "x"]).aliased);
+        for path in [&["b", "k", "x"][..], &["c", "x"], &["b", "l"], &["d"]] {
+            assert!(scalar_at(&m, path).aliased, "{path:?}");
+        }
+        assert_eq!(scalar_at(&m, &["b", "l"]).value, "two");
+    }
+
+    /// D549, D705: an alias in a nested anchor that nests too deep is noted
+    /// where it is written, and no alias's value is higher than the cap.
+    #[test]
+    fn nested_anchor_too_deep_is_noted() {
+        let nest = |n: usize, inner: &str| format!("{}{inner}{}", "[".repeat(n), "]".repeat(n));
+        let a = nest(200, "&b [\n *d]");
+        let text = format!(".d: &d {}\n.a: &a {a}\nc: *a\n", nest(60, "x"));
+        let docs = pin_core::yaml::tree(&text).unwrap();
+        assert_eq!(too_deep(&text, &docs), Some(3));
+        assert!(height(&Value::Map(Rc::new(parse_map(&text)))) <= MAX_DEPTH);
     }
 
     /// D561: a `Value` stays two words; the merged tree holds millions of
