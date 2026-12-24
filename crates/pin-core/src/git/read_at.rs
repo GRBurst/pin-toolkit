@@ -123,7 +123,8 @@ pub struct Repo {
 /// the caller's to check first (D648). Isolated: only the repository's own
 /// config is read, no include, environment, user or system file. Replace refs
 /// are off, so an id names the object that is read (D664); an object larger
-/// than [`TREE_CAP`] is not allocated (D663). Before `gix` reads anything, the
+/// than [`TREE_CAP`] is not allocated (D663); packs are found by their own
+/// indices only (D699). Before `gix` reads anything, the
 /// `FIXED_FILES` and the alternates are checked, and the config for
 /// [`extensions`].
 #[cfg(feature = "local")]
@@ -148,6 +149,9 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
         .open_path_as_is(true)
         .config_overrides([
             "core.useReplaceRefs=false".to_owned(),
+            // `gix` opens a pack that this index names without a look at it,
+            // which blocks on a FIFO; each pack has an index of its own, too.
+            "core.multiPackIndex=false".to_owned(),
             format!("gitoxide.objects.allocLimit={TREE_CAP}"),
         ]);
     let repo = gix::ThreadSafeRepository::open_opts(&dirs.git_dir, options).map_err(|_| OPEN)?;
@@ -1424,6 +1428,49 @@ mod locate_tests {
             }
         }
         cleanup(f);
+    }
+
+    /// Security review 1, L1 (D699): a FIFO in place of a pack or of a loose
+    /// object is not opened, in the checkout's own objects and in another
+    /// one's; a multi-pack index can also name a pack outside its folder.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_pack() {
+        let lost = "1".repeat(40);
+        for (tag, pack) in [("own", "pack-1.idx"), ("outside", "../../x/pack-1.idx")] {
+            for behind in [false, true] {
+                let f = fixture(&format!("fifo-pack-{tag}-{behind}"));
+                let (chain, _) = alternates_chain(&f, 1);
+                let holder = if behind { &chain[0] } else { &f };
+                holder.multi_pack_index(pack, &[(&lost, 12)]);
+                let fifo = holder.git_dir().join("objects/pack").join(pack);
+                std::fs::create_dir_all(holder.git_dir().join("x")).unwrap();
+                f.tag("v1", &lost);
+                if self::fifo(&fifo.with_extension("pack")) {
+                    assert_eq!(at_in_time(f.root(), "v1"), lacks(false), "{tag} {behind}");
+                }
+                cleanup(f);
+            }
+        }
+    }
+
+    /// The same for a loose object: `gix` takes a regular file only.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_loose_object() {
+        let lost = "1".repeat(40);
+        for behind in [false, true] {
+            let f = fixture(&format!("fifo-loose-{behind}"));
+            let (chain, _) = alternates_chain(&f, 1);
+            let holder = if behind { &chain[0] } else { &f };
+            let folder = holder.git_dir().join("objects/11");
+            std::fs::create_dir_all(&folder).unwrap();
+            f.tag("v1", &lost);
+            if fifo(&folder.join(&lost[2..])) {
+                assert_eq!(at_in_time(f.root(), "v1"), lacks(false), "{behind}");
+            }
+            cleanup(f);
+        }
     }
 
     /// D667: at most [`ALTERNATES_DEPTH`] alternates in a chain, so a loop

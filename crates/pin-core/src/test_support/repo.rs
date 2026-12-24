@@ -217,6 +217,40 @@ impl Repo {
         fs::remove_file(self.git_dir().join("objects").join(dir).join(file)).unwrap();
     }
 
+    /// A multi-pack index that finds these `(id, offset)`, ids in order, in
+    /// `pack` (its file name with `.idx`, from the folder of the packs).
+    pub fn multi_pack_index(&self, pack: &str, objects: &[(&str, u32)]) {
+        let names = pack.len() + 1;
+        let mut packs = pack.as_bytes().to_vec();
+        packs.resize(names.next_multiple_of(4), 0);
+        let ids: Vec<_> = objects.iter().map(|(id, _)| object_id(id)).collect();
+        let below = |first: u8| ids.iter().filter(|id| id.first_byte() <= first).count() as u32;
+        let fan = (0..=255).flat_map(|first| below(first).to_be_bytes());
+        let at = |offset: u32| [[0; 4], offset.to_be_bytes()].concat();
+        let chunks: [(&[u8; 4], Vec<u8>); 4] = [
+            (b"PNAM", packs),
+            (b"OIDF", fan.collect()),
+            (
+                b"OIDL",
+                ids.iter().flat_map(|id| id.as_bytes().to_vec()).collect(),
+            ),
+            (b"OOFF", objects.iter().flat_map(|&(_, o)| at(o)).collect()),
+        ];
+        let mut bytes = b"MIDX\x01\x01\x04\0\0\0\0\x01".to_vec();
+        let mut start = (bytes.len() + (chunks.len() + 1) * 12) as u64;
+        for (id, chunk) in &chunks {
+            bytes.extend([&id[..], &start.to_be_bytes()].concat());
+            start += chunk.len() as u64;
+        }
+        bytes.extend([&[0; 4][..], &start.to_be_bytes()].concat());
+        chunks.iter().for_each(|(_, chunk)| bytes.extend(chunk));
+        // The checksum, which no reader looks at.
+        bytes.extend([0; 20]);
+        let file = self.git_dir().join("objects/pack/multi-pack-index");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+
     /// A linked worktree at `dir`, as `git worktree add` makes it.
     pub fn worktree(&self, dir: &Path) {
         let own = self
