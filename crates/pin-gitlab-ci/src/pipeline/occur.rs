@@ -95,7 +95,7 @@ pub(super) struct Scan {
     /// The names in the values of definitions (B3, review M3) and in long
     /// texts, by the address of the scalar, which its entry keeps alive.
     /// They depend on the text alone: what a name reads, and whether a
-    /// position is a read, is decided per visit (D704). Each costs a step.
+    /// position is a read, is decided per visit (D704). Each is paid for.
     names: HashMap<*const Scalar, (Rc<Scalar>, NamesIn)>,
     /// R-3: `(value site, d, at, what)`, `settle` finds the definition of
     /// `d`'s name there. By id: every use adds one (D703).
@@ -224,15 +224,16 @@ impl Scan {
 
     /// The variable names in the text of `s`, found once per scalar: aliases,
     /// `extends`, definitions and the lists that read them share one (D704).
-    /// Each name kept costs a step, so the cap bounds what the scan keeps;
-    /// `None` once it is reached.
+    /// Each name kept is paid for by its length, as a key; `None` once the
+    /// budget is exceeded. It costs no step: those are for reads.
     fn names_in(&mut self, s: &Rc<Scalar>) -> Option<NamesIn> {
         if let Some((_, names)) = self.names.get(&Rc::as_ptr(s)) {
             return Some(Rc::clone(names));
         }
         let (mut seen, mut names) = (HashSet::new(), Vec::new());
         for name in var_names(&s.value).filter(|name| seen.insert(*name)) {
-            if !self.tick() {
+            if !budget::spend(budget::key_units(name.len())) {
+                self.cut = true;
                 return None;
             }
             names.push(Rc::from(name));
@@ -1698,20 +1699,25 @@ mod tests {
     }
 
     /// Security review 4, P1: of the names in a text each is kept once and
-    /// costs a step, so what the scan keeps ends at its cap.
+    /// paid for, so what the scan keeps ends at the budget. It costs no step:
+    /// those are for reads (`shapes_reach_the_unit_cap`).
     #[test]
     fn names_kept_of_a_text_are_paid_for() {
-        let kept = |text: &str| {
+        let kept_of = |text: &str| {
             let s = setup(&format!("j: {{script: [\"{text}\"]}}\n"));
-            let mut out = Scan::with_cap(100);
+            let mut out = Scan::with_cap(200);
+            let _meter = budget::Meter::start(400);
             s.scan(&mut out);
             let kept: usize = out.names.values().map(|(_, names)| names.len()).sum();
             (kept, out.cut())
         };
-        assert_eq!(kept(&"$a".repeat(1000)), (1, false));
+        assert_eq!(kept_of(&"$a".repeat(1000)), (1, false));
         let many: String = (0..1000).map(|i| format!("$V{i}")).collect();
-        let (kept, cut) = kept(&many);
-        assert!(cut && kept <= 100, "{kept} names, cut: {cut}");
+        let (kept, cut) = kept_of(&many);
+        assert!(cut && kept <= 200, "{kept} names, cut: {cut}");
+        let read = many[..many.find("$V90").unwrap()].to_string();
+        let (kept, cut) = kept_of(&read);
+        assert_eq!((kept, cut), (90, false), "a step for each read only");
     }
 
     /// `(definition name, its line, occurrence line, what)`, sorted.
