@@ -32,7 +32,7 @@ pub const SYMREF_DEPTH: usize = 5;
 pub const HEADER_CAP: u64 = 1 << 20;
 /// The most bytes `packed-refs` may hold (D668): some 250 000 refs.
 pub const PACKED_REFS_CAP: u64 = 16 << 20;
-/// The most bytes that one run decodes to find files (D697): some 2 s of
+/// The most bytes that one run decodes to find files (D697): some 5 s of
 /// work, enough for hundreds of lookups in wide folders. An object costs the
 /// buffer it is decoded in, and [`OBJECT_COST`].
 pub const LOOKUP_CAP: u64 = 1 << 30;
