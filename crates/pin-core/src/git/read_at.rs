@@ -32,6 +32,9 @@ pub const SYMREF_DEPTH: usize = 5;
 pub const HEADER_CAP: u64 = 1 << 20;
 /// The most bytes `packed-refs` may hold (D668): some 250 000 refs.
 pub const PACKED_REFS_CAP: u64 = 16 << 20;
+/// The most bytes of tags, commits and trees decoded in one run to find
+/// files (D697): some 2 s of work, for hundreds of lookups in wide folders.
+pub const LOOKUP_CAP: u64 = 1 << 30;
 /// The most tag objects peeled to a commit (D663).
 pub const PEEL_DEPTH: usize = 5;
 
@@ -65,6 +68,8 @@ pub enum Unusable {
         promisor: bool,
     },
     Open,
+    /// Not the repository's fault: the run's [`LOOKUP_CAP`] is used up.
+    Spent,
 }
 
 /// Why no text was read. `NotFound` and `Unusable` go on to the next
@@ -79,6 +84,8 @@ pub enum GitReadError {
 
 #[cfg(feature = "local")]
 const OPEN: GitReadError = GitReadError::Unusable(Unusable::Open);
+#[cfg(feature = "local")]
+const SPENT: GitReadError = GitReadError::Unusable(Unusable::Spent);
 #[cfg(feature = "local")]
 const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
 #[cfg(feature = "local")]
@@ -210,20 +217,36 @@ fn git_text(path: &Path) -> Result<Option<String>, GitReadError> {
     text.map(Some).ok_or(OPEN)
 }
 
-/// Finds the file `path` at `git_ref` in `r` (VD50): nothing of the working
-/// tree, and no blob is read. Each folder's size is checked before it is
-/// decoded (D645).
+/// [`locate_within`] a [`LOOKUP_CAP`] of its own.
 #[cfg(feature = "local")]
 pub fn locate(r: &Repo, git_ref: Option<&str>, path: &str) -> Result<Located, GitReadError> {
-    let (refname, commit) = r.commit_at(git_ref)?;
+    locate_within(r, git_ref, path, &mut 0)
+}
+
+/// Finds the file `path` at `git_ref` in `r` (VD50): nothing of the working
+/// tree, and no blob is read. Each folder's size is checked before it is
+/// decoded (D645). `used` counts what the run's lookups decoded: one that
+/// would pass [`LOOKUP_CAP`] ends them, this one and all later ones (D697).
+#[cfg(feature = "local")]
+pub fn locate_within(
+    r: &Repo,
+    git_ref: Option<&str>,
+    path: &str,
+    used: &mut u64,
+) -> Result<Located, GitReadError> {
+    if *used >= LOOKUP_CAP {
+        return Err(SPENT);
+    }
+    let (refname, commit) = r.commit_at(git_ref, used)?;
     let (file, folders) = names(path).ok_or(NO_FILE)?;
     let objects = r.repo.to_thread_local();
-    let found = objects.find_commit(commit).map_err(|_| OPEN)?;
+    let found = r.object(&objects, commit, Kind::Commit, used)?;
+    let found = found.try_into_commit().map_err(|_| OPEN)?;
     let mut tree = found.tree_id().map_err(|_| OPEN)?.detach();
     for folder in folders {
-        tree = r.child(&objects, tree, folder, EntryMode::is_tree)?;
+        tree = r.child(&objects, tree, folder, EntryMode::is_tree, used)?;
     }
-    let blob = r.child(&objects, tree, file, EntryMode::is_blob)?;
+    let blob = r.child(&objects, tree, file, EntryMode::is_blob, used)?;
     Ok(Located {
         refname,
         commit: commit.to_string(),
@@ -286,7 +309,11 @@ fn is_ref_name(git_ref: &str) -> bool {
 impl Repo {
     /// The commit `git_ref` names, and the ref or SHA it was found at, in
     /// VD50's order; without one, the remote's default branch.
-    fn commit_at(&self, git_ref: Option<&str>) -> Result<(String, ObjectId), GitReadError> {
+    fn commit_at(
+        &self,
+        git_ref: Option<&str>,
+        used: &mut u64,
+    ) -> Result<(String, ObjectId), GitReadError> {
         let folders = ["refs/tags", "refs/remotes/origin", "refs/heads"];
         let names = match git_ref {
             None => vec!["refs/remotes/origin/HEAD".to_owned()],
@@ -296,7 +323,7 @@ impl Repo {
         let objects = self.repo.to_thread_local();
         for name in names {
             if let Some(id) = self.ref_id(&name)? {
-                return Ok((name, self.peel(&objects, id)?));
+                return Ok((name, self.peel(&objects, id, used)?));
             }
         }
         let sha = git_ref.filter(|r| is_commit_sha(r)).ok_or(NO_REF)?;
@@ -304,7 +331,7 @@ impl Repo {
         if !objects.has_object(id) {
             return Err(NO_REF);
         }
-        Ok((sha.to_owned(), self.peel(&objects, id)?))
+        Ok((sha.to_owned(), self.peel(&objects, id, used)?))
     }
 
     /// The object the ref `name` holds, through at most [`SYMREF_DEPTH`]
@@ -348,14 +375,20 @@ impl Repo {
 
     /// The commit `id` is, or as a tag names through at most [`PEEL_DEPTH`]
     /// tag objects. Each object's size is checked before it is decoded (D663).
-    fn peel(&self, objects: &gix::Repository, mut id: ObjectId) -> Result<ObjectId, GitReadError> {
+    fn peel(
+        &self,
+        objects: &gix::Repository,
+        mut id: ObjectId,
+        used: &mut u64,
+    ) -> Result<ObjectId, GitReadError> {
         for _ in 0..=PEEL_DEPTH {
             let (kind, size) = self.header(objects, id)?;
             match kind {
                 Kind::Commit | Kind::Tag if size > HEADER_CAP => return Err(OPEN),
                 Kind::Commit => return Ok(id),
                 Kind::Tag => {
-                    let tag = objects.find_tag(id).map_err(|_| OPEN)?;
+                    let tag = self.object(objects, id, Kind::Tag, used)?;
+                    let tag = tag.try_into_tag().map_err(|_| OPEN)?;
                     id = tag.target_id().map_err(|_| OPEN)?.detach();
                 }
                 Kind::Tree | Kind::Blob => return Err(NO_REF),
@@ -372,16 +405,41 @@ impl Repo {
         tree: ObjectId,
         name: &str,
         is: fn(&EntryMode) -> bool,
+        used: &mut u64,
     ) -> Result<ObjectId, GitReadError> {
-        let (kind, size) = self.header(objects, tree)?;
-        if kind != Kind::Tree || size > TREE_CAP {
-            return Err(OPEN);
-        }
-        let tree = objects.find_tree(tree).map_err(|_| OPEN)?;
+        let tree = self.object(objects, tree, Kind::Tree, used)?;
+        let tree = tree.try_into_tree().map_err(|_| OPEN)?;
         let entries = tree.decode().map_err(|_| OPEN)?.entries;
         let entry = entries.iter().find(|e| e.filename == name);
         let entry = entry.filter(|e| is(&e.mode)).ok_or(NO_FILE)?;
         Ok(entry.oid.to_owned())
+    }
+
+    /// The tag, commit or tree `id`, if it is of this `kind`. Its size is
+    /// checked before it is decoded, and taken from what [`LOOKUP_CAP`] leaves
+    /// (D697).
+    fn object<'r>(
+        &self,
+        objects: &'r gix::Repository,
+        id: ObjectId,
+        kind: Kind,
+        used: &mut u64,
+    ) -> Result<gix::Object<'r>, GitReadError> {
+        let cap = if kind == Kind::Tree {
+            TREE_CAP
+        } else {
+            HEADER_CAP
+        };
+        let (found, size) = self.header(objects, id)?;
+        if found != kind || size > cap {
+            return Err(OPEN);
+        }
+        if size > LOOKUP_CAP - *used {
+            *used = LOOKUP_CAP;
+            return Err(SPENT);
+        }
+        *used += size;
+        objects.find_object(id).map_err(|_| OPEN)
     }
 
     /// The size of the blob `id`, at most [`BLOB_CAP`].
@@ -1568,6 +1626,39 @@ mod locate_tests {
         let last = format!("{:024}", rows - 1);
         assert_eq!(blob_at(&f, &format!("fits/{last}")), Ok((file, 5)));
         assert_eq!(blob_at(&f, &format!("over/{last}")), Err(OPEN));
+        cleanup(f);
+    }
+
+    /// D697: lookups that find nothing cost a run at most [`LOOKUP_CAP`],
+    /// each paying for the tags, commits and folders it decodes; then none is
+    /// made, also of a file that is there.
+    #[test]
+    fn locate_work_bounded() {
+        let f = fixture("work");
+        let wide: Vec<_> = (0..1000).map(|n| format!("ci/x/{n:040}")).collect();
+        let mut files: Vec<_> = wide.iter().map(|path| (&**path, "")).collect();
+        files.push((FILE, "a: 1\n"));
+        f.annotated_tag("v1", &f.commit(&files));
+        let r = open(f.root()).unwrap();
+        let find = |path: &str, used: &mut u64| {
+            let found = locate_within(&r, Some("v1"), path, used);
+            found.map(|l| l.size)
+        };
+        let mut one = 0;
+        assert_eq!(find("ci/x/gone", &mut one), Err(NO_FILE));
+        // The entries of `ci/x`: a mode, a name and an id each.
+        assert!((68_000..70_000).contains(&one), "{one}");
+        let mut used = LOOKUP_CAP - 3 * one;
+        for (n, want) in [NO_FILE, NO_FILE, NO_FILE, SPENT, SPENT].iter().enumerate() {
+            assert_eq!(find(&format!("ci/x/gone{n}"), &mut used), Err(*want), "{n}");
+            assert!(used <= LOOKUP_CAP, "{n}");
+        }
+        assert_eq!(find(FILE, &mut used), Err(SPENT));
+        assert_eq!(find(FILE, &mut 0), Ok(5));
+        // One that does not fit ends the lookups, smaller ones included.
+        let mut used = LOOKUP_CAP - one + 1;
+        assert_eq!(find("ci/x/gone", &mut used), Err(SPENT));
+        assert_eq!(find(FILE, &mut used), Err(SPENT));
         cleanup(f);
     }
 

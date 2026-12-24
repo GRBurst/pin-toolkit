@@ -708,6 +708,9 @@ pub const TOO_LARGE: &str = "too large";
 pub const NOT_UTF8: &str = "not UTF-8";
 /// D653: a file located in a local copy whose object is broken or gone.
 pub const BAD_OBJECT: &str = "its git object in the local copy cannot be read";
+/// D697 ([`LOOKUP_CAP`](crate::git::read_at::LOOKUP_CAP)), after a copy's
+/// name.
+pub const LOOKUPS_SPENT: &str = "is not searched (limit of 1 GiB of git folders per run reached)";
 /// D453, rendered `bind it in <global config path>`.
 pub const HINT_BIND: &str = "bind it in";
 /// D453.
@@ -879,6 +882,7 @@ pub fn local_miss(at: LocalAt<'_>, why: LocalWhy<'_>) -> String {
             Unusable::LacksObject { promisor: true } => "lacks an object (partial clone)",
             Unusable::LacksObject { promisor: false } => "lacks an object",
             Unusable::Open => "cannot be opened",
+            Unusable::Spent => LOOKUPS_SPENT,
         }
         .into(),
         LocalWhy::Foreign => "is owned by another user".into(),
@@ -1964,6 +1968,10 @@ mod tests {
             (lacks(true), "lacks an object (partial clone)"),
             (lacks(false), "lacks an object"),
             (LocalWhy::Unusable(Unusable::Open), "cannot be opened"),
+            (
+                LocalWhy::Unusable(Unusable::Spent),
+                "is not searched (limit of 1 GiB of git folders per run reached)",
+            ),
             (LocalWhy::Foreign, "is owned by another user"),
         ];
         let e = local_entry("teamA/ci-lib", "global");

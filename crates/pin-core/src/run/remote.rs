@@ -3,7 +3,7 @@
 //! git objects of local copies (D653). One read per file and run.
 
 #[cfg(feature = "local")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(feature = "local")]
 use std::collections::HashMap;
 #[cfg(feature = "local")]
@@ -134,6 +134,8 @@ pub(super) struct LocalReads {
     located: Answers<(Option<String>, String), Located, GitReadError>,
     /// By blob id.
     texts: Answers<String, Arc<str>, NotRead>,
+    /// What the lookups in all of them decoded (D697).
+    used: Cell<u64>,
 }
 
 #[cfg(feature = "local")]
@@ -163,8 +165,11 @@ impl Locate for Ctx {
         let key = (c.dir.clone(), (git_ref.map(Into::into), file.into()));
         let mut located = self.local.located.borrow_mut();
         let found = located.entry(key).or_insert_with(|| {
-            let locate = |repo: &Repo| read_at::locate(repo, git_ref, file);
-            self.local.with(&c.dir, locate)
+            let mut used = self.local.used.get();
+            let locate = |repo: &Repo| read_at::locate_within(repo, git_ref, file, &mut used);
+            let found = self.local.with(&c.dir, locate);
+            self.local.used.set(used);
+            found
         });
         found.clone()
     }
@@ -444,7 +449,7 @@ mod local_tests {
 
     use super::*;
     use crate::follow::{BAD_OBJECT, LocalKind, NOT_UTF8, TOO_LARGE};
-    use crate::git::read_at::{BLOB_CAP, Miss, Unusable};
+    use crate::git::read_at::{BLOB_CAP, LOOKUP_CAP, Miss, Unusable};
     use crate::policy::ProjectPath;
     use crate::run::{ResolverEnv, UpdatePolicy};
     use crate::test_support::repo::Repo;
@@ -533,6 +538,31 @@ mod local_tests {
         }
         let sha = Ok((c2.clone(), c2.clone()));
         assert_eq!(at(&r, Some(&c2), "a.yml"), sha, "its own key");
+        cleanup(&[&r, &other]);
+    }
+
+    /// D697: one [`LOOKUP_CAP`] for the lookups in all copies of a run, not
+    /// asked twice for one answer; what was found before stays readable.
+    #[test]
+    fn ctx_lookups_bounded_per_run() {
+        let (r, other) = (repo("work"), repo("work-other"));
+        for r in [&r, &other] {
+            r.tag("v1", &r.commit(&[("a.yml", "a: 1\n")]));
+        }
+        let ctx = ctx();
+        let find = |r: &Repo, file: &str| ctx.locate(&copy(r, LocalKind::Run), Some("v1"), file);
+        let found = find(&r, "a.yml").expect("found");
+        let one = ctx.local.used.get();
+        assert!(one > 0);
+        ctx.local.used.set(LOOKUP_CAP - 2 * one);
+        assert_eq!(find(&r, "b.yml"), Err(NO_FILE));
+        assert_eq!(find(&other, "b.yml"), Err(NO_FILE));
+        let spent = Err(GitReadError::Unusable(Unusable::Spent));
+        assert_eq!(find(&other, "c.yml"), spent);
+        assert_eq!(find(&r, "c.yml"), spent);
+        assert_eq!(find(&r, "a.yml"), Ok(found.clone()));
+        let text = ctx.local_file(&copy(&r, LocalKind::Run), &found);
+        assert_eq!(text, Ok("a: 1\n".into()));
         cleanup(&[&r, &other]);
     }
 
