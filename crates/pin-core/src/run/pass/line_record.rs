@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use crate::edit::record_in;
+use crate::edit::{Record, record_in};
 use crate::origin::{FileId, Project, Site};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::text::LineIndex;
@@ -157,7 +157,7 @@ pub(super) fn after<'a>(slots: &[Slot<'a>], single: bool) -> Option<String> {
 }
 
 /// The comment naming `tags`: one tag when all are equal, else the list
-/// [`record_in`] reads back.
+/// [`record`] reads back.
 fn body(tags: &[&str]) -> String {
     match tags {
         [one, rest @ ..] if rest.iter().all(|t| t == one) => (*one).to_string(),
@@ -172,10 +172,21 @@ fn token<'t>(files: &'t dyn ProjectFiles, at: &Site) -> Option<&'t str> {
     (!token.is_empty() && !token.starts_with(['|', '>'])).then_some(token)
 }
 
+/// The record in `rest`, the bytes after a token up to its line end
+/// ([`record_in`]), when it is a comment of its own or follows two blanks, as
+/// the tool appends it: a sentence ending in `#3` is a note (D635).
+pub(super) fn record(rest: &str) -> Option<Record> {
+    let r = record_in(rest)?;
+    let before = rest[..r.body.start].trim_end_matches([' ', '\t']);
+    let before = before.strip_suffix('#')?;
+    let first = ![" #", "\t#"].iter().any(|c| before.contains(c));
+    (first || before.ends_with("  ")).then_some(r)
+}
+
 /// What `rest`, the bytes from offset `at` (after the last token) to the
 /// line's end, says for `slots` slots.
 fn said(rest: &str, at: usize, slots: usize) -> Said<'_> {
-    match record_in(rest) {
+    match record(rest) {
         Some(r) if slots > 0 && [1, slots].contains(&r.items.len()) => Said::Record {
             body: at + r.body.start..at + r.body.end,
             items: r.items.into_iter().map(|i| &rest[i]).collect(),
@@ -285,6 +296,31 @@ mod tests {
         assert_eq!((read, &*said), (some(&["", ""]), "Note"));
         let (read, said) = read_flow(&[A, B], "");
         assert_eq!((read, &*said), (some(&["", ""]), "Nothing"));
+    }
+
+    /// D635: a sentence ending in `#3` is a note, also where the token before
+    /// it holds a `#`; a tag is a comment of its own, or follows two blanks
+    /// as the tool appends it.
+    #[test]
+    fn issue_reference_is_a_note() {
+        for comment in [
+            "  # see issue #3",
+            "  # pinned for CVE fix, see #3",
+            " # see #3, 4",
+            "  #note #3",
+        ] {
+            let (read, said) = read_flow(&[A], comment);
+            assert_eq!((read, &*said), (some(&[""]), "Note"), "{comment}");
+        }
+        for comment in ["  # approved  # 1.0", " # 1.0", "  #1.0", "  # a #b  # 1.0"] {
+            let (read, _) = read_flow(&[A], comment);
+            assert_eq!(read, some(&["1.0"]), "{comment}");
+        }
+        // The `#` of another token starts no comment.
+        for token in ["\"x#y\"", "x#y"] {
+            let (read, _) = read_flow(&[A, token], " # 1.0");
+            assert_eq!(read[0].as_deref(), Some("1.0"), "{token}");
+        }
     }
 
     /// D624: without a slot nothing on the line takes a tag of a list.

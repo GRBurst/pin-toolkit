@@ -5,12 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::edit::{Splice, record_in, tag_token};
+use crate::edit::{Splice, tag_token};
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::line_record::Unit;
+use super::line_record::{Unit, record};
 use super::{GroupPlan, Merged, Routed, line_end, route, stale};
 
 /// The pin of a site group and the tag its line's comment gets.
@@ -258,7 +258,7 @@ fn own_splice<T>(
     };
     let inserted = || s.text.strip_prefix("  # ").is_some_and(|t| own_tags(gp, t));
     let replaced = || {
-        let body = record_in(rest()).map(|r| r.body);
+        let body = record(rest()).map(|r| r.body);
         let own = body.map(|b| site.span.end + b.start..site.span.end + b.end);
         own == Some(s.start..s.end) && own_tags(gp, &s.text)
     };
