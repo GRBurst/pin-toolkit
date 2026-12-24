@@ -1060,6 +1060,38 @@ fn a_files_keys_and_lines_are_kept_once() {
     assert!(texts <= 4 * MAX_TEXTS, "{texts} texts");
 }
 
+/// D710: a file's tree is kept while the project is read, so all of it is paid
+/// for when it is loaded: the documents that GitLab does not read, and the
+/// arguments of a `!reference`.
+#[test]
+fn trees_of_many_files_are_paid_for() {
+    let _lock = serial();
+    let list = "a,".repeat(15_000);
+    let rows = [
+        ("a document not read", format!("---\nx: [{list}]\n")),
+        ("documents not read", "---\na\n".repeat(5000)),
+        ("arguments", format!(".x: !reference [{list}]\n")),
+        ("arguments of a tag", format!(".x: !tag [{list}]\n")),
+        (
+            "arguments not read",
+            format!("---\nx: !reference [{list}]\n"),
+        ),
+    ];
+    let cost = |(what, text): (&'static str, String)| {
+        let files: Vec<(String, String)> = (0..40)
+            .map(|i| (format!("n{i}.yml"), format!(".y{i}: x\n{text}")))
+            .collect();
+        let more: Vec<(&str, &str)> = files.iter().map(|(f, t)| (&**f, &**t)).collect();
+        let names: Vec<&str> = files.iter().map(|(f, _)| &**f).collect();
+        let build = format!("include: [{}]\n", names.join(", "));
+        let (peak, over) = followed_peak(("build.yml", &build), &more, LOW_CAP);
+        eprintln!("{what}: {} B/unit, over: {over}", peak / LOW_CAP);
+        (what, over && peak <= MAX_BYTES_PER_UNIT * LOW_CAP)
+    };
+    let unpaid = rows.into_iter().map(cost).filter(|(_, paid)| !paid);
+    assert_eq!(unpaid.collect::<Vec<_>>(), []);
+}
+
 /// D707: a use's reason is cut when the use is kept, not when it is printed.
 #[test]
 fn reasons_of_uses_are_cut() {

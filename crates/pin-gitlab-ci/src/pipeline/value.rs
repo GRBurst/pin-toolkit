@@ -439,7 +439,7 @@ impl Ctx<'_> {
     /// [`Ctx::value`] of a node that is not shared.
     fn build(&mut self, t: &Tree) -> (Value, usize) {
         if !self.check {
-            budget::spend(budget::node_units());
+            budget::spend(budget::own_units(t));
         }
         let v = match t {
             Tree::Scalar(_) | Tree::Tagged { .. } if self.check => Value::Opaque,

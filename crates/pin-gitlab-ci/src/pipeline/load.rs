@@ -234,6 +234,10 @@ impl<'f> Loader<'f> {
             })?,
             None => None,
         };
+        // D710: the other documents' trees are kept too, whoever reads them.
+        let others = (docs.iter().enumerate()).filter(|(i, _)| Some(*i) != config_index);
+        let roots = others.filter_map(|(_, d)| d.root.as_ref());
+        budget::spend(roots.map(budget::tree_units).sum());
         Ok(Rc::new(FileModel {
             id: file.id,
             rel: file.rel.clone(),

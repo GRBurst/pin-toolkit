@@ -19,7 +19,7 @@ use pin_core::yaml::{Doc, Tree};
 /// weights below: two models alive together (the post-check) peak at 500 MB on
 /// the shapes of the table in `tests/budget_memory.rs`, but shapes found later
 /// keep up to about 55 bytes per unit, 1.1 GB for one model at the default
-/// (measured: 970 MB for one model, 1.1 GB for a whole run).
+/// (measured: 970 MB for one model, 1.3 GB for a whole run).
 pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
 // The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`). The aim is
@@ -66,11 +66,33 @@ const OCC_WHAT_BYTES_PER_UNIT: usize = 16;
 pub(crate) const ENTRIES_PER_UNIT: usize = 8;
 
 // The charge points (V1d2a.T23b, D387): every unit the model spends comes from
-// one of these four, so the weights live in this file and nowhere else.
+// one of these, so the weights live in this file and nowhere else.
 
 /// The units of one parsed node.
 pub(crate) fn node_units() -> usize {
     NODE_UNITS
+}
+
+/// The units of the node `t` without what is below it: a tag has its arguments
+/// too, which the tree and the value each keep (D710).
+pub(crate) fn own_units(t: &Tree) -> usize {
+    let args = match t {
+        Tree::Tagged { args, .. } => args.as_slice(),
+        _ => &[],
+    };
+    let args = args.iter().map(|w| 2 * key_units(w.value.len()));
+    node_units() + args.sum::<usize>()
+}
+
+/// The units of a tree kept with its file, of which no value is built then
+/// (D710). Recursive, at most [`pin_core::yaml::MAX_DEPTH`] deep (D545).
+pub(crate) fn tree_units(t: &Tree) -> usize {
+    let below = match t {
+        Tree::Map { entries, .. } => entries.iter().map(|e| tree_units(&e.value)).sum(),
+        Tree::Seq { items, .. } => items.iter().map(tree_units).sum(),
+        Tree::Scalar(_) | Tree::Alias { .. } | Tree::Tagged { .. } => 0,
+    };
+    own_units(t) + below
 }
 
 /// The units a file of `bytes` must have room for before it is parsed (M2,
