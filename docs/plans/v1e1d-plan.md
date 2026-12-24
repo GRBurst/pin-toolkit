@@ -250,7 +250,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   (merge, extends, default); `insert(impl Into<Rc<str>>, …)`; `entries()` gives `(&Rc<str>, &Value)` for the merges. Charges
   unchanged. RED: `map_copy_shares_keys` (`Rc::ptr_eq` after `clone` and `deep_merge`). Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/{value.rs,structure.rs,merge.rs} · verify: TG '' && OPT0 · check: `grep -q 'fn map_copy_shares_keys' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T18
-- [ ] V1e1d.T20: Small maps have no index (D631). `index: Option<HashMap<Rc<str>, u32>>`, built when a map passes 8 entries;
+- [x] V1e1d.T20: Small maps have no index (D631). `index: Option<HashMap<Rc<str>, u32>>`, built when a map passes 8 entries;
   below, a lookup compares ≤ 8 keys (one `steps::probe` per lookup, as today); `Ctx::value` shrinks a finished entry list.
   RED: `small_map_has_no_index`, property `map_equals_model` (∀ random insert/remove/get sequences up to 20 keys: equal to an
   ordered model, crossing the threshold both ways). Planted: do not shift positions on `remove` → the property red. Size ≈ 40.

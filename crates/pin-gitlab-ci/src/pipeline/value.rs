@@ -65,14 +65,18 @@ fn label_of(file: FileId, label: &str) -> Option<Rc<str>> {
     file.is_external().then(|| Rc::from(label))
 }
 
+/// A map of up to this many entries has no index: most maps are small (D631).
+const SMALL: usize = 8;
+
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
-/// position and takes the last value), indexed by key (T43 M2: a lookup does
-/// not scan every key). A key is stored once: the index and every copy share
-/// it (D631).
+/// position and takes the last value). A lookup does not scan every key (T43
+/// M2): it compares at most [`SMALL`] of them, or asks the index. A key is
+/// stored once: the index and every copy share it (D631).
 #[derive(Debug, Default)]
 pub(crate) struct Map {
     entries: Vec<(Rc<str>, Value)>,
-    index: HashMap<Rc<str>, usize>,
+    /// Built when the map passes [`SMALL`] entries, and kept from then on.
+    index: Option<HashMap<Rc<str>, u32>>,
 }
 
 /// A copy spends the units of every entry (M2, T43).
@@ -90,10 +94,17 @@ impl Clone for Map {
 }
 
 impl Map {
+    fn position(&self, key: &str) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(key).map(|&i| i as usize),
+            None => self.entries.iter().position(|(k, _)| &**k == key),
+        }
+    }
+
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         #[cfg(test)]
         steps::probe();
-        self.index.get(key).map(|&i| &self.entries[i].1)
+        self.position(key).map(|i| &self.entries[i].1)
     }
 
     /// Overwrites the value in place, or appends a new key.
@@ -102,23 +113,28 @@ impl Map {
         #[cfg(test)]
         steps::probe();
         budget::spend(budget::key_units(key.len()));
-        match self.index.get(&key) {
-            Some(&i) => self.entries[i].1 = value,
-            None => {
-                self.index.insert(Rc::clone(&key), self.entries.len());
-                self.entries.push((key, value));
-            }
+        if let Some(i) = self.position(&key) {
+            self.entries[i].1 = value;
+            return;
+        }
+        self.entries.push((key, value));
+        let at = self.entries.len() - 1;
+        if let Some(index) = &mut self.index {
+            index.insert(Rc::clone(&self.entries[at].0), at as u32);
+        } else if self.entries.len() > SMALL {
+            let keys = self.entries.iter().zip(0..);
+            self.index = Some(keys.map(|((k, _), i)| (Rc::clone(k), i)).collect());
         }
     }
 
     pub(crate) fn remove(&mut self, key: &str) -> Option<Value> {
-        let i = self.index.remove(key)?;
-        let (_, v) = self.entries.remove(i);
-        self.index
-            .values_mut()
-            .filter(|j| **j > i)
-            .for_each(|j| *j -= 1);
-        Some(v)
+        let i = self.position(key)?;
+        if let Some(index) = &mut self.index {
+            index.remove(key);
+            let after = index.values_mut().filter(|j| **j as usize > i);
+            after.for_each(|j| *j -= 1);
+        }
+        Some(self.entries.remove(i).1)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -415,6 +431,7 @@ impl Ctx<'_> {
                     }
                 }
                 self.depth -= 1;
+                m.entries.shrink_to_fit();
                 return (Value::Map(Rc::new(m)), below + 1);
             }
             Tree::Seq { items, .. } => {
@@ -783,6 +800,82 @@ mod tests {
         assert!(same(child(&got, "p"), child(&base, "p"), "x"));
         assert!(same(child(&got, "p"), child(&over, "p"), "w"), "only over");
         assert!(same(&got, &over, "q"), "only over");
+    }
+
+    /// D631: up to 8 entries a map holds no index (each key has one holder),
+    /// and a parsed map's entry list holds no room to spare.
+    #[test]
+    fn small_map_has_no_index() {
+        for n in [1, 5, 8, 9] {
+            let text: String = (0..n).map(|i| format!("k{i}: v\n")).collect();
+            let m = parse_map(&text);
+            let holders = if n > 8 { 2 } else { 1 };
+            for (k, _) in m.entries() {
+                assert_eq!(Rc::strong_count(k), holders, "{n} keys, {k}");
+                assert!(m.get(k).is_some(), "{n} keys, {k}");
+            }
+            assert!(m.get("k").is_none(), "{n} keys");
+            assert_eq!(m.entries.capacity(), n, "{n} keys");
+        }
+    }
+
+    /// D631: any sequence of inserts, removes and lookups over up to 20 keys
+    /// reads as an ordered list of unique keys, through the index threshold
+    /// both ways.
+    #[test]
+    fn map_equals_model() {
+        let value = |n: u64| Value::Reference(Rc::new((vec![n.to_string()], None)));
+        let number = |v: &Value| match v {
+            Value::Reference(r) => r.0[0].parse::<u64>().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        // xorshift64: fixed seeds, so a failure repeats.
+        let (mut up, mut down) = (0, 0);
+        for seed in 1..=300_u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut random = |n: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % n
+            };
+            let keys = 1 + random(20);
+            let (mut m, mut model) = (Map::default(), Vec::<(String, u64)>::new());
+            for step in 0..200_u64 {
+                let key = format!("k{}", random(keys));
+                let at = model.iter().position(|(k, _)| *k == key);
+                let before = model.len();
+                // Phases of 40 steps: mostly inserts, then mostly removes.
+                let inserts = if step / 40 % 2 == 0 { 8 } else { 2 };
+                if random(10) < inserts {
+                    m.insert(key.as_str(), value(step));
+                    match at {
+                        Some(i) => model[i].1 = step,
+                        None => model.push((key, step)),
+                    }
+                } else {
+                    let want = at.map(|i| model.remove(i).1);
+                    let got = m.remove(&key).map(|v| number(&v));
+                    assert_eq!(got, want, "seed {seed}, step {step}: remove {key}");
+                }
+                up += usize::from(before == 8 && model.len() == 9);
+                down += usize::from(before == 9 && model.len() == 8);
+                if random(50) == 0 {
+                    m = m.clone();
+                }
+                let got: Vec<_> = m.iter().map(|(k, v)| (k.to_string(), number(v))).collect();
+                assert_eq!(got, model, "seed {seed}, step {step}");
+                for k in (0..keys).map(|i| format!("k{i}")) {
+                    let want = model.iter().find(|(n, _)| *n == k).map(|e| e.1);
+                    let got = m.get(&k).map(number);
+                    assert_eq!(got, want, "seed {seed}, step {step}: get {k}");
+                }
+            }
+        }
+        assert!(
+            up > 100 && down > 100,
+            "the threshold: {up} up, {down} down"
+        );
     }
 
     #[test]
