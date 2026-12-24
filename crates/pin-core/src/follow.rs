@@ -365,6 +365,7 @@ pub(crate) fn unread(e: GitReadError) -> NotRead {
     let why = match e {
         GitReadError::TooLarge => TOO_LARGE,
         GitReadError::NotUtf8 => NOT_UTF8,
+        GitReadError::Unusable(Unusable::Spent) => READS_SPENT,
         GitReadError::NotFound(_) | GitReadError::Unusable(_) => BAD_OBJECT,
     };
     NotRead::Unreadable(why.into())
@@ -708,9 +709,12 @@ pub const TOO_LARGE: &str = "too large";
 pub const NOT_UTF8: &str = "not UTF-8";
 /// D653: a file located in a local copy whose object is broken or gone.
 pub const BAD_OBJECT: &str = "its git object in the local copy cannot be read";
-/// D697 ([`LOOKUP_CAP`](crate::git::read_at::LOOKUP_CAP)), after a copy's
-/// name.
-pub const LOOKUPS_SPENT: &str = "is not searched (limit of 1 GiB of git folders per run reached)";
+/// D697, D700 ([`LOOKUP_CAP`](crate::git::read_at::LOOKUP_CAP),
+/// [`WORK_TIME`](crate::git::read_at::WORK_TIME)), after a copy's name.
+pub const LOOKUPS_SPENT: &str =
+    "is not searched (limit of 1 GiB or 60 s for git folders per run reached)";
+/// D700: a file located in a local copy, and no time left to read it.
+pub const READS_SPENT: &str = "limit of 60 s for git folders per run reached";
 /// D453, rendered `bind it in <global config path>`.
 pub const HINT_BIND: &str = "bind it in";
 /// D453.
@@ -1977,7 +1981,7 @@ mod tests {
             (LocalWhy::Unusable(Unusable::Open), "cannot be opened"),
             (
                 LocalWhy::Unusable(Unusable::Spent),
-                "is not searched (limit of 1 GiB of git folders per run reached)",
+                "is not searched (limit of 1 GiB or 60 s for git folders per run reached)",
             ),
             (LocalWhy::Foreign, "is owned by another user"),
         ];

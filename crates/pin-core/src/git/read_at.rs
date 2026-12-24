@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "local")]
 use std::sync::Arc;
+use std::time::Duration;
+#[cfg(feature = "local")]
+use std::time::Instant;
 
 #[cfg(feature = "local")]
 use gix::{
@@ -36,6 +39,10 @@ pub const PACKED_REFS_CAP: u64 = 16 << 20;
 /// work, enough for hundreds of lookups in wide folders. An object costs the
 /// buffer it is decoded in, and [`OBJECT_COST`].
 pub const LOOKUP_CAP: u64 = 1 << 30;
+/// The most time one run spends on finding and reading files in local copies
+/// (D700): far more than [`LOOKUP_CAP`] takes, for what that does not see,
+/// such as empty blocks in a compressed object.
+pub const WORK_TIME: Duration = Duration::from_secs(60);
 /// What looking at an object costs before it is decoded, and each delta
 /// before it in its chain: a block read (D696).
 pub const OBJECT_COST: u64 = 4096;
@@ -77,7 +84,8 @@ pub enum Unusable {
         promisor: bool,
     },
     Open,
-    /// Not the repository's fault: the run's [`LOOKUP_CAP`] is used up.
+    /// Not the repository's fault: the run's [`LOOKUP_CAP`] or [`WORK_TIME`]
+    /// is used up.
     Spent,
 }
 
@@ -229,42 +237,86 @@ fn git_text(path: &Path) -> Result<Option<String>, GitReadError> {
     text.map(Some).ok_or(OPEN)
 }
 
-/// [`locate_within`] a [`LOOKUP_CAP`] of its own.
+/// What finding and reading files in local copies took a run so far (D697,
+/// D700).
+#[cfg(feature = "local")]
+#[derive(Clone, Copy, Debug)]
+pub struct Work {
+    /// What the lookups decoded: at most [`LOOKUP_CAP`].
+    pub bytes: u64,
+    /// The time of the lookups and the reads.
+    pub time: Duration,
+    /// From this `time` on nothing is looked for or read: [`WORK_TIME`].
+    pub limit: Duration,
+    /// Until when `time` is counted.
+    until: Instant,
+}
+
+#[cfg(feature = "local")]
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            time: Duration::ZERO,
+            limit: WORK_TIME,
+            until: Instant::now(),
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+impl Work {
+    fn pay(&mut self, bytes: u64) {
+        self.bytes = LOOKUP_CAP.min(self.bytes + bytes);
+    }
+
+    /// `read`, if there is time left, and its time counted.
+    fn timed<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, GitReadError>,
+    ) -> Result<T, GitReadError> {
+        self.until = Instant::now();
+        self.in_time()?;
+        let done = read(self);
+        let _ = self.in_time();
+        done
+    }
+
+    /// Counts the time until now; `Err`: none is left.
+    fn in_time(&mut self) -> Result<(), GitReadError> {
+        let now = Instant::now();
+        self.time += now - self.until;
+        self.until = now;
+        if self.time < self.limit {
+            Ok(())
+        } else {
+            Err(SPENT)
+        }
+    }
+}
+
+/// [`locate_within`] limits of its own.
 #[cfg(feature = "local")]
 pub fn locate(r: &Repo, git_ref: Option<&str>, path: &str) -> Result<Located, GitReadError> {
-    locate_within(r, git_ref, path, &mut 0)
+    locate_within(r, git_ref, path, &mut Work::default())
 }
 
 /// Finds the file `path` at `git_ref` in `r` (VD50): nothing of the working
 /// tree, and no blob is read. Each folder's size is checked before it is
-/// decoded (D645). `used` counts what the run's lookups decoded: one that
-/// would pass [`LOOKUP_CAP`] ends them, this one and all later ones (D697).
+/// decoded (D645). `work` counts what the run's lookups decoded: one that
+/// would pass [`LOOKUP_CAP`] ends them, this one and all later ones (D697),
+/// and so does one for which no time is left (D700).
 #[cfg(feature = "local")]
 pub fn locate_within(
     r: &Repo,
     git_ref: Option<&str>,
     path: &str,
-    used: &mut u64,
+    work: &mut Work,
 ) -> Result<Located, GitReadError> {
-    if *used >= LOOKUP_CAP {
+    if work.bytes >= LOOKUP_CAP {
         return Err(SPENT);
     }
-    let (refname, commit) = r.commit_at(git_ref, used)?;
-    let (file, folders) = names(path).ok_or(NO_FILE)?;
-    let objects = r.objects();
-    let found = r.object(&objects, commit, Kind::Commit, used)?;
-    let found = found.try_into_commit().map_err(|_| OPEN)?;
-    let mut tree = found.tree_id().map_err(|_| OPEN)?.detach();
-    for folder in folders {
-        tree = r.child(&objects, tree, folder, EntryMode::is_tree, used)?;
-    }
-    let blob = r.child(&objects, tree, file, EntryMode::is_blob, used)?;
-    Ok(Located {
-        refname,
-        commit: commit.to_string(),
-        blob: blob.to_string(),
-        size: r.blob_size(&objects, blob, used)?,
-    })
+    work.timed(|work| r.find(git_ref, path, work))
 }
 
 /// The file name and the folders above it of a path from the repository's
@@ -280,15 +332,21 @@ fn names(path: &str) -> Option<(&str, Vec<&str>)> {
     names.pop().map(|file| (file, names))
 }
 
-/// The text of a file found by [`locate`] in the same repository.
+/// [`blob_within`] a limit of its own.
 #[cfg(feature = "local")]
 pub fn blob(r: &Repo, l: &Located) -> Result<Arc<str>, GitReadError> {
-    let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
-    let objects = r.objects();
-    r.blob_size(&objects, id, &mut 0)?;
-    let blob = genuine(&objects, id, &mut 0)?;
-    let text = std::str::from_utf8(&blob.data);
-    text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
+    blob_within(r, l, &mut Work::default())
+}
+
+/// The text of a file found by [`locate`] in the same repository. Only its
+/// time counts as `work` (D700): what was found before the lookups' bytes
+/// were used up stays readable (D697).
+#[cfg(feature = "local")]
+pub fn blob_within(r: &Repo, l: &Located, work: &mut Work) -> Result<Arc<str>, GitReadError> {
+    let mut own = Work { bytes: 0, ..*work };
+    let text = own.timed(|work| r.text(l, work));
+    work.time = own.time;
+    text
 }
 
 /// The commit and the text of the file `path` at `git_ref` in the checkout
@@ -319,12 +377,47 @@ fn is_ref_name(git_ref: &str) -> bool {
 
 #[cfg(feature = "local")]
 impl Repo {
+    /// [`locate_within`], once there is something left.
+    fn find(
+        &self,
+        git_ref: Option<&str>,
+        path: &str,
+        work: &mut Work,
+    ) -> Result<Located, GitReadError> {
+        let (refname, commit) = self.commit_at(git_ref, work)?;
+        let (file, folders) = names(path).ok_or(NO_FILE)?;
+        let objects = self.objects();
+        let found = self.object(&objects, commit, Kind::Commit, work)?;
+        let found = found.try_into_commit().map_err(|_| OPEN)?;
+        let mut tree = found.tree_id().map_err(|_| OPEN)?.detach();
+        for folder in folders {
+            tree = self.child(&objects, tree, folder, EntryMode::is_tree, work)?;
+        }
+        let blob = self.child(&objects, tree, file, EntryMode::is_blob, work)?;
+        Ok(Located {
+            refname,
+            commit: commit.to_string(),
+            blob: blob.to_string(),
+            size: self.blob_size(&objects, blob, work)?,
+        })
+    }
+
+    /// [`blob_within`], once there is time left.
+    fn text(&self, l: &Located, work: &mut Work) -> Result<Arc<str>, GitReadError> {
+        let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
+        let objects = self.objects();
+        self.blob_size(&objects, id, work)?;
+        let blob = genuine(&objects, id, work)?;
+        let text = std::str::from_utf8(&blob.data);
+        text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
+    }
+
     /// The commit `git_ref` names, and the ref or SHA it was found at, in
     /// VD50's order; without one, the remote's default branch.
     fn commit_at(
         &self,
         git_ref: Option<&str>,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<(String, ObjectId), GitReadError> {
         let folders = ["refs/tags", "refs/remotes/origin", "refs/heads"];
         let names = match git_ref {
@@ -335,7 +428,7 @@ impl Repo {
         let objects = self.objects();
         for name in names {
             if let Some(id) = self.ref_id(&name)? {
-                return Ok((name, self.peel(&objects, id, used)?));
+                return Ok((name, self.peel(&objects, id, work)?));
             }
         }
         let sha = git_ref.filter(|r| is_commit_sha(r)).ok_or(NO_REF)?;
@@ -343,7 +436,7 @@ impl Repo {
         if !objects.has_object(id) {
             return Err(NO_REF);
         }
-        Ok((sha.to_owned(), self.peel(&objects, id, used)?))
+        Ok((sha.to_owned(), self.peel(&objects, id, work)?))
     }
 
     /// The object the ref `name` holds, through at most [`SYMREF_DEPTH`]
@@ -391,15 +484,15 @@ impl Repo {
         &self,
         objects: &gix::Repository,
         mut id: ObjectId,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<ObjectId, GitReadError> {
         for _ in 0..=PEEL_DEPTH {
-            let (kind, size) = self.header(objects, id, used)?;
+            let (kind, size) = self.header(objects, id, work)?;
             match kind {
                 Kind::Commit | Kind::Tag if size > HEADER_CAP => return Err(OPEN),
                 Kind::Commit => return Ok(id),
                 Kind::Tag => {
-                    let tag = self.object(objects, id, Kind::Tag, used)?;
+                    let tag = self.object(objects, id, Kind::Tag, work)?;
                     let tag = tag.try_into_tag().map_err(|_| OPEN)?;
                     id = tag.target_id().map_err(|_| OPEN)?.detach();
                 }
@@ -417,9 +510,9 @@ impl Repo {
         tree: ObjectId,
         name: &str,
         is: fn(&EntryMode) -> bool,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<ObjectId, GitReadError> {
-        let tree = self.object(objects, tree, Kind::Tree, used)?;
+        let tree = self.object(objects, tree, Kind::Tree, work)?;
         let tree = tree.try_into_tree().map_err(|_| OPEN)?;
         let entries = tree.decode().map_err(|_| OPEN)?.entries;
         let entry = entries.iter().find(|e| e.filename == name);
@@ -440,22 +533,22 @@ impl Repo {
         objects: &'r gix::Repository,
         id: ObjectId,
         kind: Kind,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<gix::Object<'r>, GitReadError> {
         let cap = if kind == Kind::Tree {
             TREE_CAP
         } else {
             HEADER_CAP
         };
-        let (found, size) = self.header(objects, id, used)?;
+        let (found, size) = self.header(objects, id, work)?;
         if found != kind || size > cap {
             return Err(OPEN);
         }
-        if size > LOOKUP_CAP - *used {
-            *used = LOOKUP_CAP;
+        if size > LOOKUP_CAP - work.bytes {
+            work.bytes = LOOKUP_CAP;
             return Err(SPENT);
         }
-        genuine(objects, id, used)
+        genuine(objects, id, work)
     }
 
     /// The size of the blob `id`, at most [`BLOB_CAP`].
@@ -463,9 +556,9 @@ impl Repo {
         &self,
         objects: &gix::Repository,
         id: ObjectId,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<u64, GitReadError> {
-        match self.header(objects, id, used)? {
+        match self.header(objects, id, work)? {
             (Kind::Blob, size) if size > BLOB_CAP => Err(GitReadError::TooLarge),
             (Kind::Blob, size) => Ok(size),
             _ => Err(OPEN),
@@ -478,15 +571,15 @@ impl Repo {
         &self,
         objects: &gix::Repository,
         id: ObjectId,
-        used: &mut u64,
+        work: &mut Work,
     ) -> Result<(Kind, u64), GitReadError> {
+        work.in_time()?;
         let promisor = self.promisor;
         let header = objects.try_find_header(id).map_err(|_| OPEN)?;
         let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor });
         let header = header.ok_or(lacks)?;
         let deltas = header.num_deltas().unwrap_or_default();
-        let cost = OBJECT_COST * (1 + u64::from(deltas));
-        *used = LOOKUP_CAP.min(*used + cost);
+        work.pay(OBJECT_COST * (1 + u64::from(deltas)));
         if deltas > DELTAS_MAX {
             return Err(OPEN);
         }
@@ -502,11 +595,12 @@ impl Repo {
 fn genuine<'r>(
     objects: &'r gix::Repository,
     id: ObjectId,
-    used: &mut u64,
+    work: &mut Work,
 ) -> Result<gix::Object<'r>, GitReadError> {
+    work.in_time()?;
     let found = objects.find_object(id).map_err(|_| OPEN);
     let buffer = found.as_ref().map(|o| o.data.capacity() as u64);
-    *used = LOOKUP_CAP.min(*used + buffer.unwrap_or(DECODE_CAP));
+    work.pay(buffer.unwrap_or(DECODE_CAP));
     let found = found?;
     let data = gix::objs::Data::new(&found.data, found.kind, id.kind());
     data.verify_checksum(&id).map_err(|_| OPEN)?;
@@ -741,6 +835,22 @@ mod locate_tests {
 
     fn cleanup(f: Fixture) {
         let _ = std::fs::remove_dir_all(f.root().parent().unwrap());
+    }
+
+    /// [`locate_within`] what is left of the count `used`, in any time.
+    fn counted(
+        r: &Repo,
+        git_ref: Option<&str>,
+        path: &str,
+        used: &mut u64,
+    ) -> Result<Located, GitReadError> {
+        let mut work = Work {
+            bytes: *used,
+            ..Work::default()
+        };
+        let found = locate_within(r, git_ref, path, &mut work);
+        *used = work.bytes;
+        found
     }
 
     /// Commits of their own, each with [`FILE`].
@@ -1822,7 +1932,7 @@ mod locate_tests {
         f.tag("v1", &f.commit_tree(&tree));
         let cost = || {
             let mut used = 0;
-            let found = locate_within(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
+            let found = counted(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
             assert_eq!(found.map(|l| l.blob), Ok(blob.clone()));
             used
         };
@@ -1847,7 +1957,7 @@ mod locate_tests {
         f.tag("v1", &f.commit_tree(&trees[0]));
         let cost = || {
             let mut used = 0;
-            let found = locate_within(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
+            let found = counted(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
             assert_eq!(found, Err(OPEN));
             used
         };
@@ -1888,7 +1998,7 @@ mod locate_tests {
         f.annotated_tag("v1", &f.commit(&files));
         let r = open(f.root()).unwrap();
         let find = |path: &str, used: &mut u64| {
-            let found = locate_within(&r, Some("v1"), path, used);
+            let found = counted(&r, Some("v1"), path, used);
             found.map(|l| l.size)
         };
         let mut one = 0;
@@ -1908,6 +2018,37 @@ mod locate_tests {
         let mut used = LOOKUP_CAP - one + 1000;
         assert_eq!(find("ci/x/gone", &mut used), Err(SPENT));
         assert_eq!(find(FILE, &mut used), Err(SPENT));
+        cleanup(f);
+    }
+
+    /// D700 (security review 2, F1): a compressed object may hold any number
+    /// of empty blocks, which the count does not see: the time of the lookups
+    /// and the reads is limited, too, within a lookup as well.
+    #[test]
+    fn locate_time_bounded() {
+        let f = fixture("work-time");
+        let tree = f.tree(&[(FILE, Mode::File, &f.blob("a: 1\n"))]);
+        f.tag("v1", &f.commit_tree(&tree));
+        f.pack_padded("1", &[(&tree, None)], 1 << 20);
+        let r = open(f.root()).unwrap();
+        let find = |work: &mut Work| locate_within(&r, Some("v1"), FILE, work);
+        let mut work = Work::default();
+        let l = find(&mut work).expect("in time");
+        assert_eq!(blob_within(&r, &l, &mut work), Ok("a: 1\n".into()));
+        assert!(work.bytes < 10 * OBJECT_COST, "{work:?}");
+        // The folder's 5 MB take longer than this; what comes after them is
+        // not looked at.
+        let limit = Duration::from_millis(1);
+        let mut short = Work {
+            limit,
+            ..Work::default()
+        };
+        assert_eq!(find(&mut short), Err(SPENT), "{short:?}");
+        work.limit = work.time;
+        let before = work.bytes;
+        assert_eq!(find(&mut work), Err(SPENT));
+        assert_eq!(blob_within(&r, &l, &mut work), Err(SPENT));
+        assert_eq!(work.bytes, before, "nothing was decoded");
         cleanup(f);
     }
 

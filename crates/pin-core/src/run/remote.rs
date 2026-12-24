@@ -17,7 +17,7 @@ use crate::follow::{Admitted, LocalCopy, Locate, NotRead, unread};
 #[cfg(not(feature = "local"))]
 use crate::git::read_at::Miss;
 #[cfg(feature = "local")]
-use crate::git::read_at::{self, Repo};
+use crate::git::read_at::{self, Repo, Work};
 use crate::git::read_at::{GitReadError, Located};
 
 /// The read of `a`: host, project, ref as sent (`HEAD` for none), file
@@ -106,7 +106,10 @@ impl Ctx {
         let key = (c.dir.clone(), l.blob.clone());
         let mut texts = self.local.texts.borrow_mut();
         let text = texts.entry(key).or_insert_with(|| {
-            let text = self.local.with(&c.dir, |repo| read_at::blob(repo, l));
+            let mut work = self.local.work.get();
+            let read = |repo: &Repo| read_at::blob_within(repo, l, &mut work);
+            let text = self.local.with(&c.dir, read);
+            self.local.work.set(work);
             text.map_err(unread)
         });
         text.clone()
@@ -134,8 +137,8 @@ pub(super) struct LocalReads {
     located: Answers<(Option<String>, String), Located, GitReadError>,
     /// By blob id.
     texts: Answers<String, Arc<str>, NotRead>,
-    /// What the lookups in all of them decoded (D697).
-    used: Cell<u64>,
+    /// What the lookups and reads in all of them took (D697, D700).
+    work: Cell<Work>,
 }
 
 #[cfg(feature = "local")]
@@ -165,10 +168,10 @@ impl Locate for Ctx {
         let key = (c.dir.clone(), (git_ref.map(Into::into), file.into()));
         let mut located = self.local.located.borrow_mut();
         let found = located.entry(key).or_insert_with(|| {
-            let mut used = self.local.used.get();
-            let locate = |repo: &Repo| read_at::locate_within(repo, git_ref, file, &mut used);
+            let mut work = self.local.work.get();
+            let locate = |repo: &Repo| read_at::locate_within(repo, git_ref, file, &mut work);
             let found = self.local.with(&c.dir, locate);
-            self.local.used.set(used);
+            self.local.work.set(work);
             found
         });
         found.clone()
@@ -446,10 +449,11 @@ mod tests {
 #[cfg(all(test, feature = "local", feature = "test-support", feature = "yaml"))]
 mod local_tests {
     use std::path::Path;
+    use std::time::Duration;
 
     use super::*;
     use crate::follow::{BAD_OBJECT, LocalKind, NOT_UTF8, TOO_LARGE};
-    use crate::git::read_at::{BLOB_CAP, LOOKUP_CAP, Miss, Unusable};
+    use crate::git::read_at::{BLOB_CAP, LOOKUP_CAP, Miss, Unusable, WORK_TIME};
     use crate::policy::ProjectPath;
     use crate::run::{ResolverEnv, UpdatePolicy};
     use crate::test_support::repo::Repo;
@@ -552,9 +556,11 @@ mod local_tests {
         let ctx = ctx();
         let find = |r: &Repo, file: &str| ctx.locate(&copy(r, LocalKind::Run), Some("v1"), file);
         let found = find(&r, "a.yml").expect("found");
-        let one = ctx.local.used.get();
+        let mut work = ctx.local.work.get();
+        let one = work.bytes;
         assert!(one > 0);
-        ctx.local.used.set(LOOKUP_CAP - 2 * one);
+        work.bytes = LOOKUP_CAP - 2 * one;
+        ctx.local.work.set(work);
         assert_eq!(find(&r, "b.yml"), Err(NO_FILE));
         assert_eq!(find(&other, "b.yml"), Err(NO_FILE));
         let spent = Err(GitReadError::Unusable(Unusable::Spent));
@@ -563,6 +569,42 @@ mod local_tests {
         assert_eq!(find(&r, "a.yml"), Ok(found.clone()));
         let text = ctx.local_file(&copy(&r, LocalKind::Run), &found);
         assert_eq!(text, Ok("a: 1\n".into()));
+        cleanup(&[&r, &other]);
+    }
+
+    /// D700: one [`WORK_TIME`] for the lookups and the reads in all copies of
+    /// a run; a file found before it is up is not read after it, and says why.
+    #[test]
+    fn ctx_local_time_bounded_per_run() {
+        let (r, other) = (repo("time"), repo("time-other"));
+        for r in [&r, &other] {
+            r.tag("v1", &r.commit(&[("a.yml", "a: 1\n"), ("b.yml", "b: 1\n")]));
+        }
+        let (ctx, c) = (ctx(), copy(&r, LocalKind::Run));
+        let find = |c: &LocalCopy, file: &str| ctx.locate(c, Some("v1"), file);
+        let time = || ctx.local.work.get().time;
+        assert_eq!(
+            (time(), ctx.local.work.get().limit),
+            (Duration::ZERO, WORK_TIME)
+        );
+        let [a, b] = ["a.yml", "b.yml"].map(|file| find(&c, file).expect("found"));
+        let found = time();
+        assert!(found > Duration::ZERO);
+        assert_eq!(ctx.local_file(&c, &a), Ok("a: 1\n".into()));
+        assert!(time() > found);
+        let mut work = ctx.local.work.get();
+        work.limit = work.time;
+        ctx.local.work.set(work);
+        let spent = Err(GitReadError::Unusable(Unusable::Spent));
+        assert_eq!(find(&copy(&other, LocalKind::Run), "a.yml"), spent);
+        assert_eq!(find(&c, "c.yml"), spent);
+        let why = "limit of 60 s for git folders per run reached";
+        assert_eq!(WORK_TIME.as_secs(), 60);
+        let unread = Err(NotRead::Unreadable(why.into()));
+        assert_eq!(ctx.local_file(&c, &b), unread);
+        // What was read stays.
+        assert_eq!(find(&c, "a.yml"), Ok(a.clone()));
+        assert_eq!(ctx.local_file(&c, &a), Ok("a: 1\n".into()));
         cleanup(&[&r, &other]);
     }
 

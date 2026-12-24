@@ -239,6 +239,17 @@ impl Repo {
     /// delta of a base (`(id, Some(base))`) that is one of them, too. Where
     /// each is in it, ids in order, for [`Repo::multi_pack_index`].
     pub fn pack(&self, name: &str, objects: &[(&str, Option<&str>)]) -> Vec<(String, u32)> {
+        self.pack_padded(name, objects, 0)
+    }
+
+    /// [`Repo::pack`], each object after `blocks` empty blocks, which decode
+    /// to nothing.
+    pub fn pack_padded(
+        &self,
+        name: &str,
+        objects: &[(&str, Option<&str>)],
+        blocks: usize,
+    ) -> Vec<(String, u32)> {
         let found = |id: &str| self.repo.find_object(object_id(id)).unwrap().detach();
         let mut pack = b"PACK\0\0\0\x02".to_vec();
         pack.extend((objects.len() as u32).to_be_bytes());
@@ -268,7 +279,7 @@ impl Repo {
             if let Some(base) = base {
                 pack.extend(object_id(base).as_bytes());
             }
-            pack.extend(stored(&bytes));
+            pack.extend(stored(&bytes, blocks));
         }
         // Checksums are left out here and below: no reader looks at them.
         pack.extend([0; 20]);
@@ -376,9 +387,11 @@ fn delta(from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `bytes` as a zlib stream that does not compress.
-fn stored(bytes: &[u8]) -> Vec<u8> {
+/// `bytes` as a zlib stream that does not compress, after `empty` blocks of
+/// none.
+fn stored(bytes: &[u8], empty: usize) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
+    out.extend([0, 0, 0, 0xff, 0xff].repeat(empty));
     for block in bytes.chunks(0xffff) {
         let len = block.len() as u16;
         out.push(0);
