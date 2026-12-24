@@ -127,7 +127,7 @@ Acceptance:
   `version_in(seg) = Some(r) ⇔ record_in(seg).items = [r]`), `record_in_linear`. Stub: `version_in` only. Planted: accept an
   empty item → `record_in_forms` red. Size ≈ 30.
   files: crates/pin-core/src/edit.rs, crates/pin-core/src/run/pass/site_edit.rs · verify: TC record_in && TC tag_token && OPT0 · check: `grep -q 'pub fn record_in' crates/pin-core/src/edit.rs` · depends: T3
-- [ ] V1e1d.T5: Which tokens hold a record (D623; §F.3). `Plugin::record_slot(&self, token: &str) -> bool` (default `false`),
+- [x] V1e1d.T5: Which tokens hold a record (D623; §F.3). `Plugin::record_slot(&self, token: &str) -> bool` (default `false`),
   told from the token's text alone. GitLab: unquoted, it ends in `@sha256:<64 hex>` and its own text names no literal tag (no
   tag, or a tag with a `$`). `fake.rs` gets the same rule. RED (`lib.rs` tests): `record_slot_forms` (yes: `$R/a:$T@d`,
   `"$IMG@d"`, `$R/a:${T}-slim@d`, `$R/app@d`; no: `$R/a:1.2@d`, `$R/a:$T`, `h/g/p/c@<sha>`, `$REG:5000/a:1@d`, a short

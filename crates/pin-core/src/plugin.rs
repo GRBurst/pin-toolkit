@@ -500,6 +500,15 @@ pub trait Plugin: PluginMeta {
     fn reads_record(&self, _u: &Use<Self::Target>, _p: &Self::Parsed) -> bool {
         true
     }
+    /// Whether `token` (a use's token as written, quotes included) holds a
+    /// record in its line's comment (D623): it ends in a digest and its own
+    /// text names no literal tag. Told from the text alone, so the position
+    /// in a list of tags does not move when a variable is unresolved in one
+    /// run; every use that reads its record on the line and holds a digest
+    /// ([`reads_record`](Plugin::reads_record)) is one.
+    fn record_slot(&self, _token: &str) -> bool {
+        false
+    }
     /// Whether `u` holds a pin and `recorded` is not the tag its value
     /// composes (D420's bump shape), told without a request (D437: only
     /// then does the pass resolve a use in a context file); `false` when

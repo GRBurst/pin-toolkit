@@ -220,6 +220,15 @@ impl Plugin for GitlabCi {
         }
     }
 
+    /// D623: `…@sha256:<64 hex>` whose own text names no tag, or a tag with
+    /// a variable in it.
+    fn record_slot(&self, token: &str) -> bool {
+        let token = token.trim_matches(['"', '\'']);
+        token.rsplit_once("@sha256:").is_some_and(|(name, hex)| {
+            is_hex64(hex) && tag_range(name).is_none_or(|tag| name[tag].contains('$'))
+        })
+    }
+
     /// D437 (spot check 3 M-pre): an image holding a digest records a tag
     /// other than its composed one (`effective_tag`, as `resolve_use`).
     fn record_differs(&self, _u: &Use<PinTarget>, p: &project::Parsed, recorded: &str) -> bool {
@@ -331,6 +340,11 @@ fn tag_range(composed: &str) -> Option<Range<usize>> {
     Some(name + colon + 1..end)
 }
 
+/// The 64 lowercase hex characters of a sha256 digest.
+fn is_hex64(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// A plan that decides nothing: `unresolved (<text>)`, an `error`-class reason.
 fn unresolved(text: &'static str) -> Plan {
     Plan::unresolved(Skip::new(ReasonClass::Error, text))
@@ -398,6 +412,7 @@ fn key_path(text: &str, line: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use pin_core::files::MemFiles;
     use pin_core::oci::ImageRef;
     use pin_core::origin::{Composed, FileId, Part, Site};
 
@@ -427,6 +442,80 @@ mod tests {
                 value: value.into(),
             },
         }
+    }
+
+    /// D623: the tokens holding a record, told from their text (`{D}`: a
+    /// digest).
+    #[test]
+    fn record_slot_forms() {
+        let slot = |t: &str| GitlabCi.record_slot(&t.replace("{D}", DIGEST));
+        for yes in [
+            "$R/a:$T@{D}",
+            "\"$IMG@{D}\"",
+            "'$IMG@{D}'",
+            "$R/a:${T}-slim@{D}",
+            "$R/a:1.$MINOR@{D}",
+            "$R/app@{D}",
+            "$REG:5000/a:$T@{D}",
+            "$REG:5000/a@{D}",
+        ] {
+            assert!(slot(yes), "{yes}");
+        }
+        for no in [
+            "$R/a:1.2@{D}",
+            "\"$R/a:1.2@{D}\"",
+            "$REG:5000/a:1@{D}",
+            "$R/a:$T",
+            "$IMG",
+            "h/g/p/c@0123456789abcdef0123456789abcdef01234567",
+            "$R/a:$T@sha256:0123456789abcdef",
+            "$R/a:$T@{D}0",
+            "$R/a:$T@{D} x",
+            "",
+        ] {
+            assert!(!slot(no), "{no}");
+        }
+    }
+
+    /// D623: a use that consumes its line's record and holds a digest is a
+    /// slot, so its record has a position: every use of the crate's
+    /// fixtures and of the anyway-pin shapes below.
+    #[test]
+    fn every_reader_with_a_digest_is_a_slot() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let files = std::fs::read_dir(dir).expect("the fixtures");
+        let paths = files.map(|e| e.expect("an entry").path());
+        let mut texts: Vec<String> = paths
+            .map(|p| std::fs::read_to_string(p).expect("a fixture"))
+            .collect();
+        texts.push(
+            "variables: {R: reg.io, T: '1', IMG: 'reg.io/i:2', P: 'reg.io/p:'}\nj:\n  \
+             image: $R/a:$T@{D}  # 1\n  services: [\"$IMG@{D}\", '$R/b:${T}-slim@{D}', \
+             $R/c:1.$T@{D}, $R/d:4@{D}, $R/e@{D}, '${P}5@{D}', '$P$T@{D}']\n"
+                .replace("{D}", DIGEST),
+        );
+        let (env, sel) = (
+            ProjectEnv::default(),
+            Selection::from(KindSet::defaults(&KINDS)),
+        );
+        let mut readers = Vec::new();
+        for text in &texts {
+            let files = MemFiles::new().run(".gitlab-ci.yml", text);
+            let project = GitlabCi.project(&files, &env, &sel).expect("a model");
+            for u in &project.uses {
+                let Ok(value) = u.value.as_ref().map(Composed::text) else {
+                    continue;
+                };
+                let parsed = GitlabCi.parse_use(u, &value, &env);
+                let reads = parsed.is_ok_and(|p| GitlabCi.reads_record(u, &p));
+                if reads && value.contains("@sha256:") {
+                    let token = &text[u.at.span.clone()];
+                    assert!(GitlabCi.record_slot(token), "{token}");
+                    readers.push(token);
+                }
+            }
+        }
+        assert_eq!(readers.len(), 5, "{readers:?}");
     }
 
     /// `record_differs` of the image `value` against the `recorded` tag.

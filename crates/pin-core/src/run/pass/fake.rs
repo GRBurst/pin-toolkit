@@ -453,6 +453,17 @@ impl Plugin for FakeModel {
         Some(tag.to_string())
     }
 
+    /// The GitLab rule: a digest at the end, no literal tag before it.
+    fn record_slot(&self, token: &str) -> bool {
+        let token = token.trim_matches(['"', '\'']);
+        let Some((name, hex)) = token.rsplit_once("@sha256:") else {
+            return false;
+        };
+        let name = name.rsplit('/').next().unwrap_or(name);
+        let tag = name.rsplit_once(':').map(|(_, t)| t);
+        hex.len() == 64 && tag.is_none_or(|t| t.contains('$'))
+    }
+
     /// `$NAME` and `${NAME}`, in order, deduped.
     fn names_in(&self, text: &str) -> Vec<String> {
         let name = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
