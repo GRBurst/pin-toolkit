@@ -112,14 +112,15 @@ impl<P: Plugin> Settle<'_, P> {
     /// are each refused. The tags of re-pins and first pins (site groups)
     /// make one comment, written once, whole ([`Settle::comment`]; the first
     /// writer holds it); where it has no safe place they are refused, as is
-    /// a first pin whose own token has none.
+    /// a first pin whose own token has none. First pins that cannot join, or
+    /// that N2 drops beside a refused one, stop no re-pin.
     fn per_line(&self, out: &mut [Commented]) {
         let mut of_use = vec![None; self.project.uses.len()];
         let mut lines: BTreeMap<LinePlace, Vec<usize>> = BTreeMap::new();
         for (k, (r, c)) in out.iter().enumerate() {
             let group = &self.groups[r.group].group;
             group.uses.iter().for_each(|&i| of_use[i] = Some(k));
-            if c.is_some() {
+            if c.is_some() || self.is_site(r) {
                 let place = (group.site.file, group.site.line);
                 lines.entry(place).or_default().push(k);
             }
@@ -127,32 +128,63 @@ impl<P: Plugin> Settle<'_, P> {
         for members in lines.into_values() {
             let owns = |k: &usize| matches!(out[*k].1, Some(Comment::Own(_)));
             let (own, tags): (Vec<usize>, Vec<usize>) = members.into_iter().partition(owns);
-            let replaces =
-                |k: &usize| matches!(&out[*k].1, Some(Comment::Own(s)) if s.start < s.end);
-            let replaced: Vec<usize> = own.iter().copied().filter(replaces).collect();
-            match replaced.windows(2).all(|w| out[w[0]].1 == out[w[1]].1) {
-                true => replaced.iter().skip(1).for_each(|&k| drop_own(&mut out[k])),
-                false => self.refuse(out, &replaced),
-            }
-            let site = |k: usize| &self.groups[out[k].0.group].group.site;
-            let has_place = |k: &usize| {
-                let text = text_of(self.files, site(*k).file);
-                text.is_some_and(|text| site_edit::has_place(site(*k), text))
-            };
-            let (tags, none): (Vec<usize>, Vec<usize>) = tags.into_iter().partition(has_place);
-            let first = tags.first().map(|&k| (k, site(k)));
-            self.refuse(out, &none);
-            let Some((first, site)) = first else {
-                continue;
-            };
-            match self.comment(site, out, &of_use).filter(|_| own.is_empty()) {
-                Some(splice) => {
-                    let splice = splice.map(|s| (site.file, s));
-                    out[first].0.splices.extend(splice);
-                }
-                None => self.refuse(out, &tags),
-            }
+            self.own_comments(out, &own);
+            self.tags(out, &tags, !own.is_empty(), &of_use);
         }
+    }
+
+    /// The comments groups own on one line: equal replacements collapse to
+    /// the first's, different ones are refused.
+    fn own_comments(&self, out: &mut [Commented], members: &[usize]) {
+        let replaces = |k: &usize| matches!(&out[*k].1, Some(Comment::Own(s)) if s.start < s.end);
+        let members: Vec<usize> = members.iter().copied().filter(replaces).collect();
+        match members.windows(2).all(|w| out[w[0]].1 == out[w[1]].1) {
+            true => members.iter().skip(1).for_each(|&k| drop_own(&mut out[k])),
+            false => self.refuse(out, &members),
+        }
+    }
+
+    /// The tags of one line's re-pins and first pins as its one comment, no
+    /// place for it when it is `owned`; `members` holds the refused first
+    /// pins too.
+    fn tags(
+        &self,
+        out: &mut [Commented],
+        members: &[usize],
+        owned: bool,
+        of_use: &[Option<usize>],
+    ) {
+        let site = |r: &Routed| &self.groups[r.group].group.site;
+        let has_place = |k: &usize| {
+            let site = site(&out[*k].0);
+            text_of(self.files, site.file).is_some_and(|text| site_edit::has_place(site, text))
+        };
+        let tags = members.iter().copied().filter(|&k| out[k].1.is_some());
+        let (tags, none): (Vec<usize>, Vec<usize>) = tags.partition(has_place);
+        self.refuse(out, &none);
+        let settled = |out: &[Commented], tags: &[usize]| {
+            let &first = tags.first().filter(|_| !owned)?;
+            let site = site(&out[first].0);
+            let splice = self.comment(site, out, of_use)?;
+            Some((first, splice.map(|s| (site.file, s))))
+        };
+        let mut all = settled(out, &tags);
+        let pin = |k: &usize| self.is_site(&out[*k].0);
+        let (pins, repins): (Vec<usize>, Vec<usize>) = tags.iter().partition(|k| pin(k));
+        let refused = members.iter().any(|k| pin(k) && out[*k].0.row.is_some());
+        if !pins.is_empty() && !repins.is_empty() && (refused || all.is_none()) {
+            self.refuse(out, &pins);
+            all = settled(out, &repins);
+        }
+        match all {
+            Some((first, splice)) => out[first].0.splices.extend(splice),
+            None => self.refuse(out, &tags),
+        }
+    }
+
+    /// `r` is a site group's (C1): a first pin, resolved anyway.
+    fn is_site(&self, r: &Routed) -> bool {
+        !self.groups[r.group].anyway.is_empty()
     }
 
     /// The splice of the comment on `site`'s line once `out` is written
@@ -1066,6 +1098,26 @@ mod tests {
         }
     }
 
+    /// D625, D626: a first pin that cannot join the line's list, or that
+    /// N2 drops with a refused one (an escaped token), stops no re-pin.
+    #[test]
+    fn first_pin_stops_no_repin() {
+        let bump = ("a:$V@", Is::Repin(Some("2.5.0")));
+        let new = ("b:$W", Is::First("3.0.0"));
+        let (r, out) = flow(&[bump, ("c:$W@", Is::Blocked), new], "  # 2.4.1, 2.9.0");
+        assert_all_written(&r[..1]);
+        assert_no_place(&r[2]);
+        let want = line("reg/a:$V@+, reg/c:$W@, reg/b:$W", "  # 2.5.0, 2.9.0");
+        assert_eq!(out, want);
+        let escaped = ("\\x61:$V", Is::Escaped("2.5.0"));
+        let (r, out) = flow(&[bump, escaped, new], "  # 2.4.1");
+        assert_all_written(&r[..1]);
+        assert_refused(&r[1], ReasonClass::Policy, ESCAPES);
+        assert_no_place(&r[2]);
+        assert!(out.contains(&format!("a:$V@{NEW}, ")), "{out}");
+        assert!(out.ends_with("reg.example.com/b:$W]  # 2.5.0"), "{out}");
+    }
+
     /// The first pins of `images` (the last one) are refused beside
     /// `comment`, the line unchanged.
     fn assert_first_refused(images: &[(&str, Is)], comment: &str) {
@@ -1198,6 +1250,8 @@ mod tests {
         Pin,
         /// Pinned first, anyway, with this tag.
         First(&'static str),
+        /// [`Is::First`] in double quotes.
+        Escaped(&'static str),
         /// Its value is not known in this run.
         Failed,
     }
@@ -1208,8 +1262,13 @@ mod tests {
     /// the list on a line of its own.
     fn flow(images: &[(&str, Is)], comment: &str) -> (Vec<Routed>, String) {
         let host = "reg.example.com/";
-        let token =
-            |(image, _): &(&str, Is)| format!("{host}{image}").replace('@', &format!("@{OLD}"));
+        let token = |(image, is): &(&str, Is)| {
+            let token = format!("{host}{image}").replace('@', &format!("@{OLD}"));
+            match is {
+                Is::Escaped(_) => format!("\"{token}\""),
+                _ => token,
+            }
+        };
         let tokens: Vec<String> = images.iter().map(token).collect();
         let close = if comment.ends_with(']') { "" } else { "]" };
         let text = format!(
@@ -1244,7 +1303,7 @@ mod tests {
                 Is::Blocked => (ordinary, Plan::unresolved(moved)),
                 Is::Repin(tag) => (ordinary, sha_plan(Status::Pinned, digest, NEW, tag)),
                 Is::Pin => (ordinary, first),
-                Is::First(tag) => (site_group_at(&p, k, Some(tag)), first),
+                Is::First(tag) | Is::Escaped(tag) => (site_group_at(&p, k, Some(tag)), first),
                 Is::Failed => {
                     p.uses[k].value = Err(Failed {
                         reason: moved,
