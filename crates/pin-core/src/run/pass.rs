@@ -33,6 +33,8 @@ mod dissolve;
 pub(crate) mod fake;
 mod follow;
 mod guard;
+#[allow(dead_code)] // build-up: V1e1d.T6
+mod line_record;
 mod merge;
 mod notes;
 mod post;

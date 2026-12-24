@@ -134,7 +134,7 @@ Acceptance:
   digest), `every_reader_with_a_digest_is_a_slot` (∀ use of the crate's fixtures with a digest: `reads_record` ⇒
   `record_slot(token)`). Stub: `false`. Planted: drop the `$` test → `record_slot_forms` red. Size ≈ 25.
   files: crates/pin-core/src/plugin.rs, crates/pin-core/src/run/pass/fake.rs, crates/pin-gitlab-ci/src/lib.rs · verify: TC plugin && TG record_slot && TG every_reader && OPT0 · check: `grep -q 'fn record_slot' crates/pin-core/src/plugin.rs` · depends: T4
-- [ ] V1e1d.T6: The line index (D623, D624; §F.4). New `run/pass/line_record.rs`: `Lines::new(p, project, files)`: per
+- [x] V1e1d.T6: The line index (D623, D624; §F.4). New `run/pass/line_record.rs`: `Lines::new(p, project, files)`: per
   (file, line of the token's end) the sorted, distinct starts of the slots and the record after the last slot;
   `recorded(site)`: one item → that item; `n ≥ 2` items → the item at the slot's rank iff `n` = the number of slots; else
   `None`. A list whose length does not match, or on a line without slots, is a **note**, no record (D624). Failed uses count too
