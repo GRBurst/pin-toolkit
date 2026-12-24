@@ -2,7 +2,9 @@
 //! §5.3, D641): never the working tree or the index (VD57). No type here
 //! names the git library (D642).
 
-#[cfg(all(feature = "local", any(test, feature = "test-support")))]
+#[cfg(feature = "local")]
+use std::cell::RefCell;
+#[cfg(feature = "local")]
 use std::collections::BTreeSet;
 #[cfg(feature = "local")]
 use std::path::{Path, PathBuf};
@@ -133,6 +135,8 @@ pub struct Repo {
     common: PathBuf,
     /// A partial clone: objects may be missing (D643).
     promisor: bool,
+    /// The objects that could not be decoded, or were others (D702).
+    broken: RefCell<BTreeSet<ObjectId>>,
 }
 
 /// Opens the checkout at `dir`: exactly the git dir [`git_dirs`] names (no
@@ -183,6 +187,7 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
         repo,
         common: dirs.common.unwrap_or(dirs.git_dir),
         promisor,
+        broken: RefCell::default(),
     })
 }
 
@@ -407,7 +412,7 @@ impl Repo {
         let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
         let objects = self.objects();
         self.blob_size(&objects, id, work)?;
-        let blob = genuine(&objects, id, work)?;
+        let blob = self.genuine(&objects, id, work)?;
         let text = std::str::from_utf8(&blob.data);
         text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
     }
@@ -548,7 +553,35 @@ impl Repo {
             work.bytes = LOOKUP_CAP;
             return Err(SPENT);
         }
-        genuine(objects, id, work)
+        self.genuine(objects, id, work)
+    }
+
+    /// The object `id`, decoded, if its bytes have this id: `gix` does not
+    /// check it, and another user can own the objects behind an alternate
+    /// (D664). Its buffer is paid for, which a delta base can make much larger
+    /// than the object; one that cannot be decoded costs the largest (D696),
+    /// and is not tried again (D702).
+    fn genuine<'r>(
+        &self,
+        objects: &'r gix::Repository,
+        id: ObjectId,
+        work: &mut Work,
+    ) -> Result<gix::Object<'r>, GitReadError> {
+        if self.broken.borrow().contains(&id) {
+            return Err(OPEN);
+        }
+        work.in_time()?;
+        let found = objects.find_object(id).ok();
+        let buffer = found.as_ref().map(|o| o.data.capacity() as u64);
+        work.pay(buffer.unwrap_or(DECODE_CAP));
+        let good = found.filter(|found| {
+            let data = gix::objs::Data::new(&found.data, found.kind, id.kind());
+            data.verify_checksum(&id).is_ok()
+        });
+        good.ok_or_else(|| {
+            self.broken.borrow_mut().insert(id);
+            OPEN
+        })
     }
 
     /// The size of the blob `id`, at most [`BLOB_CAP`].
@@ -585,26 +618,6 @@ impl Repo {
         }
         Ok((header.kind(), header.size()))
     }
-}
-
-/// The object `id`, decoded, if its bytes have this id: `gix` does not check
-/// it, and another user can own the objects behind an alternate (D664). Its
-/// buffer is paid for, which a delta base can make much larger than the
-/// object; one that cannot be decoded costs the largest (D696).
-#[cfg(feature = "local")]
-fn genuine<'r>(
-    objects: &'r gix::Repository,
-    id: ObjectId,
-    work: &mut Work,
-) -> Result<gix::Object<'r>, GitReadError> {
-    work.in_time()?;
-    let found = objects.find_object(id).map_err(|_| OPEN);
-    let buffer = found.as_ref().map(|o| o.data.capacity() as u64);
-    work.pay(buffer.unwrap_or(DECODE_CAP));
-    let found = found?;
-    let data = gix::objs::Data::new(&found.data, found.kind, id.kind());
-    data.verify_checksum(&id).map_err(|_| OPEN)?;
-    Ok(found)
 }
 
 /// `extensions.partialClone` is set, or a remote has `promisor = true`.
@@ -1965,6 +1978,34 @@ mod locate_tests {
         assert!(cost() < 5 * OBJECT_COST);
         f.cut_object(&trees[0]);
         assert!((DECODE_CAP..DECODE_CAP + 5 * OBJECT_COST).contains(&cost()));
+        cleanup(f);
+    }
+
+    /// D702 (security review 2, F3): an object that cannot be decoded, or is
+    /// another one, is tried and paid for once, however many files are looked
+    /// for below it: one damaged checkout leaves the count to the others.
+    #[test]
+    fn damaged_object_paid_once() {
+        let f = fixture("paid-once");
+        for (tag, most) in [("forged", 4 << 20), ("cut", 2 * DECODE_CAP)] {
+            // Folders of 1 MB: more than 20 lookups pay for the rest.
+            let [tree, other] = [tag, "other"].map(|name| {
+                let row = |n| [format!("100644 {name}{n:020}\0").as_bytes(), &[7; 20]].concat();
+                f.raw_object("tree", &(0..20_000).flat_map(row).collect::<Vec<_>>())
+            });
+            f.tag(tag, &f.commit_tree(&tree));
+            match tag {
+                "cut" => f.cut_object(&tree),
+                _ => f.forge_object(&tree, &other),
+            }
+            let r = open(f.root()).unwrap();
+            let mut used = 0;
+            for n in 0..20 {
+                let found = counted(&r, Some(tag), &format!("f{n}.yml"), &mut used);
+                assert_eq!(found, Err(OPEN), "{tag} {n}");
+            }
+            assert!(used < most, "{tag}: {used}");
+        }
         cleanup(f);
     }
 
