@@ -2379,6 +2379,46 @@ mod tests {
             assert_eq!(notes_warnings(&diag), (vec![note], vec![]));
         }
 
+        /// D652 (as D477 for a URL): what the includer's copy has is read from
+        /// it before the entry that serves the project's nested includes; only
+        /// what the copy does not have is asked of the entry's URL.
+        #[tokio::test]
+        async fn phase_nested_local_same_copy_beats_used_url() {
+            use crate::follow::{Slot, Source, SourceEntry};
+            let nested = "include: y.yml\ninclude: w.yml\n";
+            let lib = Checkout::new("beats-url", &[("x.yml", nested), ("y.yml", "lib: y\n")]);
+            let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+            let diag = Arc::default();
+            // The run file's entry names a host whose reads are not allowed:
+            // its include goes to the copy.
+            let project = ProjectPath::parse("a/b").expect("path");
+            let entry = |host: &str, layer| SourceEntry {
+                key: "a/b".into(),
+                layer,
+                source: Source::GitLab {
+                    host: host.into(),
+                    project: ProjectPath::parse("m/lib").expect("path"),
+                },
+            };
+            let mut env = ProjectEnv {
+                sources: Default::default(),
+                ..url_env()
+            };
+            env.gitlab_hosts.push(EVIL.into());
+            let (repo, trusted) = (entry(EVIL, "repository"), entry(MIRROR, "global"));
+            env.sources.insert(Slot::Repo, &project, repo);
+            env.sources.insert(Slot::Trusted, &project, trusted);
+            let env = with_copies(env, vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx2(&include, &url, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(rec(&f, &ext("x.yml")), Some(Ok(nested.into())));
+            assert_eq!(nested_rec(&f, &ext("y.yml")), Some(Ok("lib: y\n".into())));
+            assert_eq!(nested_rec(&f, &ext("w.yml")), Some(Ok("u: 1\n".into())));
+            assert!(paths(&include).await.is_empty());
+            assert_eq!(paths(&url).await, [files_api("m%2Flib", "w.yml")]);
+        }
+
         /// D652, D645: a file its includer's copy has but that is too large
         /// ends the route there: no other source.
         #[tokio::test]
