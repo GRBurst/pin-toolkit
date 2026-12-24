@@ -3,7 +3,6 @@
 //! names forwarded to other pipelines (VD19). Bounded (D366).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
-use std::ops::Range;
 use std::rc::Rc;
 
 use pin_core::origin::{Composed, DefId, Definition, FileId, Leaf, Occurrence, Site, Use};
@@ -76,8 +75,8 @@ const STOPPED: &str = "the occurrence scan stopped at its limit";
 /// short and read once, and an entry costs more than they do.
 const LONG_TEXT: usize = 256;
 
-/// The variable names in a text, by their place in it.
-type NamesIn = Rc<[Range<usize>]>;
+/// The variable names in a text, each once.
+type NamesIn = Rc<[Rc<str>]>;
 
 /// What the occurrence scan found so far (§F.9).
 pub(super) struct Scan {
@@ -96,7 +95,7 @@ pub(super) struct Scan {
     /// The names in the values of definitions (B3, review M3) and in long
     /// texts, by the address of the scalar, which its entry keeps alive.
     /// They depend on the text alone: what a name reads, and whether a
-    /// position is a read, is decided per visit (D704).
+    /// position is a read, is decided per visit (D704). Each costs a step.
     names: HashMap<*const Scalar, (Rc<Scalar>, NamesIn)>,
     /// R-3: `(value site, d, at, what)`, `settle` finds the definition of
     /// `d`'s name there. By id: every use adds one (D703).
@@ -223,12 +222,25 @@ impl Scan {
         }
     }
 
-    /// Where the variable names in the text of `s` are, found once per scalar:
-    /// aliases, `extends` and definitions share one (D704).
-    fn names_in(&mut self, s: &Rc<Scalar>) -> NamesIn {
-        let entry = self.names.entry(Rc::as_ptr(s));
-        let found = || (Rc::clone(s), var_names(&s.value).collect());
-        Rc::clone(&entry.or_insert_with(found).1)
+    /// The variable names in the text of `s`, found once per scalar: aliases,
+    /// `extends`, definitions and the lists that read them share one (D704).
+    /// Each name kept costs a step, so the cap bounds what the scan keeps;
+    /// `None` once it is reached.
+    fn names_in(&mut self, s: &Rc<Scalar>) -> Option<NamesIn> {
+        if let Some((_, names)) = self.names.get(&Rc::as_ptr(s)) {
+            return Some(Rc::clone(names));
+        }
+        let (mut seen, mut names) = (HashSet::new(), Vec::new());
+        for name in var_names(&s.value).filter(|name| seen.insert(*name)) {
+            if !self.tick() {
+                return None;
+            }
+            names.push(Rc::from(name));
+        }
+        let names = NamesIn::from(names);
+        let entry = (Rc::clone(s), Rc::clone(&names));
+        self.names.insert(Rc::as_ptr(s), entry);
+        Some(names)
     }
 
     /// B3: what each definition bound in `scope` reads there, once per scope
@@ -245,12 +257,14 @@ impl Scan {
                 self.cut = true;
                 return;
             }
-            let value = defs.value(f);
-            for name in self.names_in(value).iter() {
+            let Some(names) = self.names_in(defs.value(f)) else {
+                return;
+            };
+            for name in names.iter() {
                 if !self.tick() {
                     return;
                 }
-                if let Some(d) = read_by(scope, &value.value[name.clone()]) {
+                if let Some(d) = read_by(scope, name) {
                     self.reads.entry(f).or_default().insert(d);
                 }
             }
@@ -275,10 +289,10 @@ impl Scan {
     }
 }
 
-/// The variable names in `text` (`$NAME`, `${NAME}` and `%NAME%`), by place.
-fn var_names(text: &str) -> impl Iterator<Item = Range<usize>> {
+/// The variable names in `text` (`$NAME`, `${NAME}` and `%NAME%`), in order.
+fn var_names(text: &str) -> impl Iterator<Item = &str> {
     lex(text, true).into_iter().filter_map(|t| match t {
-        Tok::Var { name, .. } => Some(name),
+        Tok::Var { name, .. } => Some(&text[name]),
         _ => None,
     })
 }
@@ -346,12 +360,12 @@ impl Acc {
         }
         let names = match s.value.len() > LONG_TEXT {
             true => scan.names_in(s),
-            false => var_names(&s.value).collect(),
+            false => Some(var_names(&s.value).map(Rc::from).collect()),
         };
+        let Some(names) = names else { return };
         for name in names.iter() {
-            let name = Ref::Name(s.value[name.clone()].into());
             self.push(&Read {
-                what: name,
+                what: Ref::Name(Rc::clone(name)),
                 at: s.site.clone(),
             });
         }
@@ -1675,6 +1689,23 @@ mod tests {
                 out,
             );
         }
+    }
+
+    /// Security review 4, P1: of the names in a text each is kept once and
+    /// costs a step, so what the scan keeps ends at its cap.
+    #[test]
+    fn names_kept_of_a_text_are_paid_for() {
+        let kept = |text: &str| {
+            let s = setup(&format!("j: {{script: [\"{text}\"]}}\n"));
+            let mut out = Scan::with_cap(100);
+            s.scan(&mut out);
+            let kept: usize = out.names.values().map(|(_, names)| names.len()).sum();
+            (kept, out.cut())
+        };
+        assert_eq!(kept(&"$a".repeat(1000)), (1, false));
+        let many: String = (0..1000).map(|i| format!("$V{i}")).collect();
+        let (kept, cut) = kept(&many);
+        assert!(cut && kept <= 100, "{kept} names, cut: {cut}");
     }
 
     /// `(definition name, its line, occurrence line, what)`, sorted.

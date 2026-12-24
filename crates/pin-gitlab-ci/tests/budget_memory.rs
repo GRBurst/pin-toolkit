@@ -1030,6 +1030,15 @@ fn aliased_texts_are_not_copied_per_entry() {
     assert_eq!(copied(&rows), []);
 }
 
+/// Security review 4, P1: the lists that read one long text share its names.
+#[test]
+fn long_name_is_shared_by_the_lists_that_read_it() {
+    let _lock = serial();
+    let (name, lists) = ("v".repeat(TEXT), "[*f],".repeat(TIMES));
+    let text = format!(".f: &f \"${name}\"\nj: {{script: [{lists}]}}\n");
+    assert_eq!(copied(&[("lists", text)]), []);
+}
+
 /// D703: a value that reads many names is read outside a use: one occurrence
 /// per name, each with the reading variable's name.
 #[test]
