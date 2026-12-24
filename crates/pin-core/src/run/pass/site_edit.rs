@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::edit::Splice;
+use crate::edit::{Splice, tag_token};
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
@@ -84,16 +84,6 @@ pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splic
         true if rest.trim_start_matches([' ', '\t']) == format!("# {tag}") => Ok(None),
         true => Err(refuse()),
     }
-}
-
-/// The tag grammar `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (`oci/chart.rs`
-/// `tag_ok`, which the `oci` feature gates).
-pub(super) fn tag_token(s: &str) -> bool {
-    let mut b = s.bytes();
-    s.len() <= 128
-        && b.next()
-            .is_some_and(|f| f.is_ascii_alphanumeric() || f == b'_')
-        && b.all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'-'))
 }
 
 /// `@sha256:<64 lowercase hex>`, the only text a site pin writes (D78).

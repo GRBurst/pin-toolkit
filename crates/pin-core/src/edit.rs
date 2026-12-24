@@ -178,6 +178,52 @@ pub fn version_in(seg: &str) -> Option<std::ops::Range<usize>> {
     .then_some(r)
 }
 
+/// The tags a trailing comment records (D624); ranges relative to the
+/// segment [`record_in`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// The comment's body, first to last item.
+    pub body: std::ops::Range<usize>,
+    /// One range per tag, in order; never empty.
+    pub items: Vec<std::ops::Range<usize>>,
+}
+
+/// The record in `seg`, the bytes after a token up to its line end (D624):
+/// one version item ([`version_in`]), or two or more tag tokens separated
+/// by `,` and blanks; anything else is user text (`None`).
+pub fn record_in(seg: &str) -> Option<Record> {
+    if let Some(body) = version_in(seg) {
+        let items = vec![body.clone()];
+        return Some(Record { body, items });
+    }
+    let body = comment_body(seg)?;
+    let mut items = Vec::new();
+    let mut at = body.start;
+    for part in seg[body.clone()].split(',') {
+        #[cfg(test)]
+        crate::run::steps::tick();
+        let tag = part.trim_start_matches([' ', '\t']);
+        let start = at + (part.len() - tag.len());
+        let tag = tag.trim_end_matches([' ', '\t']);
+        if !tag_token(tag) {
+            return None;
+        }
+        items.push(start..start + tag.len());
+        at += part.len() + 1;
+    }
+    (items.len() > 1).then_some(Record { body, items })
+}
+
+/// The tag grammar `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (`oci/chart.rs`
+/// `tag_ok`, which the `oci` feature gates).
+pub(crate) fn tag_token(s: &str) -> bool {
+    let mut b = s.bytes();
+    s.len() <= 128
+        && b.next()
+            .is_some_and(|f| f.is_ascii_alphanumeric() || f == b'_')
+        && b.all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'-'))
+}
+
 /// `"  # {orig}"` at the end of `line` (M4b-2, G1 review M2): unlike
 /// [`trailing_comment`], also after an existing comment. `None` when the
 /// line does not exist or `token_end` is past its end.
@@ -195,6 +241,7 @@ pub fn comment_insert(
 mod tests {
     use super::*;
     use crate::oci::{ImageRef, splice_value};
+    use crate::run::steps;
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -385,6 +432,83 @@ mod tests {
             assert_eq!(got, ok.then_some(c), "{c:?}");
         }
         assert_eq!(version_comment("x\n", &LineIndex::new("x\n"), 0, 1), None);
+    }
+
+    /// The items [`record_in`] reads in `seg`.
+    fn items(seg: &str) -> Option<Vec<&str>> {
+        let r = record_in(seg)?;
+        Some(r.items.into_iter().map(|i| &seg[i]).collect())
+    }
+
+    /// D624: one version item, or a list of tag tokens; prose, an empty
+    /// item and a quoted one are user text.
+    #[test]
+    fn record_in_forms() {
+        let rows: &[(&str, Option<&[&str]>)] = &[
+            ("  # 3.12", Some(&["3.12"])),
+            ("  # 3.12, 3.13", Some(&["3.12", "3.13"])),
+            ("  # 3.12,3.13", Some(&["3.12", "3.13"])),
+            (", $B]\t#\ta ,\tb,  c  ", Some(&["a", "b", "c"])),
+            ("  # a, b # c", Some(&["c"])),
+            ("  # a,", None),
+            ("  # , a", None),
+            ("  # a,, b", None),
+            ("  # a b", None),
+            ("  # a, b c", None),
+            ("  # a, \"b\"", None),
+            ("  # a, b/c", None),
+            ("  #", None),
+            ("", None),
+        ];
+        for (seg, want) in rows {
+            assert_eq!(items(seg).as_deref(), *want, "{seg:?}");
+        }
+        let seg = "]  # 3.12, 3.13 ";
+        let body = record_in(seg).map(|r| &seg[r.body]);
+        assert_eq!(body, Some("3.12, 3.13"));
+    }
+
+    /// Guard: a record of one item is exactly the per-file version comment
+    /// (M4b-2), over the segments of both comment tables.
+    #[test]
+    fn record_in_single_is_version_in() {
+        let segs = [
+            "",
+            "  #",
+            "  # 1.0.0",
+            "  # keep this note",
+            "  # note  # 1.0.0",
+            "\t# v1",
+            "a#b",
+            " a#b",
+            "  # a#b",
+            "\"x#\" #c",
+            "  # 1.0.0   ",
+            "  # v1.2.3",
+            "  # main",
+            "  # feature/x",
+            "  # main, dev",
+            "  # main,dev",
+            "  # b\"}",
+            "  # a:b",
+            "  # ä",
+        ];
+        for seg in segs {
+            let one = record_in(seg).filter(|r| r.items.len() == 1);
+            let want = version_in(seg).map(|r| (r.clone(), vec![r]));
+            assert_eq!(one.map(|r| (r.body, r.items)), want, "{seg:?}");
+        }
+    }
+
+    /// One step per item of a long list.
+    #[test]
+    fn record_in_linear() {
+        const N: usize = 20_000;
+        let seg = format!("  # {}", vec!["1.0"; N].join(", "));
+        steps::budget(N);
+        let n = items(&seg).map(|i| i.len());
+        steps::budget(usize::MAX);
+        assert_eq!(n, Some(N));
     }
 
     #[test]

@@ -42,6 +42,8 @@ use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status, 
 use crate::secret::{Redacted, redact};
 
 mod pass;
+#[cfg(test)]
+pub(crate) use pass::steps;
 mod remote;
 pub(crate) use pass::plan;
 pub use pass::{PassIn, PassOut, Planned};

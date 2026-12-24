@@ -119,7 +119,7 @@ Acceptance:
   a context file's correct pin with a stale label gets no row (`kept` → `None`). RED (`stale.rs` tests):
   `relabel_is_no_stale_pin`, `context_relabel_has_no_row`. Planted: revert → both red. Size ≈ 6.
   files: crates/pin-core/src/run/pass/stale.rs · verify: TC stale && OPT0 · check: `grep -q 'fn relabel_is_no_stale_pin' crates/pin-core/src/run/pass/stale.rs` · depends: T2
-- [ ] V1e1d.T4: The record grammar (D624; §F.2). `edit.rs`: `Record { body, items }`, `record_in(seg)`: one version item
+- [x] V1e1d.T4: The record grammar (D624; §F.2). `edit.rs`: `Record { body, items }`, `record_in(seg)`: one version item
   (exactly `version_in`) or ≥ 2 tag tokens separated by `,` and blanks; `tag_token` moves here from `site_edit.rs` (re-used
   there). `version_in` is untouched, so the per-file rule (M4b-2) still takes no list. RED (`edit.rs` tests):
   `record_in_forms` (table: `3.12`; `3.12, 3.13`; `3.12,3.13`; `a, b, c`; none for `a,`, `, a`, `a b`, `a, b c`, `a, "b"`,

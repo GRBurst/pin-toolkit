@@ -15,7 +15,7 @@ use std::task::Poll;
 
 use tokio::sync::Semaphore;
 
-use crate::edit::Splice;
+use crate::edit::{Splice, tag_token};
 use crate::files::{Followed, ProjectFile};
 use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
@@ -386,7 +386,7 @@ async fn resolve<P: Plugin>(
             let reads = p.reads_record(u, x);
             let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
             // D439: the composed tag, echoed only as one tag token (D78).
-            let composed = p.composed_tag(x).filter(|t| site_edit::tag_token(t));
+            let composed = p.composed_tag(x).filter(|t| tag_token(t));
             let read = |plan: &Plan| {
                 let held = stale::replaced_pin(u, plan);
                 on_line.map(|(at, r)| (at, r, held, composed.clone()))
