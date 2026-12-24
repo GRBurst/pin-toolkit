@@ -217,6 +217,15 @@ impl Repo {
         fs::remove_file(self.git_dir().join("objects").join(dir).join(file)).unwrap();
     }
 
+    /// Puts the loose object `other` in the place of `id`, which it is not.
+    pub fn forge_object(&self, id: &str, other: &str) {
+        let file = |id: &str| self.git_dir().join("objects").join(&id[..2]).join(&id[2..]);
+        let bytes = fs::read(file(other)).unwrap();
+        let _ = fs::remove_file(file(id));
+        fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        fs::write(file(id), bytes).unwrap();
+    }
+
     /// A multi-pack index that finds these `(id, offset)`, ids in order, in
     /// `pack` (its file name with `.idx`, from the folder of the packs).
     pub fn multi_pack_index(&self, pack: &str, objects: &[(&str, u32)]) {

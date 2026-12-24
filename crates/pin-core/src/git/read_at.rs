@@ -122,7 +122,7 @@ pub struct Repo {
 /// upward search, `dir` itself is never taken for a git dir). Whose it is, is
 /// the caller's to check first (D648). Isolated: only the repository's own
 /// config is read, no include, environment, user or system file. Replace refs
-/// are off, so an id names the object that is read (D664); an object larger
+/// are off, and what is read has the id asked for (D664); an object larger
 /// than [`TREE_CAP`] is not allocated (D663); packs are found by their own
 /// indices only (D699). Before `gix` reads anything, the
 /// `FIXED_FILES` and the alternates are checked, and the config for
@@ -278,7 +278,7 @@ pub fn blob(r: &Repo, l: &Located) -> Result<Arc<str>, GitReadError> {
     let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
     let objects = r.repo.to_thread_local();
     r.blob_size(&objects, id)?;
-    let blob = objects.find_blob(id).map_err(|_| OPEN)?;
+    let blob = genuine(&objects, id)?;
     let text = std::str::from_utf8(&blob.data);
     text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
 }
@@ -443,7 +443,7 @@ impl Repo {
             return Err(SPENT);
         }
         *used += size;
-        objects.find_object(id).map_err(|_| OPEN)
+        genuine(objects, id)
     }
 
     /// The size of the blob `id`, at most [`BLOB_CAP`].
@@ -462,6 +462,16 @@ impl Repo {
         let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor });
         header.map(|h| (h.kind(), h.size())).ok_or(lacks)
     }
+}
+
+/// The object `id`, decoded, if its bytes have this id. `gix` does not check
+/// it, and another user can own the objects behind an alternate (D664).
+#[cfg(feature = "local")]
+fn genuine(objects: &gix::Repository, id: ObjectId) -> Result<gix::Object<'_>, GitReadError> {
+    let found = objects.find_object(id).map_err(|_| OPEN)?;
+    let data = gix::objs::Data::new(&found.data, found.kind, id.kind());
+    data.verify_checksum(&id).map_err(|_| OPEN)?;
+    Ok(found)
 }
 
 /// `extensions.partialClone` is set, or a remote has `promisor = true`.
@@ -1470,6 +1480,42 @@ mod locate_tests {
                 assert_eq!(at_in_time(f.root(), "v1"), lacks(false), "{behind}");
             }
             cleanup(f);
+        }
+    }
+
+    /// Security review 1, L2 (D664): an object with another one's bytes is
+    /// refused, whichever of the four it is, in the checkout's own objects and
+    /// in another one's (`git clone --reference`).
+    #[test]
+    fn forged_object_refused() {
+        for behind in [false, true] {
+            for what in ["tag", "commit", "tree", "blob"] {
+                let f = fixture(&format!("forged-{what}-{behind}"));
+                let (chain, _) = alternates_chain(&f, 1);
+                let holder = if behind { &chain[0] } else { &f };
+                let chain_of = |text: &str| {
+                    let blob = holder.blob(text);
+                    let tree = holder.tree(&[(FILE, Mode::File, &blob)]);
+                    let commit = holder.commit_tree(&tree);
+                    let tag = holder.annotated_tag(&text[..1], &commit);
+                    [
+                        ("tag", tag),
+                        ("commit", commit),
+                        ("tree", tree),
+                        ("blob", blob),
+                    ]
+                };
+                let (good, bad) = (chain_of("good: 1\n"), chain_of("bad: 2\n"));
+                f.tag("v1", &good[0].1);
+                assert_eq!(&*read_v1(f.root()).unwrap().1, "good: 1\n");
+                let id = |of: &[(&str, String); 4]| {
+                    let found = of.iter().find(|(kind, _)| *kind == what);
+                    found.unwrap().1.clone()
+                };
+                holder.forge_object(&id(&good), &id(&bad));
+                assert_eq!(read_v1(f.root()), Err(OPEN), "{what} {behind}");
+                cleanup(f);
+            }
         }
     }
 
