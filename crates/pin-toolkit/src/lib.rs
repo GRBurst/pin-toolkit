@@ -518,7 +518,7 @@ async fn run_mode(
                 &run_copies,
                 &group_scan,
                 group_dirs,
-                &run_cfg.trusted_groups,
+                run_cfg.listed_groups(),
                 &eff.sources,
                 run_cfg.home.as_deref(),
             ),

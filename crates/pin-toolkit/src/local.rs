@@ -113,8 +113,9 @@ pub(crate) fn owned(p: &Process, dir: &Path) -> bool {
         && matches!(git_dirs(dir, trusted), Ok(_) | Err(NoGitDirs::Missing))
 }
 
-/// Whether `dir` (canonical) lies directly in a `listed` folder, one of the
-/// run's canonical `trusted-groups` (D609): there a checkout may be anyone's.
+/// Whether `dir` (canonical) lies directly in a `listed` folder, one of
+/// [`config::RunConfig::listed_groups`] (D609): there a checkout may be
+/// anyone's.
 pub(crate) fn listed_child(dir: &Path, listed: &[PathBuf]) -> bool {
     dir.parent()
         .is_some_and(|parent| listed.iter().any(|l| l == parent))
@@ -186,8 +187,8 @@ fn entry_verdict(
 /// The local copies of one project's run (D651): the verdicts on its
 /// trusted `sources` paths (a repository's name none, S27), the run's
 /// repositories, then the children of its `group_dirs`, innermost first;
-/// `listed` are the run's `trusted-groups` folders, `home` the canonical
-/// `$HOME`.
+/// `listed` are the run's [`config::RunConfig::listed_groups`], `home` the
+/// canonical `$HOME`.
 pub(crate) fn copies(
     p: &Process,
     run: &RunCandidates,

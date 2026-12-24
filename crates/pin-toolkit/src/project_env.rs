@@ -598,7 +598,7 @@ mod tests {
                 &local::run_candidates(&p, std::slice::from_ref(&p.cwd)),
                 &GroupScan::new(&diag),
                 &loaded.group_dirs,
-                &run_cfg.trusted_groups,
+                run_cfg.listed_groups(),
                 &loaded.eff.sources,
                 run_cfg.home.as_deref(),
             ),

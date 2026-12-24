@@ -1586,8 +1586,9 @@ pub struct RunConfig {
     pub ignored_gitlab_host: Option<String>,
     /// See [`Loaded::global`].
     pub source: GlobalSource,
-    /// `trusted-groups`, canonical (P §6.1, D519).
-    pub trusted_groups: Vec<PathBuf>,
+    /// `trusted-groups`, canonical (P §6.1, D519), also where they do not
+    /// count: see [`RunConfig::listed_groups`].
+    trusted_groups: Vec<PathBuf>,
     /// The canonical `$HOME` groups lie below (D538: never `/`).
     pub home: Option<PathBuf>,
     /// `pin_core::ci::is_ci` of the run's env.
@@ -1605,6 +1606,16 @@ impl RunConfig {
             .cloned()
             .collect();
         Effective::fold(&layers)
+    }
+
+    /// The `trusted-groups` folders that count in this run (PD33): there a
+    /// checkout may be anyone's (D648).
+    pub fn listed_groups(&self) -> &[PathBuf] {
+        let opt_in = self.eff().group_config_in_ci;
+        match group::counts(self.ci, self.source.named(), opt_in) {
+            true => &self.trusted_groups,
+            false => &[],
+        }
     }
 
     /// Where the run's `repo-remote-reads.mode` comes from (D250: CLI >

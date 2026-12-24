@@ -51,6 +51,8 @@ struct Scene {
     _dir: Scratch,
     /// Whose each file is; the user's own by default.
     owner: Option<fn(&Path) -> Owner>,
+    /// `CI` of the run; none by default.
+    ci: &'static str,
 }
 
 impl Scene {
@@ -61,6 +63,7 @@ impl Scene {
             home,
             _dir: dir,
             owner: None,
+            ci: "",
         }
     }
 
@@ -96,7 +99,7 @@ impl Scene {
     async fn run(&self, cwd: &str, flags: &[&str]) -> Run {
         let argv = ["pin-toolkit", "-v", "--gitlab-host", "gitlab.example.com"];
         let argv = [&argv, flags].concat();
-        let vars = home_env(&self.home, "");
+        let vars = home_env(&self.home, self.ci);
         let vars: Vec<_> = vars.iter().map(|(k, v)| (&**k, &**v)).collect();
         let server = MockServer::start().await;
         let any = Mock::given(wiremock::matchers::any());
@@ -267,6 +270,36 @@ async fn foreign_child_of_listed_folder_read() {
         assert_eq!(read_notes(&run), note, "{stderr}");
         assert!(!stderr.contains("another user"), "{stderr}");
     }
+}
+
+/// PD33, D606: in CI a `trusted-groups` folder counts only with
+/// `group-config-in-ci`; without it the checkout of another user in one is as
+/// foreign as anywhere, also under a named global config.
+#[tokio::test]
+async fn ci_foreign_child_not_read_without_opt_in() {
+    let (mut s, commit) = s21("ci-foreign");
+    s.owner = Some(lib_is_foreign);
+    s.ci = "true";
+    let global = s.home.join(".config/pin-toolkit/config.toml");
+    let flags = ["--global-config", global.to_str().unwrap()];
+    let foreign = "local copy lib is owned by another user";
+    let warning = format!("pin-toolkit: warning: {foreign}; it is not read\n");
+
+    s.trust_group("");
+    let run = s.run("g", &flags).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    assert!(stderr.contains(&warning), "{stderr}");
+    let why = format!("({foreign}; api-includes = false)");
+    assert!(stdout.contains(&why), "{stdout}");
+    assert_eq!(read_notes(&run), "");
+
+    s.trust_group("group-config-in-ci = true\n");
+    let run = s.run("g", &flags).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    assert!(stdout.contains(&s21_row("app/.gitlab-ci.yml")), "{stdout}");
+    let note = read_note("teama/ci-lib:build.yml", "the local copy lib", &commit);
+    assert_eq!(read_notes(&run), note, "{stderr}");
+    assert!(!stderr.contains("another user"), "{stderr}");
 }
 
 /// The scene of an app whose library includes a file of its own with a
