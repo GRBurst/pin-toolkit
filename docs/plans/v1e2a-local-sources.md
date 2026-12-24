@@ -347,7 +347,7 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
      its text missed it; main 2026-12-23): `notes.len()` is 1, not 2, and the warnings hold `sources entry c/d
      (repository config): not a checkout of c/d`; the comparison over three orders stays.
   files: crates/pin-core/src/{follow.rs,run.rs,run/pass/follow.rs}, crates/pin-toolkit/tests/{sources_config.rs,group_config.rs,sources_guard.rs,anyway_residuals.rs} · verify: TC route_ && TT '' && OPT0 · check: `! grep -rq 'LOCAL_LATER\|not read in this version' crates` · depends: T16
-- [ ] V1e2a.T18: Route sources (2) and (3) (D651; VD39, VD49, S41). After source (1), `env.local.candidates(want host,
+- [x] V1e2a.T18: Route sources (2) and (3) (D651; VD39, VD49, S41). After source (1), `env.local.candidates(want host,
   want project)`: a `foreign` candidate → one `trust` warning per directory (`foreign_copy(shown)`) and `<local>` if it
   is the first miss; else `locate`: hit → `Read::Local`, miss → `<local>` (first only) and the next candidate; then (4)
   `admit`. RED: `route_run_repo_before_group`, `route_candidate_other_host_skipped`, `route_foreign_candidate_warns_next`,

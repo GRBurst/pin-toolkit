@@ -3,7 +3,7 @@
 //! why a file is not read ([`NotRead`]) and the user-visible texts of the
 //! follow phase (§F.6 of the V1e-1a plan). Generic: no GitLab words.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::diag::WarnClass;
@@ -446,7 +446,9 @@ fn admit_on(env: &ProjectEnv, e: &External, on: bool, off: &str) -> Result<Admit
 /// through the local ones before the API is asked for any.
 #[derive(Clone, Copy)]
 pub(crate) enum Pass<'a> {
-    /// The `sources` entry; its URL, if used, decides here (D651).
+    /// The `sources` entry (its URL, if used, decides), then the copies found
+    /// without one: the run's repositories, the group folders' checkouts
+    /// (D651).
     Local,
     /// The API, after the miss `local` (the `<local>` of a reason, D654).
     Api {
@@ -494,10 +496,10 @@ pub(crate) fn route(
         (
             Pass::Local,
             External::Project {
+                host,
                 project,
                 git_ref,
                 file,
-                ..
             },
         ) => {
             let at = (git_ref.as_deref(), file.as_str());
@@ -507,6 +509,7 @@ pub(crate) fn route(
                     Source::Local { .. } => r.try_path(loc, entry, env.local.entry(project), at),
                 }
             }
+            r.try_found(loc, env.local.candidates(host, project), at);
         }
     }
     r
@@ -572,6 +575,30 @@ impl Routed {
             Some(Err(LocalRefusal::NotCheckout)) | None => {
                 let text = entry_not_checkout(entry);
                 self.warns.push((WarnClass::Follow, text));
+            }
+        }
+    }
+
+    /// The copies `found` without an entry, in source order, until the route
+    /// ends; a folder found twice is tried once. Another user's is not looked
+    /// into, a warning (D648).
+    fn try_found<'a>(
+        &mut self,
+        loc: &dyn Locate,
+        found: impl Iterator<Item = &'a LocalCopy>,
+        at: RefFile<'_>,
+    ) {
+        let mut tried = BTreeSet::new();
+        for c in found.filter(|c| tried.insert(&c.dir)) {
+            if self.read.is_some() {
+                return;
+            }
+            let name = LocalAt::Copy(c);
+            if c.foreign {
+                self.warns.push((WarnClass::Trust, foreign_copy(&c.shown)));
+                self.missed(name, LocalWhy::Foreign);
+            } else {
+                self.try_copy(loc, name, c, at);
             }
         }
     }
@@ -796,6 +823,12 @@ pub fn local_miss(at: LocalAt<'_>, why: LocalWhy<'_>) -> String {
         LocalWhy::Foreign => "is owned by another user".into(),
     };
     format!("{copy} {why}")
+}
+
+/// D648, a `trust` warning: `local copy <dir> is owned by another user; it
+/// is not read`.
+pub fn foreign_copy(shown: &str) -> String {
+    format!("local copy {shown} is owned by another user; it is not read")
 }
 
 /// Row 91 without `no local copy`: remote reads to `h` are not allowed.
@@ -1483,10 +1516,10 @@ mod tests {
         env.sources
             .insert(Slot::Trusted, &key, local_entry("teamA/lib", "global"));
         env.local.set_entry(&key, Ok(lib_copy()));
-        let copies = Copies {
-            answers: vec![("/w/lib", Ok(located()))],
-            ..Copies::default()
-        };
+        for kind in [LocalKind::Run, LocalKind::Group] {
+            env.local.push_auto(copy(kind, "lib", PRIMARY, "teama/lib"));
+        }
+        let copies = having(&["/w/lib"]);
         let via = |in_followed_file| {
             let e = on(PRIMARY, "teama/lib");
             let r = super::route(&env, &copies, &e, in_followed_file, Pass::Local);
@@ -1502,13 +1535,186 @@ mod tests {
     /// next source.
     #[test]
     fn route_url_off_then_copies() {
-        let env = ProjectEnv {
+        let mut env = ProjectEnv {
             api_sources: false,
             ..url_env(lib_entry())
         };
-        let r = local_pass(&env, &Copies::default(), &on(PRIMARY, "teama/lib"));
+        let w = on(PRIMARY, "teama/lib");
+        let r = local_pass(&env, &having(&["/w/run"]), &w);
         assert_eq!(r.note, Some(not_used(&lib_entry(), SOURCES_OFF)));
         assert_eq!((r.read, r.used, r.first_miss), (None, None, None));
+        env.local
+            .push_auto(copy(LocalKind::Run, "run", PRIMARY, "teama/lib"));
+        let r = local_pass(&env, &having(&["/w/run"]), &w);
+        assert_eq!(r.note, Some(not_used(&lib_entry(), SOURCES_OFF)));
+        assert_eq!(read_from(&r), Some("run"));
+        assert_eq!(r.used, None);
+    }
+
+    /// Copies that all have the file, in these folders.
+    fn having(dirs: &[&'static str]) -> Copies {
+        Copies {
+            answers: dirs.iter().map(|dir| (*dir, Ok(located()))).collect(),
+            ..Copies::default()
+        }
+    }
+
+    /// The name of the copy a route reads from.
+    fn read_from(r: &Routed) -> Option<&str> {
+        let local = matches!(r.read, Some(Ok((_, Via::Local))));
+        assert_eq!(local, r.local.is_some());
+        r.local.as_ref().map(|(c, _)| c.shown.as_str())
+    }
+
+    /// Every switch off, and these copies of `teama/lib` on the primary.
+    fn copies_env(copies: &[(LocalKind, &str)]) -> ProjectEnv {
+        let mut env = ProjectEnv {
+            gitlab_primary: PRIMARY.into(),
+            ..ProjectEnv::default()
+        };
+        for (kind, dir) in copies {
+            env.local.push_auto(copy(*kind, dir, PRIMARY, "teama/lib"));
+        }
+        env
+    }
+
+    /// VD39, D651: a repository of the run before one of a group folder; the
+    /// next is asked only when the one before does not have the file, and
+    /// the first miss is kept.
+    #[test]
+    fn route_run_repo_before_group() {
+        let env = copies_env(&[(LocalKind::Group, "group"), (LocalKind::Run, "run")]);
+        let w = on(PRIMARY, "teama/lib");
+        let copies = having(&["/w/run", "/w/group"]);
+        let r = local_pass(&env, &copies, &w);
+        assert_eq!((read_from(&r), &r.first_miss), (Some("run"), &None));
+        assert_eq!(copies.asked.take(), ["/w/run v1 ci/a.yml"]);
+
+        let copies = having(&["/w/group"]);
+        let r = local_pass(&env, &copies, &w);
+        let miss = Some("local copy run has no v1".to_owned());
+        assert_eq!((read_from(&r), &r.first_miss), (Some("group"), &miss));
+        assert_eq!(copies.asked.take().len(), 2);
+
+        let r = local_pass(&env, &Copies::default(), &w);
+        assert_eq!((r.read, r.first_miss), (None, miss));
+        assert_eq!((r.note, r.warns), (None, vec![]));
+    }
+
+    /// VD48: a copy serves only the host the want names, and only its own
+    /// project; it is not even a miss.
+    #[test]
+    fn route_candidate_other_host_skipped() {
+        let env = copies_env(&[(LocalKind::Run, "run"), (LocalKind::Group, "group")]);
+        let copies = having(&["/w/run", "/w/group"]);
+        for w in [on("other.example", "teama/lib"), on(PRIMARY, "teama/lib2")] {
+            let r = local_pass(&env, &copies, &w);
+            assert_eq!((r.read, r.first_miss), (None, None), "{w:?}");
+        }
+        assert_eq!(copies.asked.take(), Vec::<String>::new());
+        let r = local_pass(&env, &copies, &on(PRIMARY, "TeamA/Lib"));
+        assert_eq!(read_from(&r), Some("run"));
+    }
+
+    /// S41, D648: another user's checkout is not looked into, gives one
+    /// `trust` warning, though it is found twice, and is a copy that was
+    /// tried; the next one serves the want.
+    #[test]
+    fn route_foreign_candidate_warns_next() {
+        let mut env = copies_env(&[(LocalKind::Group, "own")]);
+        for kind in [LocalKind::Run, LocalKind::Group] {
+            env.local.push_auto(LocalCopy {
+                foreign: true,
+                ..copy(kind, "theirs", PRIMARY, "teama/lib")
+            });
+        }
+        let w = on(PRIMARY, "teama/lib");
+        let miss = Some("local copy theirs is owned by another user".to_owned());
+        let warning = (WarnClass::Trust, foreign_copy("theirs"));
+        for (has, from) in [(vec!["/w/theirs", "/w/own"], Some("own")), (vec![], None)] {
+            let copies = having(&has);
+            let r = local_pass(&env, &copies, &w);
+            assert_eq!((read_from(&r), &r.first_miss), (from, &miss));
+            assert_eq!(r.warns, std::slice::from_ref(&warning));
+            assert_eq!(copies.asked.take(), ["/w/own v1 ci/a.yml"]);
+        }
+    }
+
+    /// VD49, VD66: a listed folder's checkout is read with no switch on, for
+    /// a want of a run file and of a followed file; the address read is its
+    /// origin. One folder found twice is asked once.
+    #[test]
+    fn route_listed_child_read() {
+        let env = copies_env(&[(LocalKind::Run, "lib"), (LocalKind::Group, "lib")]);
+        let e = on("GitLab.Example.com:443", "TEAMA/lib");
+        for in_followed_file in [false, true] {
+            let r = super::route(
+                &env,
+                &having(&["/w/lib"]),
+                &e,
+                in_followed_file,
+                Pass::Local,
+            );
+            assert_eq!(read_from(&r), Some("lib"));
+            let read = r.read.expect("decided").expect("read").0.external();
+            let want = project(PRIMARY, "teama/lib", Some("v1"), "ci/a.yml");
+            assert_eq!(read, want);
+        }
+        let copies = Copies::default();
+        assert_eq!(local_pass(&env, &copies, &e).read, None);
+        assert_eq!(copies.asked.take().len(), 1);
+    }
+
+    /// Property (D651): with `api-includes` on and the API allowed, a want
+    /// is read from the first own copy that has the file, whatever the entry
+    /// that did not serve it and the copies before that one.
+    #[test]
+    fn route_local_hit_never_api() {
+        let kinds = [LocalKind::Run, LocalKind::Run, LocalKind::Group];
+        let dirs = ["r1", "r2", "g1"];
+        let full = ["/w/r1", "/w/r2", "/w/g1"];
+        let entries = [
+            None,
+            Some((lib_entry(), None)),
+            Some((local_entry("teamA/lib", "global"), None)),
+            Some((
+                local_entry("teamA/lib", "global"),
+                Some(Err(LocalRefusal::Foreign)),
+            )),
+            Some((local_entry("teamA/lib", "global"), Some(Ok(lib_copy())))),
+        ];
+        // Each copy has the file (0), does not (1), or has it and is another
+        // user's (2).
+        for (n, entry) in entries.iter().enumerate() {
+            for states in 0..27usize {
+                let state = |i: u32| states / 3usize.pow(i) % 3;
+                let mut env = env();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    env.local.push_auto(LocalCopy {
+                        foreign: state(i as u32) == 2,
+                        ..copy(kind, dirs[i], PRIMARY, "teama/lib")
+                    });
+                }
+                if let Some((entry, verdict)) = entry {
+                    let key = path("teama/lib");
+                    env.sources.insert(Slot::Trusted, &key, entry.clone());
+                    if let Some(v) = verdict {
+                        env.local.set_entry(&key, v.clone());
+                    }
+                }
+                let first = (0..3).find(|i| state(*i as u32) == 0);
+                let has = (0..3).filter(|i| state(*i as u32) != 1).map(|i| full[i]);
+                let copies = having(&has.collect::<Vec<_>>());
+                let w = on(PRIMARY, "teama/lib");
+                assert!(admit(&env, &w).is_ok(), "the API would serve it");
+                for in_followed_file in [false, true] {
+                    let r = super::route(&env, &copies, &w, in_followed_file, Pass::Local);
+                    let want = first.map(|i| dirs[i]);
+                    assert_eq!(read_from(&r), want, "{n} {states}");
+                    assert_eq!(r.read.is_some(), want.is_some(), "{n} {states}");
+                }
+            }
+        }
     }
 
     /// D477: same source = the host (`host_key`), the project (ASCII
@@ -1640,6 +1846,10 @@ mod tests {
         assert_eq!(
             entry_foreign(&e),
             "sources entry teamA/ci-lib (group config): owned by another user"
+        );
+        assert_eq!(
+            foreign_copy("../lib"),
+            "local copy ../lib is owned by another user; it is not read"
         );
     }
 
