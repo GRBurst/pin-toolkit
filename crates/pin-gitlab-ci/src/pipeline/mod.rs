@@ -38,7 +38,7 @@ use merge::{Shadowed, merge_pipeline};
 use occur::{Child, Scan};
 use roots::{edges, primary_roots};
 use structure::{
-    KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
+    KEYWORDS, apply_default, child_paths, extend_all, first_broken, forwards_variables, jobs,
     resolve_reached, trigger_paths, trigger_project,
 };
 use uses::{declared_images, file_targets, job_targets};
@@ -234,7 +234,7 @@ struct Started {
 /// The scopes are built over a throwaway `Defs`, so `uses_of` keeps its ids.
 fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> Started {
     let mut out = Started::default();
-    if children(&built.cfg).is_empty() {
+    if child_paths(&built.cfg).next().is_none() {
         return out;
     }
     let (mut defs, mut lists) = (Defs::default(), ListMemo::default());
@@ -244,16 +244,18 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
     };
     let global = global_bindings(&built.cfg, &mut defs, &ctx);
     for (name, job) in jobs(&built.cfg) {
-        let paths = trigger_paths(job);
-        if paths.is_empty() {
+        let mut paths = trigger_paths(job).peekable();
+        if paths.peek().is_none() {
             continue;
         }
         #[cfg(test)]
         value::steps::tick();
         let written = written_of(built, name);
         let scope = job_scope(name, written, job, &global, &mut defs, &ctx, &mut lists);
-        for path in paths {
-            let Child::Read(rel) = child_of_path(&path, &scope, &defs, computed, files) else {
+        // D703: an alias repeats a path for a few bytes; it names one child.
+        let mut seen = HashSet::new();
+        for path in paths.filter(|p| seen.insert(Rc::as_ptr(p))) {
+            let Child::Read(rel) = child_of_path(path, &scope, &defs, computed, files) else {
                 continue;
             };
             if forwards_variables(job) {
@@ -285,7 +287,7 @@ fn trigger_child(
     computed: &Computed,
     files: &dyn ProjectFiles,
 ) -> Child {
-    if let Some(path) = trigger_paths(job).first() {
+    if let Some(path) = trigger_paths(job).next() {
         return child_of_path(path, scope, defs, computed, files);
     }
     match trigger_project(job) {

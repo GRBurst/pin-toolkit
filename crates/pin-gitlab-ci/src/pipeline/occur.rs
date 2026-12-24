@@ -1024,7 +1024,7 @@ impl<'a> Unmatched<'a> {
     fn keys(
         &self,
         b: &'a Built,
-        (n, job): (&str, &Map),
+        (n, job): (&'a str, &Map),
         sc: &Scope,
         ls: &mut Lists,
         out: &mut Scan,
@@ -1039,7 +1039,7 @@ impl<'a> Unmatched<'a> {
         // the next map that has it, not added, gives the hidden value.
         let (mut open, mut seen): (Vec<(&str, &str)>, _) = (Vec::new(), HashSet::new());
         for (top, m, via) in self.chain(&b.pre, n, out) {
-            let added = self.added.get(top.as_str()).map_or(&[][..], Vec::as_slice);
+            let added = self.added.get(top).map_or(&[][..], Vec::as_slice);
             for (k, v) in m.iter() {
                 // R-3x: every key of a map an added `extends:` reaches is added.
                 let keyed = via.filter(|_| k != "variables").map(|r| (k, r));
@@ -1070,7 +1070,7 @@ impl<'a> Unmatched<'a> {
     fn inherit(
         &self,
         b: &Built,
-        (n, job): (&str, &Map),
+        (n, job): (&'a str, &Map),
         sc: &Scope,
         ls: &mut Lists,
         out: &mut Scan,
@@ -1131,7 +1131,7 @@ impl<'a> Unmatched<'a> {
     fn job(
         &self,
         built: &'a Built,
-        (job, map): (&str, &Map),
+        (job, map): (&'a str, &Map),
         sc: &Scope,
         defs: &Defs,
         out: &mut Scan,
@@ -1207,15 +1207,13 @@ impl<'a> Unmatched<'a> {
     /// nearest first: the job, then each base, the last first, with its own
     /// chain; once each. A map reached through an `extends:` that a
     /// conditionally included file adds carries that file's rel (R-3x).
-    fn chain(&self, pre: &'a Map, job: &str, out: &mut Scan) -> Vec<Link<'a>> {
-        let (mut todo, mut seen, mut maps) =
-            (vec![(job.to_string(), None)], HashSet::new(), Vec::new());
+    fn chain(&self, pre: &'a Map, job: &'a str, out: &mut Scan) -> Vec<Link<'a>> {
+        let (mut todo, mut seen, mut maps) = (vec![(job, None)], HashSet::new(), Vec::new());
         while let Some((k, via)) = todo.pop() {
-            let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k.clone()))
-            else {
+            let Some(Value::Map(m)) = pre.get(k).filter(|_| out.tick() && seen.insert(k)) else {
                 continue;
             };
-            let added = self.added.get(k.as_str()).map_or(&[][..], Vec::as_slice);
+            let added = self.added.get(k).map_or(&[][..], Vec::as_slice);
             let extends = added.iter().find(|(a, _)| *a == "extends");
             let next = via.or(extends.map(|(_, rel)| *rel));
             let names = bases(m).and_then(Result::ok).unwrap_or_default();
@@ -1259,7 +1257,7 @@ fn takes_default(job: &Map, key: &str) -> bool {
 
 /// A map of a job's `extends` chain: its name, the map, and the rel of the
 /// conditionally included file whose added `extends:` reaches it (R-3x).
-type Link<'p> = (String, &'p Map, Option<&'p str>);
+type Link<'p> = (&'p str, &'p Map, Option<&'p str>);
 
 /// The names of the keys of a job (or of `default:`), once per key: every
 /// string scalar except the target positions, `variables:` and `extends`.

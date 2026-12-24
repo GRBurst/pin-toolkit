@@ -17,7 +17,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-use pin_core::files::{MemFiles, ProjectFiles};
+use pin_core::files::{Followed, MemFiles, ProjectFiles};
+use pin_core::follow::External;
 use pin_core::git::Remote;
 use pin_core::origin::{Exceeded, Project};
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
@@ -128,7 +129,7 @@ fn env(cap: usize) -> ProjectEnv {
     }
 }
 
-fn project(files: &MemFiles, cap: usize) -> Project<PinTarget> {
+fn project(files: &dyn ProjectFiles, cap: usize) -> Project<PinTarget> {
     let sel = Selection::from(KindSet::defaults(&KINDS));
     GitlabCi
         .project(files, &env(cap), &sel)
@@ -921,6 +922,82 @@ fn env_units_cap_the_model() {
     };
     let default = GitlabCi.project(&files, &unset, &sel).expect("a model");
     assert!(default.exceeded.is_none());
+}
+
+// ---- texts a list repeats in a few bytes (D703) ----
+
+/// The length of a text that an alias repeats, and how often.
+const TEXT: usize = 64 << 10;
+const TIMES: usize = 100;
+
+/// The peak heap, in texts of [`TEXT`] bytes, of one model whose run file
+/// includes a followed `build.yml`; `more`: files that one includes.
+fn followed_texts(build: &str, more: &[(&str, &str)]) -> usize {
+    let run = "include:\n  - project: g/lib\n    file: build.yml\nvariables:\n  TAG: \"1\"\n\
+               app:\n  image: app:$TAG\n";
+    let base = MemFiles::new().run(MAIN, run);
+    let mut files = Followed::new(&base);
+    let mut add = |file: &str, nested: bool, text: &str| {
+        let at = External::Project {
+            host: "gitlab.example.com".into(),
+            project: "g/lib".into(),
+            git_ref: None,
+            file: file.into(),
+        };
+        files.insert(at, nested, &format!("g/lib:{file}"), Ok(text.into()));
+    };
+    add("build.yml", false, build);
+    more.iter().for_each(|(file, text)| add(file, true, text));
+    let live = A.live();
+    A.reset_peak();
+    let model = project(&files, DEFAULT);
+    let peak = A.peak() - live;
+    drop(model);
+    peak / TEXT
+}
+
+/// A model may hold a text this often (its file, tree and value among them),
+/// whatever the length of the list that repeats it.
+const MAX_TEXTS: usize = 40;
+
+/// The rows `(what, build.yml)` whose model holds more texts than that.
+fn copied(rows: &[(&'static str, String)]) -> Vec<(&'static str, usize)> {
+    rows.iter()
+        .map(|(what, build)| (*what, followed_texts(build, &[])))
+        .filter(|(_, texts)| *texts > MAX_TEXTS)
+        .collect()
+}
+
+/// Security review 3, N1: an alias repeats a text for 3 bytes; asking whether
+/// a job starts a child copied it per entry (10 GB for a 558 KB file).
+#[test]
+fn aliased_trigger_list_is_not_copied() {
+    let _lock = serial();
+    let anchor = format!(".f: &f \"{}\"\n", "f".repeat(TEXT));
+    let list = |entry: &str| {
+        let entries = entry.repeat(TIMES);
+        format!("{anchor}j: {{trigger: {{include: [{entries}]}}}}\n")
+    };
+    let jobs: String = (0..TIMES)
+        .map(|j| format!("j{j}: {{trigger: {{include: *f}}}}\n"))
+        .collect();
+    let rows = [
+        ("texts", list("*f,")),
+        ("maps", list("{local: *f},")),
+        ("jobs", format!("{anchor}{jobs}")),
+    ];
+    assert_eq!(copied(&rows), []);
+}
+
+/// Security review 3, N1: `extends:` copied the text of every entry, whether
+/// or not a job has that name.
+#[test]
+fn aliased_extends_list_is_not_copied() {
+    let _lock = serial();
+    let (f, list) = ("f".repeat(TEXT), "*f,".repeat(TIMES));
+    let unknown = format!(".f: &f \"{f}\"\nj: {{extends: [{list}]}}\n");
+    let known = format!("{unknown}? \"{f}\"\n: {{script: [x]}}\n");
+    assert_eq!(copied(&[("unknown", unknown), ("known", known)]), []);
 }
 
 // ---- the whole pass before it is enabled (V1d2b.T19b, D408) ----

@@ -40,42 +40,29 @@ fn policy(text: String) -> Skip {
     Skip::new(ReasonClass::Policy, text)
 }
 
-/// The text of a non-null scalar.
-fn text_of(v: &Value) -> Option<&str> {
-    match v {
-        Value::Scalar(s) if !s.null => Some(&s.value),
-        _ => None,
-    }
-}
-
 /// The bases of an entry (`extends:` a string or a list); `None` without one
 /// (a null value has none, as GitLab's `Array(nil)`). An entry that is not a
 /// non-empty string scalar is the pipeline error `extends: entry <n> is not a
-/// job name` (D372; GitLab reads it as an unknown key).
-pub(crate) fn bases(m: &Map) -> Option<Result<Vec<String>, Skip>> {
-    Some(written_bases(m)?.map(|bs| bs.into_iter().map(|(b, _)| b).collect()))
+/// job name` (D372; GitLab reads it as an unknown key). Names are borrowed:
+/// an alias repeats a text for a few bytes (D703).
+pub(crate) fn bases(m: &Map) -> Option<Result<Vec<&str>, Skip>> {
+    Some(written_bases(m)?.map(|bs| bs.into_iter().map(|b| &*b.value).collect()))
 }
 
-/// A base name and, in a followed file, the `<label>:<line>` it is written at.
-type Written = (String, Option<String>);
-
-/// `bases`, each with `<label>:<line>` when written in a followed file
-/// (D550: a reason names that, never the base).
-fn written_bases(m: &Map) -> Option<Result<Vec<Written>, Skip>> {
+/// The scalars of `bases`: in a followed file a reason names where a base is
+/// written, never the base (D550).
+fn written_bases(m: &Map) -> Option<Result<Vec<&Scalar>, Skip>> {
     let entries = match m.get("extends")? {
-        Value::Seq(xs) => xs.iter().collect(),
+        Value::Seq(xs) => &xs[..],
         Value::Scalar(s) if s.null => return None,
-        v => vec![v],
+        v => std::slice::from_ref(v),
     };
-    let names = entries.into_iter().enumerate().map(|(i, x)| {
-        let at = match x {
-            Value::Scalar(s) => s.followed_at(),
-            _ => None,
-        };
-        text_of(x)
-            .filter(|t| !t.is_empty())
-            .map(|t| (t.to_string(), at))
-            .ok_or_else(|| policy(format!("extends: entry {} is not a job name", i + 1)))
+    let names = entries.iter().enumerate().map(|(i, x)| match x {
+        Value::Scalar(s) if !s.null && !s.value.is_empty() => Ok(&**s),
+        _ => Err(policy(format!(
+            "extends: entry {} is not a job name",
+            i + 1
+        ))),
     });
     Some(names.collect())
 }
@@ -97,18 +84,18 @@ fn merge(a: &Map, b: &Map) -> Map {
 /// counted in) or a lower bound (equal to it).
 struct Extender<'a> {
     config: &'a Map,
-    hops: HashMap<String, (usize, bool)>,
-    memo: HashMap<String, (Map, usize)>,
+    hops: HashMap<&'a str, (usize, bool)>,
+    memo: HashMap<&'a str, (Map, usize)>,
 }
 
-impl Extender<'_> {
+impl<'a> Extender<'a> {
     /// The `extends` entries on the longest chain from `key`, `key` included,
     /// at most `room` (`EXTENDS_MAX + 1` from `resolve`: capped above the
     /// limit). D557: the room shrinks by one per level and the walk stops at
     /// 0 before descending, so it nests at most `room` levels whatever the
     /// chain's length; a lower bound is counted again for a larger room. A
     /// key already on `stack` stops the count.
-    fn hops(&mut self, key: &str, stack: &mut Vec<String>, room: usize) -> usize {
+    fn hops(&mut self, key: &'a str, stack: &mut Vec<&'a str>, room: usize) -> usize {
         if room == 0 {
             return 0;
         }
@@ -122,21 +109,26 @@ impl Extender<'_> {
             return 0;
         };
         let Some(Ok(bs)) = bases(m) else { return 0 };
-        if stack.iter().any(|s| s == key) {
+        if stack.contains(&key) {
             return 0;
         }
-        stack.push(key.to_string());
+        stack.push(key);
         let deepest = bs.iter().map(|b| self.hops(b, stack, room - 1)).max();
         stack.pop();
         let h = (deepest.unwrap_or(0) + 1).min(room);
-        self.hops.insert(key.to_string(), (h, h < room));
+        self.hops.insert(key, (h, h < room));
         h
     }
 
     /// `key`, the map `v`, with its bases merged in order and then itself.
     /// `ancestors` are the keys above it on the chain. Returns the merged map
     /// and its hop count (0 without `extends`).
-    fn resolve(&mut self, key: &str, v: &Map, ancestors: &[String]) -> Result<(Map, usize), Skip> {
+    fn resolve(
+        &mut self,
+        key: &'a str,
+        v: &'a Map,
+        ancestors: &[&'a str],
+    ) -> Result<(Map, usize), Skip> {
         let Some(written) = written_bases(v) else {
             return Ok((v.clone(), 0));
         };
@@ -151,16 +143,16 @@ impl Extender<'_> {
             }
             return Ok((m, h));
         }
-        for (b, at) in &written {
-            if config.get(b).is_none() {
-                return Err(policy(match at {
+        for s in &written {
+            if config.get(&s.value).is_none() {
+                return Err(policy(match s.followed_at() {
                     Some(at) => format!("extends: entry at {at} is not defined"),
-                    None => format!("extends: {b} is not defined"),
+                    None => format!("extends: {} is not defined", s.value),
                 }));
             }
         }
-        let bs: Vec<String> = written.into_iter().map(|(b, _)| b).collect();
-        for b in &bs {
+        let bs: Vec<&str> = written.into_iter().map(|s| &*s.value).collect();
+        for &b in &bs {
             if !matches!(config.get(b), Some(Value::Map(_))) {
                 return Err(policy(format!("extends: {b} is not a mapping")));
             }
@@ -171,25 +163,24 @@ impl Extender<'_> {
                 "extends: nesting too deep (more than 11 levels)".into(),
             ));
         }
-        if let Some(i) = ancestors.iter().position(|a| a == key) {
-            let mut path: Vec<&str> = ancestors[i..].iter().map(String::as_str).collect();
-            path.push(key);
+        if let Some(i) = ancestors.iter().position(|a| *a == key) {
+            let path = [&ancestors[i..], &[key]].concat();
             return Err(policy(format!(
                 "extends: circular dependency ({})",
                 path.join(" -> ")
             )));
         }
         let mut next = ancestors.to_vec();
-        next.push(key.to_string());
+        next.push(key);
         let mut merged = Map::default();
-        for b in &bs {
+        for b in bs {
             if let Some(Value::Map(bm)) = config.get(b) {
                 let (bv, _) = self.resolve(b, bm, &next)?;
                 merged = merge(&merged, &bv);
             }
         }
         merged = merge(&merged, v);
-        self.memo.insert(key.to_string(), (merged.clone(), h));
+        self.memo.insert(key, (merged.clone(), h));
         Ok((merged, h))
     }
 }
@@ -584,21 +575,17 @@ pub(crate) fn forwards_variables(job: &Map) -> bool {
 }
 
 /// The local `trigger: include:` scalars of a job, as written.
-pub(crate) fn trigger_paths(job: &Map) -> Vec<Rc<Scalar>> {
-    let Some(Value::Map(t)) = job.get("trigger") else {
-        return Vec::new();
+pub(crate) fn trigger_paths(job: &Map) -> impl Iterator<Item = &Rc<Scalar>> {
+    let include = match job.get("trigger") {
+        Some(Value::Map(t)) => t.get("include"),
+        _ => None,
     };
-    match t.get("include") {
-        Some(Value::Seq(xs)) => xs.iter().filter_map(include_local).collect(),
-        Some(other) => include_local(other).into_iter().collect(),
-        None => Vec::new(),
-    }
-}
-
-/// The texts of [`trigger_paths`].
-pub(crate) fn trigger_includes(job: &Map) -> Vec<String> {
-    let paths = trigger_paths(job);
-    paths.iter().map(|s| s.value.clone()).collect()
+    let items = match include {
+        Some(Value::Seq(xs)) => &xs[..],
+        Some(v) => std::slice::from_ref(v),
+        None => &[],
+    };
+    items.iter().filter_map(include_local)
 }
 
 /// The project of a downstream trigger: `trigger: group/p` or `trigger: {project: group/p}`.
@@ -614,23 +601,23 @@ pub(crate) fn trigger_project(job: &Map) -> Option<Rc<Scalar>> {
 }
 
 /// One `include:` item: a string, or a map with `local`.
-fn include_local(v: &Value) -> Option<Rc<Scalar>> {
+fn include_local(v: &Value) -> Option<&Rc<Scalar>> {
     let v = match v {
         Value::Map(m) => m.get("local")?,
         other => other,
     };
     match v {
-        Value::Scalar(s) if !s.null => Some(Rc::clone(s)),
+        Value::Scalar(s) if !s.null => Some(s),
         _ => None,
     }
 }
 
-/// The local targets of every job's `trigger: include:` (child pipelines).
-pub(crate) fn children(config: &Map) -> Vec<String> {
-    jobs(config)
-        .into_iter()
-        .flat_map(|(_, job)| trigger_includes(job))
-        .collect()
+/// The local targets of every job's `trigger: include:` (child pipelines),
+/// read as they are asked for: aliases and `extends` repeat a text, and a
+/// whole list, for a few bytes (D703).
+pub(crate) fn child_paths(config: &Map) -> impl Iterator<Item = &str> {
+    let paths = |(_, job)| trigger_paths(job).map(|s| &*s.value);
+    jobs(config).into_iter().flat_map(paths)
 }
 
 /// The jobs: keys that are not keywords and not hidden, with a map value, in
@@ -656,6 +643,10 @@ mod tests {
 
     fn cfg(text: &str) -> Map {
         parse_map(text)
+    }
+
+    fn children(config: &Map) -> Vec<&str> {
+        child_paths(config).collect()
     }
 
     /// The value at `path`, `None` when missing.
