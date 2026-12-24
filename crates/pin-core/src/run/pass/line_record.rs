@@ -125,6 +125,49 @@ impl<'f> Lines<'f> {
     }
 }
 
+/// One slot of a line after the run, for [`after`].
+#[allow(dead_code)] // build-up: V1e1d.T8 (built at T10)
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Slot<'a> {
+    /// It held a digest before this run.
+    pub old: bool,
+    /// The tag of a plan that still writes (not refused in routing).
+    pub write: Option<&'a str>,
+    /// What it recorded before the run.
+    pub item: Option<&'a str>,
+    /// The tag its value composes, whatever was decided; `None` when the
+    /// use failed.
+    pub composed: Option<&'a str>,
+    /// After this run its digest is `composed`'s (`ok`, or re-pinned).
+    pub current: bool,
+}
+
+/// What the comment of a line says after the run (D625, D626), one tag per
+/// slot in line order; `None`: a slot's tag is not known, so nothing on the
+/// line may be written. `single`: one item stands for every slot.
+#[allow(dead_code)] // build-up: V1e1d.T8 (called at T10)
+pub(super) fn after<'a>(slots: &[Slot<'a>], single: bool) -> Option<String> {
+    let first_pin = |s: &Slot<'_>| s.write.is_some() && !s.old;
+    let strict = single || slots.iter().any(first_pin);
+    let tag = |s: &Slot<'a>| match (s.write, s.item) {
+        (Some(tag), _) => Some(tag),
+        // Not surely this slot's record: it may be a note.
+        (None, Some(item)) if strict && s.composed != Some(item) => None,
+        (None, Some(item)) => Some(item),
+        (None, None) => s.composed.filter(|_| s.current),
+    };
+    Some(body(&slots.iter().map(tag).collect::<Option<Vec<_>>>()?))
+}
+
+/// The comment naming `tags`: one tag when all are equal, else the list
+/// [`record_in`] reads back.
+fn body(tags: &[&str]) -> String {
+    match tags {
+        [one, rest @ ..] if rest.iter().all(|t| t == one) => (*one).to_string(),
+        _ => tags.join(", "),
+    }
+}
+
 /// The token at `at` as written; `None` for a block scalar, whose comment
 /// precedes its content (D355).
 fn token<'t>(files: &'t dyn ProjectFiles, at: &Site) -> Option<&'t str> {
@@ -292,6 +335,199 @@ mod tests {
         }
         let project = m.build();
         assert_eq!(read(&files, &project).0, [None, Some("1")]);
+    }
+
+    /// D624: equal tags are one tag.
+    #[test]
+    fn body_forms() {
+        assert_eq!(body(&["1"]), "1");
+        assert_eq!(body(&["1", "1", "1"]), "1");
+        assert_eq!(body(&["1", "2"]), "1, 2");
+        assert_eq!(body(&["1", "1", "2"]), "1, 1, 2");
+    }
+
+    /// A slot pinned before the run that recorded `item` and composes
+    /// `composed` (empty: none); it writes nothing and is not current.
+    fn old<'a>(item: &'a str, composed: &'a str) -> Slot<'a> {
+        let tag = |t: &'a str| (!t.is_empty()).then_some(t);
+        Slot {
+            old: true,
+            item: tag(item),
+            composed: tag(composed),
+            ..Slot::default()
+        }
+    }
+
+    /// The slot `s` once a plan writes `tag` (its composed one).
+    fn writes<'a>(tag: &'a str, s: Slot<'a>) -> Slot<'a> {
+        Slot {
+            write: Some(tag),
+            composed: Some(tag),
+            current: true,
+            ..s
+        }
+    }
+
+    /// §F.5: the comment after the run, per line.
+    #[test]
+    fn after_table() {
+        let new = |tag| writes(tag, Slot::default());
+        let ok = |item, composed| Slot {
+            current: true,
+            ..old(item, composed)
+        };
+        let bump = |tag, item| writes(tag, old(item, tag));
+        let table: [(&str, &[Slot<'_>], bool, Option<&str>); 13] = [
+            (
+                "two new",
+                &[new("2.4.1"), new("2.5.0")],
+                false,
+                Some("2.4.1, 2.5.0"),
+            ),
+            (
+                "two new, equal",
+                &[new("2.4.1"), new("2.4.1")],
+                false,
+                Some("2.4.1"),
+            ),
+            (
+                "one of a shared tag",
+                &[ok("3.12", "3.12"), bump("3.13", "3.12")],
+                true,
+                Some("3.12, 3.13"),
+            ),
+            (
+                "beside a moved one",
+                &[old("3.12", "3.12"), bump("3.14", "3.12")],
+                true,
+                Some("3.12, 3.14"),
+            ),
+            (
+                "beside a blocked bump",
+                &[old("3.12", "3.15"), bump("3.14", "3.13")],
+                false,
+                Some("3.12, 3.14"),
+            ),
+            (
+                "equal again",
+                &[bump("3.13", "3.12"), ok("3.13", "3.13")],
+                false,
+                Some("3.13"),
+            ),
+            (
+                "a third joins",
+                &[ok("3.12", "3.12"), ok("3.13", "3.13"), new("7")],
+                false,
+                Some("3.12, 3.13, 7"),
+            ),
+            (
+                "no comment before",
+                &[ok("", "3.12"), new("3.13")],
+                false,
+                Some("3.12, 3.13"),
+            ),
+            (
+                "a word for all",
+                &[ok("latest", "3"), bump("3.13", "latest")],
+                true,
+                None,
+            ),
+            (
+                "a shared tag, blocked",
+                &[old("3.12", "3.15"), bump("3.14", "3.12")],
+                true,
+                None,
+            ),
+            (
+                "beside an unknown",
+                &[old("", ""), new("3.13")],
+                false,
+                None,
+            ),
+            (
+                "a note joined",
+                &[ok("cache", "3.12"), new("3.13")],
+                true,
+                None,
+            ),
+            (
+                "a note, use failed",
+                &[old("cache", ""), new("3.13")],
+                true,
+                None,
+            ),
+        ];
+        for (name, slots, single, want) in table {
+            assert_eq!(after(slots, single).as_deref(), want, "{name}");
+        }
+    }
+
+    /// The tag per slot (`n`) the comment `# <body>` records.
+    fn read_back(body: &str, n: usize) -> Vec<String> {
+        let line = format!("  # {body}");
+        let items = record_in(&line).expect("a record").items;
+        let items: Vec<String> = items.into_iter().map(|i| line[i].to_string()).collect();
+        match &items[..] {
+            [one] => vec![one.clone(); n],
+            _ => items,
+        }
+    }
+
+    /// Every vector of `n` of `choices`.
+    fn vectors<T: Copy>(choices: &[T], n: usize) -> Vec<Vec<T>> {
+        (0..n).fold(vec![Vec::new()], |all, _| {
+            let more = |v: &Vec<T>| {
+                let v = v.clone();
+                (choices.iter()).map(move |c| [&v[..], &[*c]].concat())
+            };
+            all.iter().flat_map(more).collect()
+        })
+    }
+
+    /// Property (D625): a slot that writes nothing keeps its item, over
+    /// every record of up to three slots and every set of writers.
+    #[test]
+    fn after_changes_only_written_slots() {
+        const TAGS: [&str; 2] = ["1", "2"];
+        let mut slots = Vec::new();
+        for item in TAGS {
+            for composed in ["", "1", "2"] {
+                slots.push(old(item, composed));
+                slots.extend(TAGS.map(|tag| writes(tag, old(item, composed))));
+            }
+        }
+        let mut kept = 0;
+        for n in 1..=3 {
+            for line in vectors(&slots, n) {
+                let one = line.iter().all(|s| s.item == line[0].item);
+                for single in [false, true].into_iter().take(1 + usize::from(one)) {
+                    let Some(body) = after(&line, single) else {
+                        assert!(single, "a list has a tag per slot: {line:?}");
+                        continue;
+                    };
+                    for (tag, s) in read_back(&body, n).iter().zip(&line) {
+                        assert_eq!(Some(&**tag), s.write.or(s.item), "{line:?}");
+                        kept += usize::from(s.write.is_none());
+                    }
+                }
+            }
+        }
+        assert!(kept > 1_000, "{kept}");
+    }
+
+    /// Property (D624, D625): the comment reads back as the tags written.
+    #[test]
+    fn after_round_trips() {
+        for n in 1..=4 {
+            for tags in vectors(&["1.0", "latest", "v2_x-3"], n) {
+                let slots: Vec<Slot<'_>> =
+                    tags.iter().map(|t| writes(t, Slot::default())).collect();
+                let body = after(&slots, false).expect("every slot writes");
+                assert_eq!(read_back(&body, n), tags);
+                let equal = tags.iter().all(|t| *t == tags[0]);
+                assert_eq!(body.contains(','), !equal, "{body}");
+            }
+        }
     }
 
     /// R6: 2 000 services on one line cost a bounded number of steps each.

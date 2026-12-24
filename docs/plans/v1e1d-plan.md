@@ -150,7 +150,7 @@ Acceptance:
   `asked`: `[a:$A@d, b:$B@d]  # 1, 2` → `Some("1")`, `Some("2")`), `context_row_reads_its_slot`, `failed_use_reads_its_slot`.
   Planted: the first item for every slot → the first red. Size ≈ 30.
   files: crates/pin-core/src/run/pass.rs, crates/pin-core/src/run/pass/stale.rs · verify: TC pass && TA && OPT0 · check: `grep -q 'fn resolve_asks_with_the_slot_tag' crates/pin-core/src/run/pass.rs` · depends: T6
-- [ ] V1e1d.T8: The line's tags after the run (D625, D626; pure; §F.5). `line_record.rs` `after(&[Slot], single) ->
+- [x] V1e1d.T8: The line's tags after the run (D625, D626; pure; §F.5). `line_record.rs` `after(&[Slot], single) ->
   Option<String>` and `body(&[&str]) -> String` (all equal → one tag, else joined with `, `). Per slot: the tag a plan writes;
   else its item in the record; else the composed tag of a pin that is current. **An item that is not surely the slot's record
   counts as a note:** when one item stands for all slots (`single`), or a first pin joins the line, a slot that writes nothing
