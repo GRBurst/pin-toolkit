@@ -35,7 +35,7 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 //   20 B/unit;
 // - a use keeps about 2 KB across two models, whatever its texts are, 32
 //   B/unit: `USE_UNITS` (D707);
-// - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
+// - the 2 MB extends-heavy config (12 000 jobs) needs 13.5 M units, 69 % of
 //   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
 
 /// The units of one parsed node.
