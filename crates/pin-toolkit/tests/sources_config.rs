@@ -572,7 +572,7 @@ async fn vd74_notes_name_entry_only() {
             "version = 1\n".into(),
             global_entry(local),
             &all,
-            "sources entry teama/ci-lib (global config) is not used (local paths are not read in this version)",
+            "sources entry teama/ci-lib (global config): not a checkout of teama/ci-lib",
         ),
         (
             "read",
@@ -935,17 +935,17 @@ async fn gate_repo_api_sources_prompt() {
 }
 
 // ---------------------------------------------------------------------------
-// T30: a global local path until V1e-2 (D480; S9)
+// T30: a global local path that is no checkout (D650; S9, S32)
 // ---------------------------------------------------------------------------
 
-/// D480, S9: the global config's local path is accepted and noted at `-v`
-/// (`… is not used (local paths are not read in this version)`, before the
-/// switch's own reason), and the next source decides: the primary's read
-/// with `--api-includes`, no read without it. The path names a folder that
-/// holds the lib itself and a canary: nothing under it is opened (the
-/// canary is in no output, no pipeline row comes from it).
+/// D650, S9, S32: the global config's local path names a folder that is no
+/// checkout: a warning says so, naming the entry only, and the next source
+/// decides: the primary's read with `--api-includes`, no read without it.
+/// The folder holds the lib itself and a canary: apart from the look for a
+/// `.git` nothing under it is opened (the canary is in no output, no
+/// pipeline row comes from it).
 #[tokio::test]
-async fn global_local_path_noted_not_read() {
+async fn global_local_path_not_a_checkout() {
     let mut s = Scene::new("local");
     s.project("app", APP, "version = 1\n");
     s.put("local/glab-cli/config.yml", CANARY_FILE);
@@ -953,8 +953,8 @@ async fn global_local_path_noted_not_read() {
     let path = s.dir.join("local/glab-cli").display().to_string();
     let entry = format!("[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{path}\"\n");
     s.global(&entry);
-    let note = "pin-toolkit: note: sources entry teama/ci-lib (global config) is not used \
-                (local paths are not read in this version)";
+    let warning = "pin-toolkit: warning: sources entry teama/ci-lib (global config): \
+                   not a checkout of teama/ci-lib";
     let go = |argv: &'static [&'static str]| {
         let s = &s;
         async move {
@@ -976,11 +976,11 @@ async fn global_local_path_noted_not_read() {
         let seen: Vec<_> = r.seen.iter().filter(|q| q.line.contains(CANARY)).collect();
         assert!(seen.is_empty(), "{seen:?}");
     };
-    // Every switch off: the local path's note, not `api-sources = false`.
+    // `api-includes` off: the local path's warning, not `api-sources = false`.
     let r = go(&["-v", "--check", "--api-sources"]).await;
     assert_eq!(
         lines_with(r.stderr(), "sources entry"),
-        [note],
+        [warning],
         "{}",
         r.stderr()
     );
@@ -993,7 +993,7 @@ async fn global_local_path_noted_not_read() {
     let r = go(&["-v", "--check", "--api-sources", "--api-includes"]).await;
     assert_eq!(
         lines_with(r.stderr(), "sources entry"),
-        [note],
+        [warning],
         "{}",
         r.stderr()
     );
@@ -1003,5 +1003,5 @@ async fn global_local_path_noted_not_read() {
     assert!(!r.stdout().contains("skipped (include teama/ci-lib"));
     let nested = "pin-toolkit: warning: include other.example.com/g/p/n@1.0 could not be read \
                   (its host is not the host of the file that names it)";
-    assert_eq!(lines_with(r.stderr(), "warning: "), [nested]);
+    assert_eq!(lines_with(r.stderr(), "warning: "), [nested, warning]);
 }

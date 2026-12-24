@@ -8,8 +8,8 @@ use tokio::sync::Semaphore;
 
 use crate::files::Followed;
 use crate::follow::{
-    External, LIMIT, MOVED, NotRead, PROJECT_MOVED, Routed, S40_TAIL, Scope, Via, Want, admit_as,
-    entry_failed, limit_summary, not_used, route, same_source,
+    External, LIMIT, MOVED, NO_LOCAL_COPY, NotRead, PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope,
+    Via, Want, admit_as, entry_failed, limit_summary, not_used, route, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -99,8 +99,8 @@ pub(super) async fn phase<'a, P: Plugin>(
             // scope, D575); it takes no slot.
             let read = |w: &Want| {
                 w.alternatives.first().is_some_and(|e| {
-                    let r = routed(env, &f, &via, w, e, false).read;
-                    r.is_ok_and(|(a, _)| keys.contains(&file_key(&a)))
+                    let r = routed(env, ctx, &f, &via, w, e, false).read;
+                    matches!(r, Some(Ok((a, _))) if keys.contains(&file_key(&a)))
                 })
             };
             let (shared, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(read);
@@ -120,22 +120,25 @@ pub(super) async fn phase<'a, P: Plugin>(
                     continue;
                 };
                 // The source order (D473): a passed-over entry's note once.
-                let r = routed(env, &f, &via, &w, e, passed);
+                let r = routed(env, ctx, &f, &via, &w, e, passed);
                 if let Some(n) = &r.note {
                     ctx.note_follow_text_once(n);
                 }
                 match r.read {
                     // Only a request takes a slot (D504), one set for both
                     // routes (D478).
-                    Ok((a, v)) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
+                    Some(Ok((a, v)))
+                        if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) =>
+                    {
                         keys.insert(file_key(&a));
                         batch.push((w, stage, a, v, r.used))
                     }
-                    Ok(_) => {
+                    Some(Ok(_)) => {
                         full = true;
                         at_limit(&mut f, &mut limited, &w, stage)
                     }
-                    Err(why) => not_read(ctx, &mut f, &w, e, why),
+                    Some(Err(why)) => not_read(ctx, &mut f, &w, e, why),
+                    None => {} // build-up: V1e2a.T17: the API pass decides
                 }
             }
             let reads = batch.iter().map(|(_, _, a, _, _)| async move {
@@ -224,9 +227,11 @@ pub(super) async fn phase<'a, P: Plugin>(
 /// The route of alternative `e` of `w` (D473): after a 3xx `passed` over
 /// its entry, `admit` only (D474); a want of a file read through a URL
 /// that names the file's own (host, project, ref) is read the same way,
-/// without a lookup (D477); else [`route`].
+/// without a lookup (D477); else [`route`], the local sources before the
+/// API, with the warnings of the copies that are not read (D650).
 fn routed(
     env: &ProjectEnv,
+    ctx: &Ctx,
     f: &Followed<'_>,
     via: &BTreeMap<FileId, Via>,
     w: &Want,
@@ -234,9 +239,8 @@ fn routed(
     passed: bool,
 ) -> Routed {
     let as_via = |v| Routed {
-        note: None,
-        read: admit_as(env, e, v).map(|a| (a, v)),
-        used: None,
+        read: Some(admit_as(env, e, v).map(|a| (a, v))),
+        ..Routed::default()
     };
     if passed {
         return as_via(Via::Api);
@@ -248,7 +252,22 @@ fn routed(
     {
         return as_via(Via::Url);
     }
-    route(env, e, w.in_followed_file)
+    let route = |pass| route(env, ctx, e, w.in_followed_file, pass);
+    let r = route(Pass::Local);
+    for (class, text) in &r.warns {
+        ctx.warn_local_once(*class, text);
+    }
+    match r.read {
+        // build-up: V1e2a.T17: the phase reads no local copy yet.
+        None | Some(Ok((_, Via::Local))) => {
+            let local = r.first_miss.as_deref().unwrap_or(NO_LOCAL_COPY);
+            Routed {
+                note: r.note,
+                ..route(Pass::Api { local })
+            }
+        }
+        Some(_) => r,
+    }
 }
 
 /// D567: what [`MAX_PATH_BYTES`] leaves the followed files after the run
@@ -1219,6 +1238,46 @@ mod tests {
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
+    /// D650, D648: a `sources` path that is not read gives one warning of
+    /// its class per run, however many wants and passes ask for it, and none
+    /// if no want does; the wants go on to the API.
+    #[tokio::test]
+    async fn phase_local_entry_warned_once() {
+        use crate::follow::{LocalRefusal, Source};
+        let include = serve(|_| ok("i: 1\n")).await;
+        let diag: Arc<Diagnostics> = Arc::default();
+        let mut env = env();
+        for (key, verdict) in [
+            ("a/b", LocalRefusal::NotCheckout),
+            ("c/d", LocalRefusal::Foreign),
+            ("not/used", LocalRefusal::Foreign),
+        ] {
+            let path = "/srv/secret".into();
+            env = with_entry(env, key, Source::Local { path });
+            let key = crate::policy::ProjectPath::parse(key).expect("path");
+            env.local.set_entry(&key, Err(verdict));
+        }
+        let wants = vec![
+            want("x.yml", 0),
+            want_in("c/d", "z.yml", 1),
+            want("y.yml", 2),
+        ];
+        let fake = FakeModel::new(vec![]).wants(wants);
+        let (ctx, files) = (ctx(&include, &diag), files());
+        for _ in 0..2 {
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(rec(&f, &ext("y.yml")), Some(Ok("i: 1\n".into())));
+        }
+        assert_eq!(paths(&include).await.len(), 3);
+        let got = diag.take().into_iter().map(|d| (d.class, d.message));
+        let entry = |key: &str| format!("sources entry {key} (repository config): ");
+        let want = [
+            (WarnClass::Follow, entry("a/b") + "not a checkout of a/b"),
+            (WarnClass::Trust, entry("c/d") + "owned by another user"),
+        ];
+        assert_eq!(got.collect::<Vec<_>>(), want);
+    }
+
     /// `ResponseTemplate` `status` with an empty body.
     fn status(code: u16) -> ResponseTemplate {
         ResponseTemplate::new(code)
@@ -1778,8 +1837,10 @@ mod tests {
             let f = run(&fake, &ctx, &env, &files).await;
             seen.push((records(&f), notes_warnings(&diag)));
         }
-        let (_, (notes, _)) = &seen[0];
-        assert_eq!(notes.len(), 2, "{notes:?}");
+        let (_, (notes, warnings)) = &seen[0];
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let c_d = "sources entry c/d (repository config): not a checkout of c/d";
+        assert!(warnings.iter().any(|w| w == c_d), "{warnings:?}");
         assert_eq!(seen[1], seen[0]);
         assert_eq!(seen[2], seen[0]);
     }

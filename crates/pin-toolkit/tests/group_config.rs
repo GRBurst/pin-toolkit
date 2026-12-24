@@ -790,9 +790,10 @@ const PRIMARY: [(&str, &str); 1] = [("PIN_TOOLKIT_GITLAB_HOST", "gitlab.other.ex
 
 /// T3c (D591–D593, D472; V1e-1b §N (3)/(4)): a trusted group's
 /// `[plugins.gitlab-ci.sources]` entries are group entries: a URL one is
-/// passed over by `api-sources = false` and a local path (allowed in the
-/// trusted slot, not read in this version) with a note naming the layer
-/// `group config`, never the path; `config show --origin` says `# group`;
+/// passed over by `api-sources = false` with a note, and a local path
+/// (allowed in the trusted slot) that is no checkout with a warning (D650),
+/// each naming the layer `group config`, never the path; `config show
+/// --origin` says `# group`;
 /// a repository's entry for the same project keeps the repository slot.
 #[tokio::test]
 async fn group_sources_entries() {
@@ -829,8 +830,9 @@ async fn group_sources_entries() {
     let (_dir, home, a) = sources_scene("group-sources-local", &body);
     let out = run(&a, &["-v", "--check"], &home, &PRIMARY).await;
     assert_ne!(out.code, 2, "{}", out.stderr);
-    let want = note("group", "local paths are not read in this version");
-    assert!(out.stderr.contains(&want), "{want}\n{}", out.stderr);
+    let want = "pin-toolkit: warning: sources entry teama/ci-lib (group config): \
+                not a checkout of teama/ci-lib";
+    assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
     for text in [&out.stdout, &out.stderr] {
         assert!(!text.contains("canary"), "{text}");
         assert!(!text.contains("glab-cli"), "{text}");

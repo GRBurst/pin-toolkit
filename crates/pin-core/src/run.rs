@@ -849,7 +849,8 @@ pub struct Ctx {
     gitlab: OnceCell<Result<GitLabHosts, String>>,
     /// The run's diagnostics (D216, D447): the follow phase's warnings.
     diag: Option<Arc<Diagnostics>>,
-    /// The `(label, text)` pairs warned about (D447).
+    /// The `(label, text)` pairs warned about (D447); no label for a
+    /// checkout (D650).
     warned: Mutex<BTreeSet<(String, String)>>,
     /// The `(label, text)` pairs of unread-include notes (D563).
     noted: Mutex<BTreeSet<(String, String)>>,
@@ -942,6 +943,16 @@ impl Ctx {
                 None,
                 format!("include {label} {text}"),
             );
+        }
+    }
+
+    /// One warning `text` per text and run, about a checkout that is not
+    /// read (D650, D648); nothing without a collector.
+    pub(crate) fn warn_local_once(&self, class: WarnClass, text: &str) {
+        let Some(diag) = &self.diag else { return };
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        if warned.insert((String::new(), text.to_string())) {
+            diag.warn(class, None, None, text);
         }
     }
 

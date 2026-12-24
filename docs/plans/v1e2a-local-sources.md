@@ -311,7 +311,7 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   with `LocalAt` and `LocalWhy` (§F.6; D646, D650, D654). RED: `entry_verdict_texts_as_in_f6`,
   `local_miss_texts_as_in_f6`.
   files: crates/pin-core/src/follow.rs · verify: TC texts_as_in_f6 && OPT0 · check: `grep -q 'fn local_miss_texts_as_in_f6' crates/pin-core/src/follow.rs` · depends: T16
-- [ ] V1e2a.T17: Route source (1), a `sources` path (D650, D651, D658, D661, D666; S32, S64).
+- [x] V1e2a.T17: Route source (1), a `sources` path (D650, D651, D658, D661, D666; S32, S64).
   `route(env, loc, e, in_followed_file, pass)` (§F.3): `Pass::Local` runs (1)–(3) and stops before (4) (`read: None`
   when no local source served or ended the want); `Pass::Api { local }` runs (4) only. Until T20b the phase calls
   `Local` then `Api` on the same alternative (rev. 1's behaviour). A local entry → its verdict: `NotCheckout` → warning
@@ -343,6 +343,9 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
      stays (the nested want falls through to the API).
   6. V1e-1c `tests/anyway_residuals.rs` `local_reason_is_no_local_copy`: its `LOCAL_LATER` clause **becomes** the D650
      warning (keeps the coverage, review L8); its `no local copy` clause stays (no copy tried, D654).
+  7. pin-core `run/pass/follow.rs` `phase_sources_order_independent` (found in T17: it counts the note, so T0's grep for
+     its text missed it; main 2026-12-23): `notes.len()` is 1, not 2, and the warnings hold `sources entry c/d
+     (repository config): not a checkout of c/d`; the comparison over three orders stays.
   files: crates/pin-core/src/{follow.rs,run.rs,run/pass/follow.rs}, crates/pin-toolkit/tests/{sources_config.rs,group_config.rs,sources_guard.rs,anyway_residuals.rs} · verify: TC route_ && TT '' && OPT0 · check: `! grep -rq 'LOCAL_LATER\|not read in this version' crates` · depends: T16
 - [ ] V1e2a.T18: Route sources (2) and (3) (D651; VD39, VD49, S41). After source (1), `env.local.candidates(want host,
   want project)`: a `foreign` candidate → one `trust` warning per directory (`foreign_copy(shown)`) and `<local>` if it
