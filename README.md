@@ -123,8 +123,8 @@ in one repository, set `[plugins.<name>] run = false` in its
 pin-toolkit.packages.${system}.default.override { plugins = [ ]; }
 ```
 
-Today the only plugin is `gitlab-ci`, so the default is already every plugin:
-`override { plugins = [ "gitlab-ci" ]; }` is the same set and the cached path.
+The default is every plugin, today `gitlab-ci` and `helm`:
+`override { plugins = [ "gitlab-ci" "helm" ]; }` is the same set and the cached path.
 Any other set (here `[ ]`) is a different store path that Cachix does not have.
 
 The list names the plugins to build in (`pin-toolkit plugins` shows the
@@ -2717,9 +2717,9 @@ In CI the default global config file is not read unless it is named (see
   project's (next item).
 - Every [project](#projects) is pinned under its own repository file. A
   nested or vendored repository with weaker guards or rules than the one you
-  started in is named on stderr (names only), and a config file you do not own,
-  outside a git repository or in a folder whose `.git` you do not own, is
-  ignored with a warning.
+  started in is named on stderr (names only). On Unix, a config file that
+  neither you nor root own is an error of that project (exit `2`) when it is
+  outside a git repository or in a folder whose `.git` neither you nor root own.
 - A pinned variable use with a trailing `# <tag>`
   (`image: reg/app:$TAG@sha256:…  # 3.20`, as
   [resolve anyway](#resolve-anyway) writes it) re-pins without the moved-tag
