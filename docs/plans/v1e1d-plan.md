@@ -275,13 +275,22 @@ merged meanwhile: rebase, repeat T0, GATE again.
 
 ### Reviews (after Join A)
 
-- [ ] V1e1d.T22: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): BA..HEAD against §C–§F. Output
+- [x] V1e1d.T22: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): BA..HEAD against §C–§F. Output
   `$RD/checkpoint-1.md`; fixes `T22a…` (RED first, spot check each), decisions from D635.
   files: — · verify: a verdict line · check: — · depends: Join A
-- [ ] V1e1d.T23: SECURITY REVIEW (∥ T22; Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch in `.tmp/`): §G.2; can a
+- [x] V1e1d.T22a: Fixes of checkpoint-1 (`$RD/fix1-report.md`). H1 D635; H2 D636; M1 D636 (main: D625's refusal stays, its row names the
+  remedy; README is T31's). RED: `issue_reference_is_a_note`, `accept_beside_a_failed_slot_keeps_the_comment`,
+  `repin_beside_an_unknown_tag_names_the_remedy`. Permitted change (main): `repin_beside_a_word_is_refused`, the row's text.
+- [x] V1e1d.T23: SECURITY REVIEW (∥ T22; Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch in `.tmp/`): §G.2; can a
   comment (from a merge request, or written beside a followed value) turn a moved tag into a quiet re-pin; can a wrong
   position do so; what is written into the comment; requests per line; quadratic lines. Output `$RD/security-review-1.md`.
   files: — · verify: a verdict line · check: — · depends: Join A
+
+- [x] V1e1d.T23a: Fixes of security-review-1 (`$RD/fix1-report.md`). H1 D638; H2 `value::LineEnds`, once per file; M1, L2 D637; M2 D639;
+  L1 D635. RED: `uses_of_an_unread_document_are_charged_per_pipeline` and the `budget_memory` shape `unreaddoc`,
+  `many_documents_cost_linear_probes`, `guarded_neighbour_is_no_oracle`, `first_pin_writes_no_followed_neighbour_tag`,
+  `comment_ok_false_inside_multiline_key_and_tag`, `relabel_never_writes_into_a_key`, `string_at_the_line_end_is_no_record`. Permitted change:
+  `spend_table`, + 64 units per use.
 
 **Fork B** (after every T22x/T23x fix): test-only lanes A1 ∥ A2, each with its own new test files; helpers live there.
 Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
@@ -336,7 +345,7 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
   `readme_keys.rs` `readme_behaviour_changes_v1e1d`. Permitted change: `readme_documents_stale_pin_row` loses the two D439
   strings.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1d)' README.md` · depends: T30
-- [ ] V1e1d.T32: CLOSE-OUT. Main spec §12 rows D620–D633 and any review row; D418, D419, D420, D427, D429, D431, D439, D496, D499, D565 annotated;
+- [ ] V1e1d.T32: CLOSE-OUT. Main spec §12 rows D620–D633, D635–D639, §6.2 "Not covered" (D639); D418, D419, D420, D427, D429, D431, D439, D496, D499, D565 annotated;
   §14.1 "V1e-1d close-out" (residuals of §K). V: S55 and S62 variants amended, S71–S75, rows 93–95 (§E), §5.4 step 6, §5.7,
   §5.9. `docs/plans/v1e1-outline.md` row ticked; `v1e2-outline.md`'s remark on 1d corrected if that file is on `main`.
   files: docs/superpowers/specs/{2026-11-09-pin-toolkit-design.md,2026-11-12-variable-resolution-design.md}, docs/plans/v1e1-outline.md · verify: `cargo test -p pin-toolkit --test readme_keys` · check: `grep -q 'V1e-1d close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T31
@@ -424,24 +433,29 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
 | M | `pin-gitlab-ci/src/pipeline/**`, `pin-gitlab-ci/tests/budget_memory.rs` |
 | A1 / A2 | `pin-toolkit/tests/{line_tags.rs,line_tags_settle.rs}` / `pin-toolkit/tests/comment_only.rs` |
 
-### §C Decisions (D620–D633; D634 = T17's charge, if needed; D635–D639 for the reviews)
+### §C Decisions (D620–D633; D634 = T17's charge, not needed; D635–D639 from the reviews)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
-| D620 | A comment that records another **version** than the composed tag is corrected: a version word (starts with a digit, or `v` and a digit) that is a tag of that repository today (one more request, on a differing version only). A current pin is re-pinned with the same digest and the right comment (`--check` exits 1); a moved re-pin writes the right comment at once. Every other word (`# latest`, `# stable`, `# approved`) stays, so D427's T26h holds | the comment is the pin's record; a wrong version raises a false alarm later, or lets a moved tag pass as a bump (`# 3.19.1` beside `TAG: "3"`). In doubt a word is a note (main, plan review). Without the re-pin half a run would not settle (H5) | the carry-over's literal fix (any word ≠ tag): overwrites notes; any word that is a tag: overwrites `# latest`, `# prod`; a note only: `--check` stays green on a wrong record |
+| D620 | A comment that records another **version** than the composed tag is corrected: a version word (starts with a digit, or `v` and a digit) that is a tag of that repository today (one more request, on a differing version only). A current pin is re-pinned with the same digest and the right comment (`--check` exits 1); a moved re-pin writes the right comment at once. Every other word (`# latest`, `# stable`, `# approved`) stays, so D427's T26h holds. **Narrowed by D635** (what is a record at all) | the comment is the pin's record; a wrong version raises a false alarm later, or lets a moved tag pass as a bump (`# 3.19.1` beside `TAG: "3"`). In doubt a word is a note (main, plan review). Without the re-pin half a run would not settle (H5) | the carry-over's literal fix (any word ≠ tag): overwrites notes; any word that is a tag: overwrites `# latest`, `# prod`; a note only: `--check` stays green on a wrong record |
 | D621 | An edit that writes the digest it replaces holds no stale pin: refused → `skipped`; in a context file → no row | the pin is right, only its label is old; exit 1 for a file the run may not write cannot be fixed by the user's run | D437's `unresolved` row: a red pipeline for a label |
 | D622 | Row: `pinned (tag comment <old> corrected to <new>, same digest)`, notice plain | old and new token are equal, so the row must say what changed; both words are tag tokens (D78) | no reason: a `pinned` row without a visible change |
 | D623 | The slots of a line are its tokens that end in a digest and name no literal tag in their own text, told by `Plugin::record_slot(token)`; a token shared by jobs counts once, a failed use counts | the position must not move when a variable cannot be resolved in one run | rank among the uses that read their record this run (`reads_record`): one unresolved neighbour shifts every position; every image on the line: contradicts today's lines (busybox beside `$T`, T41a) |
-| D624 | A record is one version item (every slot's tag, as today) or n ≥ 2 tag tokens separated by commas **when n = the number of slots before the run**; any other list, and a list on a line without slots, is a note: not read, never replaced | the safe side: the moved-tag guard decides, as without a comment; `# reviewed, ok` stays | nearest match: reads a wrong tag; a list with names (`api=3.12`): not what the owner asked, longer lines |
-| D625 | The comment of a line is computed once, in `per_line`: a written slot takes its new tag, every other slot keeps its item; all equal → one tag. When one item stands for several slots, a slot that writes nothing keeps it only if it equals its composed tag, else the line's writers are refused as today (`stale pin … kept`). Replaces D439, D431's line rule and `one_line_tag` | slots are independent, so a blocked neighbour no longer stops a re-pin; one word over several images is a record only if it is right for each (`# latest` never becomes `# 3, latest`) | keep the pre-routing settlement and patch each plan's comment: two places decide one comment; the neighbour's composed tag in place of the word: overwrites a note |
-| D626 | First pins write a list when their tags differ and join a readable record; refused (`no safe place for comment`) unless every other slot's item equals its composed tag (or, without a comment, its pin is current), and beside a note. T26c stays | never write a tag the run did not verify; user text is never extended | always join: `# cache` becomes `# cache, 3.13`; test only slots whose tag is known: a failed neighbour lets the note through (H3) |
+| D624 | A record is one version item (every slot's tag, as today) or n ≥ 2 tag tokens separated by commas **when n = the number of slots before the run**; any other list, and a list on a line without slots, is a note: not read, never replaced. **Narrowed by D635** | the safe side: the moved-tag guard decides, as without a comment; `# reviewed, ok` stays | nearest match: reads a wrong tag; a list with names (`api=3.12`): not what the owner asked, longer lines |
+| D625 | The comment of a line is computed once, in `per_line`: a written slot takes its new tag, every other slot keeps its item; all equal → one tag. When one item stands for several slots, a slot that writes nothing keeps it only if it equals its composed tag, else the line's writers are refused as today (`stale pin … kept`). Replaces D439, D431's line rule and `one_line_tag`. **Narrowed by D636** (a comment that stays right refuses nobody) and D637 | slots are independent, so a blocked neighbour no longer stops a re-pin; one word over several images is a record only if it is right for each (`# latest` never becomes `# 3, latest`) | keep the pre-routing settlement and patch each plan's comment: two places decide one comment; the neighbour's composed tag in place of the word: overwrites a note |
+| D626 | First pins write a list when their tags differ and join a readable record; refused (`no safe place for comment`) unless every other slot's item equals its composed tag (or, without a comment, its pin is current), and beside a note. T26c stays. **Narrowed by D637** (followed text) | never write a tag the run did not verify; user text is never extended | always join: `# cache` becomes `# cache, 3.13`; test only slots whose tag is known: a failed neighbour lets the note through (H3) |
 | D627 | The groups whose tags share one planned comment splice are a unit: one dropped after routing (guard, include update, post-check) drops the others, re-pins included; an image refused in routing is in no unit | a list whose items do not fit the digests is worse than no change; a routing refusal is already known to the comment | every slot of the line: an escaped neighbour would block a bump; recompute the comment after each drop: a third writer of it |
 | D628 | `own_splice` accepts a list only with the group's own tag, tag tokens only, at the line's end or over the exact record | defence in depth (D419, D436) | trust `per_line` |
 | D629 | `FileModel` keeps `Facts` (targets, declared images, entries of other documents, alias reads, `!reference` tags), not the tree; for run files and followed files alike | the four readers need little; the tree was 37 % of the peak | keep trees of run files only: two shapes of one type; parse again when needed: time, and the shared path budget would pay twice |
-| D630 | A document GitLab does not read is charged when the file is read, once, not once per pipeline | it is built once now; the difference is a few nodes (`spec:` headers) | replay the old charge: a counter for a cost that no longer exists |
+| D630 | A document GitLab does not read is charged when the file is read, once, not once per pipeline (its uses are charged per pipeline: **D638**) | it is built once now; the difference is a few nodes (`spec:` headers) | replay the old charge: a counter for a cost that no longer exists |
 | D631 | `Map`: `Rc<str>` keys shared by entries, index and copies; an index only past 8 entries | keys were stored twice and copied by every merge; most maps are small | an ordered-map crate: a new dependency (CARGO0) |
 | D632 | `Scalar.top: Option<Rc<str>>`, one per top-level key | one heap string per scalar for a handful of names | drop `top` and pass the key down: every constructor changes |
-| D633 | `limits.project-units`, its weights and the 256 MiB path budget stay | a cheaper model is a margin first; raising limits changes which projects are refused (§L Q4) | raise the default in the same milestone |
+| D633 | `limits.project-units`, its weights and the 256 MiB path budget stay (**D638** adds one weight) | a cheaper model is a margin first; raising limits changes which projects are refused (§L Q4) | raise the default in the same milestone |
+| D635 | A comment is a record only when its `#` starts the line's comment or follows two blanks, as the tool appends a tag, and never on a line that ends inside a string (`comment_ok` false for a token starting there); else a note (narrows D620, D624) | `# see issue #3` is a sentence, and `3` is often a real tag: D620 rewrote it to `#3.19` (T22 H1). `X: "K # 0.9⏎ Y"` is a value (T23 L1). The site guard reads by the same rule | only the first `#` of a line: loses the tag the tool appends after a user's comment (M4b-2) |
+| D636 | Where the line keeps its slots and every tag written is the one its slot records, the comment stays and no other slot is asked (narrows D625). A re-pin D625 does refuse says how to go on: `…; write one tag per image in the comment` | `--accept-moved` beside an image whose variable is unknown was refused on every run with nothing to write (T22 H2); the refusal had no remedy in its row (T22 M1, main) | write the neighbour's unverified tag into a list: D625's rejected alternative |
+| D637 | Followed text does not reach a line's comment through a neighbour: a use holding some that was not looked up (leak guard) has no known tag, and a first pin writes no followed tag of another image; both refuse the first pin (`no safe place for comment`). Also with case D on: there the neighbour's own first pin writes its tag (narrows D625, D626) | the row told whether the comment names the withheld text, one guess per line (T23 M1; D501's rule for rows); the tag would land in a commit without the opt-in (T23 L2, main) | ask the policy for case D of the neighbour: a lookup for a hand-made line (a held pin of a followed tag without a comment) |
+| D638 | Every use spends `USE_UNITS` = 64 beside its texts, in every document (narrows D630, D633) | a use keeps up to 1 520 bytes across the post-check's two models; without the charge 63 KB of YAML took 5.3 GB (T23 H1). 500 MB at the default cap (D387) needs 59 | 24 (the review: 1.3 KB at 55 B/unit): holds for one model only, two peak at 1.1 GB; undo D630: leaves the uses of the configuration at 2 units |
+| D639 | A line whose end lies in a mapping key, or in any scalar below a local tag or in a complex key, holds no comment; one rule for the pipeline and discover (`Doc::breaks`, `yaml::scan_breaks`; widens D297, main spec §6.2 "Not covered") | a plain run changed a variable's name (T23 M2) | the whole span of a tagged node: refuses pins beside `!reference [.a,⏎ b]`, where a comment is safe |
 
 ### §D Behaviour (README "Behaviour changes (V1e-1d)")
 
@@ -458,8 +472,14 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
   the moved-tag guard decides the next bump. Correct the comment by hand.
 - If one image of a shared comment cannot be written late in the run (such as an include updated in the same run), the others
   wait too: `stale pin … kept: not written: another image on this line is refused (…)`, exit 1.
+- One tag over several images, one of which may have another (its variable is unknown, or it has no tag of its own): a bump beside it is
+  refused, exit 1, where it was written before: `stale pin … kept: no safe place for comment; write one tag per image in the
+  comment` (`# 1.2.3` → `# 1.2.3, 1.2.3`; D625, D636).
+- A first pin beside an image whose tag comes from another project's file is `skipped (no safe place for comment)` when the line has no
+  comment (D637).
+- No comment is written on a line that ends inside a multi-line key or tagged string (before: into it; D639).
 - An older pin-toolkit does not read a list and reports a bump there as a moved tag.
-- Less memory for large projects; the limits are the same.
+- Less memory for large projects; the limits are the same, and each image and include entry counts 64 units (D638).
 
 ### §E Scenario coverage
 
@@ -714,7 +734,7 @@ is a `budget_memory` shape, not a parity shape.
   **Default: yes.** Alternative: leave such an image
   unpinned until the user edits the comment.
 - Q4 (D633) The project size limit stays although the model gets lighter. **Default: yes, raise it later with numbers.**
-- For main: D635–D639 for review fixes; new V scenario numbers S71–S75 and rows 93–95 (free at planning, also in V1e-2a's plan).
+- For main: D635–D639 used by T22a/T23a; new V scenario numbers S71–S75 and rows 93–95 (free at planning, also in V1e-2a's plan).
 
 ### §M Suggested batches
 
