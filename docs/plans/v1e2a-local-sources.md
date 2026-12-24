@@ -423,8 +423,8 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   `include teama/ci-lib:build.yml is read from the local copy lib at refs/remotes/origin/HEAD (<c>)` (c from the
   builder). `s21_with_api_includes_still_local`. Test-only. Planted: API before run repositories (route order) →
   `s21_group_follow` red (a request). Also (reports O2, F2): `sources_paths_from_home_and_config_folder` (D649: a `~/` and a
-  relative entry), `foreign_child_of_listed_folder_read` (D648), `nested_includes_read_and_noted` (D652, D655; the label
-  of a nested include is escaped).
+  relative entry), `foreign_child_of_listed_folder_read` (D648), `nested_includes_read_and_noted` (D652, D655; since
+  T24b only the run file's include is noted).
   files: crates/pin-toolkit/tests/local_sources.rs · verify: `cargo test -p pin-toolkit --test local_sources` && OPT0 · check: `grep -q 'fn s21_group_follow' crates/pin-toolkit/tests/local_sources.rs` · depends: T21
 - [x] V1e2a.T23: Properties (V §10). In `tests/local_sources.rs`: `local_default_no_request` (∀ local fixture of this
   file, default variant: no GitLab request; S63 extended), `local_checkouts_bytes_unchanged` (∀ run: every file of every
@@ -448,6 +448,46 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   `|_| true` origin reads of foreign checkouts (T12, review L5), `commondir` handling (D665). Output
   `$RD/security-review-1.md`; fixes `T25a…` (RED first, spot check each).
   files: — · verify: review file exists, verdict line · check: — · depends: T23
+
+- [x] V1e2a.T24a: (checkpoint M1; the security review's open point) `external_ok` runs per address and text: `charged` is
+  keyed by the address and the copy's blob id. A read whose recorded address already has a file shares that file's text
+  and is not checked again (one check per file, D478). RED `phase_head_ref_and_copy_each_checked` (both texts, both
+  orders): the second text got the first one's `Ok`.
+  files: crates/pin-core/src/{files,run/pass/follow}.rs · depends: T24, T25
+- [x] V1e2a.T24b: (L1) no read note for a nested include (D655 rev. 2). RED `phase_nested_read_has_no_note`. Changed
+  assertions, each of which expected such a note (approved by main): `nested_includes_read_and_noted`,
+  `phase_nested_local_same_copy`, `phase_nested_same_copy_names_entry`, `phase_nested_project_other_copy_by_origin`,
+  `phase_nested_local_label_escaped` (now `phase_nested_read_has_no_note`), `local_group_order_independent`. The
+  escaping of nested labels in rows, notes and warnings stays covered by `row70_nested_label_escaped`.
+  files: crates/pin-core/src/run/pass/follow.rs, crates/pin-toolkit/tests/local_sources.rs · depends: T24a
+- [x] V1e2a.T24c: (L2) the copies of a project are looked for only when gitlab-ci is routed and `follow` is on. RED
+  `group_folder_not_scanned_without_follow`.
+  files: crates/pin-toolkit/src/lib.rs, crates/pin-toolkit/tests/local_sources.rs · depends: T24b
+- [x] V1e2a.T24d: (N1) the user's own checkout with a `commondir` in `.git` is `cannot be opened`, not another user's. RED
+  `own_unreadable_checkout_is_not_foreign`. N2 (`Ctx` not `Sync` with the feature `local`) is dropped: `Ctx` is not `Sync`
+  with `oci` or `gitlab` either (`OnceCell`), and `gix` without its feature `parallel` holds `Rc`.
+  files: crates/pin-toolkit/src/local.rs, crates/pin-toolkit/tests/local_sources.rs · depends: T24c
+- [x] V1e2a.T24e: test `phase_nested_local_same_copy_beats_used_url` (D652). Planted: the includer's copy is not asked → red.
+  files: crates/pin-core/src/run/pass/follow.rs · depends: T24d
+- [x] V1e2a.T25a: (security review M1) in CI without `--global-config` and `group-config-in-ci` no folder is listed, so
+  another user's checkout there is not read (`RunConfig::listed_groups`, the rule of `group_dirs`; PD33, D606). RED
+  `ci_foreign_child_not_read_without_opt_in`.
+  files: crates/pin-toolkit/src/{config/mod,config/group,lib,project_env}.rs, crates/pin-toolkit/tests/local_sources.rs · depends: T25
+- [x] V1e2a.T25b: (M2) the run's lookups share one budget (D697). RED `locate_work_bounded`, `ctx_lookups_bounded_per_run`.
+  files: crates/pin-core/src/{git/read_at,follow,run/remote}.rs · depends: T24a
+- [x] V1e2a.T25c: (M3) the length of an include's address is limited, and every printed line cuts a label (D698); run files,
+  too. RED `externals_long_address_refused`, `externals_address_limits`, `long_local_include_is_the_reason`,
+  `follow_labels_clipped_every_line`, `long_nested_names_cut_in_every_line`.
+  files: crates/pin-gitlab-ci/src/pipeline/{include,external,merge}.rs, crates/pin-core/src/{follow,run}.rs, tests · depends: T25b
+- [x] V1e2a.T25d: (L1) no multi-pack index is used (D699). RED `hostile_fifo_pack` (own and behind alternates; a name that
+  leads out of the folder).
+  files: crates/pin-core/src/{git/read_at,test_support/repo}.rs · depends: T25c
+- [x] V1e2a.T25e: (L2) every object read is checked against its id (D664 rev. 2). RED `forged_object_refused`.
+  files: crates/pin-core/src/{git/read_at,test_support/repo}.rs · depends: T25d
+- [x] V1e2a.T25f: (L3) `allocLimit` 64 MiB, and a lookup pays for what `gix` does (D696). RED `blob_with_large_delta_base`,
+  `locate_work_counts_deltas`, `hostile_delta_chain`; `open_overrides_win` asserts the new limit. The fixture builder
+  writes packs.
+  files: crates/pin-core/src/{git/read_at,test_support/repo}.rs · depends: T25e
 
 **Fork B** (orchestrator; after T23 and every T24x/T25x fix; disk rule: two lanes at a time, A1 ∥ A2, then A3 ∥ A4;
 the serial target is deleted first): test-only lanes; each owns one new
@@ -576,8 +616,13 @@ test file; repositories are built at run time (no committed fixture folders); he
   target's; the V1e-1b sentence that local paths are "not read in this version" replaced, `grep -n 'not read in this
   version' README.md`); Security (what a local read can read; symlinks; ownership vs git's `safe.directory`, root
   accepted as D182; run repositories are trusted as the run is; git files that are not regular files are refused,
-  replace refs ignored; residual: a git file swapped after its check, delta bases and `gix`'s lack of an overall
-  memory limit, D663). RED: `tests/readme_keys.rs`
+  replace refs ignored, objects checked against their ids; residual: a git file swapped after its check, and the time a
+  planted pack can cost, R9). From checkpoint 1 and security review 1: the source order with two clones of a project in
+  nested listed folders (L3, D647 kept: a run over the outer folder reads the clone that is a repository of that run, a run
+  inside the project the clone in the innermost listed folder, so rows can differ); the limits of D696–D698 (1 GiB per
+  run to find files, 64 MiB per object, addresses); in CI without the opt-in `trusted-groups` accepts no foreign checkout
+  (T25a); read notes only for a run file's includes (D655 rev. 2). N3: the test doc `not read until V1e-2` in
+  `config/global.rs`. RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e2a`; `scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-2a)' README.md` · depends: T37
 - [ ] V1e2a.T39: CLOSE-OUT. Main spec §12 rows D640–D659 (+ D660–D669 used); §14.1 "V1e-2a close-out" (built; deviations
@@ -709,7 +754,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
 
-### §C Decisions (D640–D659; overflow D660–D669, D695)
+### §C Decisions (D640–D659; overflow D660–D669, D695–D699)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
@@ -728,7 +773,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D652 | A local read is the address (origin `host_key`, origin path, the want's ref, file): `insert_as(key, scope, read_as = that address)`, so nested wants go to the origin host (VD59 rev. 5, row 74); one followed file per address across routes (D478); `Via::Local` reads a nested same-source want (same host, project, ref) from the same copy | row 74 without the plugin knowing local copies; V §6.1 "fetched the same way" | keeping the written key as `external` (the include's host would be the file host: rev. 4's hole) |
 | D653 | A local read takes a slot of the pass's one slot set (≤ 150 for all routes); repositories opened once per canonical directory per run; `locate` and blob reads memoised per run | VD45 "at most 150 external files per pass"; VD43 one read per run | local reads unbounded (a hostile config could make thousands of reads; §L L5) |
 | D654 | `<local>` = `no local copy` when no candidate of (1)–(3) was tried, else the first miss in source order (§F.6; over alternatives, alternative order first, D660; a foreign `sources` checkout is tried, D666); `<dir>` = the candidate's `shown` (relative to the cwd, escaped, clipped to `TEXT_MAX`); for a `sources` path `<dir>` is `of sources entry <K> (<layer> config)`; it goes into the row, JSON reason and note (S42); a read's `no local copy; …` tail is rewritten with the want's `<local>` | V §6.1 L2; R8.3-1 forbids the directory of a `sources` path in any note; escape: folder names in a trusted folder are not the user's text | printing the `sources` path (VD74/R8.3-1); the last miss (the first is the user's mapping) |
-| D655 | A local read's `verbose` note: `include <label> is read from the local copy <dir> at <refname> (<commit>)`, for a `sources` path `… from sources entry <K> (<layer> config) at …`; full 40-hex commit; once per (label, text) | VD40 ("names directory, ref and commit"); R8.3-1 | an abbreviated SHA (ambiguous) |
+| D655 | A local read's `verbose` note: `include <label> is read from the local copy <dir> at <refname> (<commit>)`, for a `sources` path `… from sources entry <K> (<layer> config) at …`; full 40-hex commit; once per (label, text). Rev. 2 (checkpoint 1, L1): only for an include of a run file | VD40 ("names directory, ref and commit"); R8.3-1; a nested label is text of a followed file that no request carried (VD62), which is why D563 gives nested includes no note | an abbreviated SHA (ambiguous); a note for nested includes (rev. 1: with `-v` a file name written in a followed file was printed) |
 | D656 | Text read from a local copy is followed text (VD47): guarded and reported as V1e-1a/1b (by file id); never written; the checkout's working tree, index and refs are never touched | VD47, VD57; V §10 bytes property | — |
 | D657 | `deny.toml` allows `Zlib`; DENY (`bans licenses sources`, offline) and STATIC run in T3 (fail fast: the musl build compiles) and T37 (the binary runs; the size delta is measured only here, review L6) | R13; V §10 coverage gap | STATIC only at the end (a musl failure after 30 tasks); a size delta at T3 (LTO strips the unused `gix`) |
 | D658 | D480 is superseded: `LOCAL_LATER` removed; every test asserting it changes in T17 (D661) | the carry-over (main spec l.2351) | keeping the note for unqualified paths (the S32 warning replaces it) |
@@ -736,14 +781,18 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D660 | A want's alternatives (a component's two template paths) go through the local sources (1)–(3) first, all of them in alternative order (`Pass::Local`; a local miss on a non-last alternative advances without a slot or request), then through the API (4) in alternative order with the 404 rule unchanged (`Pass::Api`); `<local>` = the want's first miss in (alternative, source) order, i.e. alternative 0's | VD39 "local before network"; today only an `HTTP 404` advances (`run/pass/follow.rs:178-184`), so a local miss of `templates/N.yml` would end the want or spend a slot on a 404 before the local hit of `templates/N/template.yml` (review H1) | per alternative local-then-API (the API 404 precedes the local hit); `<local>` of the last alternative (inconsistent with D654's first-miss rule) |
 | D661 | Every existing test asserting `LOCAL_LATER` (`route_local_passed_over`, `vd74_notes_name_entry_only`, `global_local_path_noted_not_read`, `group_sources_entries`, `guard_sources_note_no_followed_spelling`, 1c's `local_reason_is_no_local_copy`) changes in T17, the commit that removes it; T0's grep confirms the list; every serial F task runs `TT ''` | no commit with a red toolkit test; the Invariants' "only named changes" holds at every GATE (review H2) | rev. 1's split T17/T21 (T17–T20 red, unseen by `TC route_`); build-up markers (hide the red instead of fixing it) |
 | D662 | An unusable copy (`Unusable(*)`) also gives the `verbose` note `<miss>; it is passed over` (e.g. `local copy lib uses reftable; it is passed over`), once per text, whatever later source serves the want | V §5.3 ("unusable … next source and a `verbose` note"), S42 (review M1) | the reason only (silent when the API serves the want); a note for every miss (noise: a missing ref is normal) |
-| D663 | Hostile git files: every fixed git file (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`; `.git` file and `commondir` via `git_dirs`) and every candidate loose ref is lstat-checked by `git_file_ok` (absent, or a regular file ≤ `GIT_FILE_CAP`) before `gix` reads it, else `Unusable(Open)`; tag and commit headers ≤ `HEADER_CAP` (1 MiB), peeling ≤ `PEEL_DEPTH` (5); `gitoxide.objects.allocLimit = TREE_CAP` if the key exists. Residual (§K R9): a file swapped after its check; delta bases; no overall `gix` memory limit | `gix` reads these with plain blocking reads and "does not impose an overall memory limit, regardless of trust level" (`open::Options::with_enforced_trust`); a tarball in a listed folder or the run folder plants a FIFO ref (hang) or `packed-refs -> /dev/zero` (OOM) (review M3) | trusting `gix`'s reads (hang/OOM); `O_NONBLOCK` opens inside `gix` (not exposed) |
-| D664 | `gix` opens with `config_overrides(["core.useReplaceRefs=false", …])`; isolation is proven by `Repo::config_files()` (only `<git_dir>/config`) and the open permissions equal to `Options::isolated()` | replace refs are on by default in `gix` and isolation blocks `GIT_NO_REPLACE_OBJECTS`, so `Located.commit` could name a commit whose content was not the one read; rev. 1's plants could not go red (`gix` ignores `refStorage`; no env-map API for a `$HOME` canary) (review M4) | the `$HOME` canary (cannot reach `gix` without the process env) |
+| D663 | Hostile git files: every fixed git file (`HEAD`, `config`, `packed-refs`, `objects/info/alternates`; `.git` file and `commondir` via `git_dirs`) and every candidate loose ref is lstat-checked by `git_file_ok` (absent, or a regular file ≤ `GIT_FILE_CAP`) before `gix` reads it, else `Unusable(Open)`; tag and commit headers ≤ `HEADER_CAP` (1 MiB), peeling ≤ `PEEL_DEPTH` (5); `gitoxide.objects.allocLimit` as D696. Residual (§K R9): a file swapped after its check | `gix` reads these with plain blocking reads and "does not impose an overall memory limit, regardless of trust level" (`open::Options::with_enforced_trust`); a tarball in a listed folder or the run folder plants a FIFO ref (hang) or `packed-refs -> /dev/zero` (OOM) (review M3) | trusting `gix`'s reads (hang/OOM); `O_NONBLOCK` opens inside `gix` (not exposed) |
+| D664 | `gix` opens with `config_overrides(["core.useReplaceRefs=false", …])`; isolation is proven by `Repo::config_files()` (only `<git_dir>/config`) and the open permissions equal to `Options::isolated()`. Rev. 2 (security review 1, L2): every tag, commit, tree and blob is checked against its id after decoding, else `Unusable(Open)` | replace refs are on by default in `gix` and isolation blocks `GIT_NO_REPLACE_OBJECTS`, so `Located.commit` could name a commit whose content was not the one read; rev. 1's plants could not go red (`gix` ignores `refStorage`; no env-map API for a `$HOME` canary) (review M4). `gix` does not check ids, and another user can own the objects behind an alternate | the `$HOME` canary (cannot reach `gix` without the process env) |
 | D665 | One resolver `git::git_dirs(root, trusted)` feeds `owned` (T11), `read_at::open` (T3) and the `extensions` parse (T7); `gix` opens exactly the resolved git dir; a `commondir` inside a `.git` directory is refused (`NoGitDirs::CommonDirInGitDir` → `Unusable(Open)`, not owned) | rev. 1 resolved git dirs three ways (`linked_git_dirs` returns `None` for a `.git` dir, `git.rs:170`; T7; `gix`), and `gix` follows a `commondir` in a `.git` dir that nothing checked; `open_path_as_is` on the worktree would open it as a git dir (review L4) | a new `Refused` variant (breaks exhaustive matches at `ignore_files.rs:290`, `own_path.rs:378`) |
 | D666 | A foreign `sources` checkout (origin matches, D648 fails) is a tried copy: `<local>` = `local copy of sources entry <K> (<layer> config) is owned by another user`, as for automatic candidates; a not-a-checkout entry is no copy (`<local>` stays `no local copy`) | V §6.1 L2 lists `is owned by another user`; rev. 1's F.3 set `first_miss` for a foreign candidate but not for a foreign entry (review L3) | `no local copy` for a foreign entry (hides why the user's own mapping was not read) |
 | D667 | What `gix` reads before we can check its result is checked first, by its own rules: `config.worktree` and a worktree's `gitdir` as D663's files; the whole alternates chain, walked with `gix`'s parser (≤ 5 deep, ≤ 32 in all, else `Unusable(Open)`); `commondir` is trimmed at its end only, and the common dir `gix` opened must be the one `git_dirs` resolved | all three seen in T3 and G1: a FIFO as one of these files hangs `open`; with a leading blank in `commondir`, `owned` (D665) judged one folder and `gix` opened another | refuse any alternates (breaks `git clone --shared` checkouts); a parser of our own (a second differential) |
 | D668 | `packed-refs` has a cap of its own, 16 MiB (`PACKED_REFS_CAP`), still only as a regular file; every other git file keeps D663's `GIT_FILE_CAP` | 1 MiB is about 18 000 tags: a real, large repository was passed over as `cannot be opened` (leg G2); with the cap planted away, the test that opens 300 000 refs (17 MiB) took under 1 s in a debug build | one larger cap for every git file (no other grows with the repository); no cap (`gix` reads the file whole) |
 | D669 | The ref and the file in `<local>` are escaped (`term::escape`) and clipped (`TEXT_MAX`) each, as `<dir>` is. `<local>` is printed only behind `include <label>`; the D650, D648 and D662 texts, which stand alone, name neither. A nested want still gets no note for its reason (D563) | for a nested want both are text of a followed file (VD62); its VD42 label already names project, ref and file, so `<local>` adds no text, but a reason must not carry a control character or an unbounded ref | a text without them for nested wants (a form outside §F.6; the label names them anyway); escaping only in the sinks (JSON and the stored record would hold the raw text, `<dir>` not) |
 | D695 | The pass's files say whether the include limit was reached (`ProjectFiles::limit_reached`), and an include without a record then reads `could not be read (include limit 150 reached)` whatever the switches; amends D483, whose row-82 text for both switches off stays when the limit was not reached | local reads take slots (D653) and need no switch, so a default run can reach the limit; seen in a whole run: `is not read (no local copy; api-includes = false)` for a file that the copy has. The per-file cap (D546) counts as the limit, as in the warning | a record per include past the limit when both switches are off (undoes D546's bound); dropping row 82's text for an unrecorded want (a model built without the phase needs it, `unrecorded_both_off_is_not_read_off`) |
+| D696 | `gix` may decode an object in at most 64 MiB (`DECODE_CAP` = `allocLimit`; `TREE_CAP`, `HEADER_CAP` and `BLOB_CAP` still bound the object itself, by its header). A lookup pays the budget of D697 for what `gix` does: 4 KiB for each look at an object and for each delta below it, then the whole buffer, or 64 MiB when decoding fails. A chain of more than 4 095 deltas is `Unusable(Open)` | the buffer holds the largest object of the delta chain twice, and the deltas: with 8 MiB a file of 600 KB next to one of 5.3 MB in a pack could not be read (security review 1, L3). A higher limit alone would let a small folder with a large base cost 64 MiB of work while the budget counts its size. `git` writes no longer chain | going on to the next source when `blob` fails (D645: a located file ends the route); counting the object's size only |
+| D697 | One budget per run for finding files: 1 GiB decoded (`LOOKUP_CAP`), over all copies. The object that does not fit, and every lookup after it, is `Unusable(Spent)`: `<local>` = `local copy <dir> is not searched (limit of 1 GiB of git folders per run reached)`, then the next source. A count, not a time, so equal runs give equal results | only the 150 reads were bounded, not the misses: 60 nested wide folders and many missing names took 0.85 s per include, hours in all (security review 1, M2); a plain fetch of an included project brings them | a cache of folders (other folders per include avoid it); a time limit (results would differ between runs) |
+| D698 | An include's address is limited: host, project and ref 255 bytes each, a file path, a component reference and a URL 1 024. Over it nothing is read, for the reason `its address is too long`, and the label is cut to `NAME_MAX`; run files, too, their own `local:` included. Every note and warning cuts a label to `TEXT_MAX`; the whole one decides what is a repetition | a YAML alias repeats a text of 500 KB for 3 bytes: one followed file took 528 MB, and each line printed the whole name (security review 1, M3). 255 is the limit of `is_ref_name` and of a project path on GitLab | 4 096 for a file (the review's example: four times the memory, and no real path needs it); a limit on the sum only (one long name would push out the others) |
+| D699 | Packs are found by their own `.idx` only (`core.multiPackIndex=false`) | `gix` takes an `.idx` only next to a regular `.pack`, but opens each pack that a multi-pack index names without a look at it, also outside the folder (`../`): a FIFO there blocked a default run (security review 1, L1). `git` keeps the `.idx` of every pack | a check of `pack/*.pack` (misses names with `../`); reading the index ourselves |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -772,7 +821,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 |---|---|---|---|
 | S21 | `s21_group_follow`, `s21_with_api_includes_still_local` (T22) | API before run repositories | [ ] |
 | S31 (H2) | `locate_ref_order` (T5), `read_at_ignores_working_tree` (T8), `s31_local_at_ref` (T26, the sibling form, review M2) | read the working tree / `HEAD` | [ ] |
-| D593 group-file local path read | `group_sources_entries` (T17, not a checkout), `d593_group_sources_path_read` (T26b) | resolve a group entry against the cwd | [ ] |
+| D593 group-file local path read | `group_sources_entries` (T17, not a checkout), `d593_group_sources_path_read` (T26b) | resolve a group entry against the cwd (red in T26b only: `group_sources_entries` has an absolute path; until then `sources_base_*`, T10, pin the base) | [ ] |
 | S32 (H1 b) | `sources_path_wrong_origin` (T14), `route_local_entry_not_checkout_warns` (T17), `s32_wrong_origin_not_read` (T29) | skip the origin check | [ ] |
 | S33 (M1) | `group_children_*` (T13), `s33_sibling_from_group_folder` (T35) | siblings only among run repositories | [ ] |
 | S41 | `owned_*` (T11), `route_foreign_candidate_warns_next` (T18), `s41_foreign_outside_not_read` (T30) | accept a foreign checkout outside listed folders | [ ] |
@@ -782,7 +831,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | S43 (local) | `s43_local_too_large`, `local_blob_over_cap_no_fallback` (T28) | skip `external_ok` for local reads | [ ] |
 | S53, row 74 (r4 M1 b) | `phase_local_file_host_is_origin_host` (T20), `s53_nested_to_origin_host`, `s53_nested_to_origin_host_evil_enabled` (T32) | the include's host as the local file's host | [ ] |
 | S64 | `route_url_used_wins_over_copies`, `route_url_off_then_copies` (T17), `s64_default_reads_sibling` (T31) | URL used with `api-sources` off | [ ] |
-| Bytes unchanged (V §10) | `phase_local_bytes_unchanged` (T20), `local_checkouts_bytes_unchanged` (T23) | followed files `in_run` | [ ] |
+| Bytes unchanged (V §10) | `phase_local_bytes_unchanged` (T20), `local_checkouts_bytes_unchanged` (T23) | write to a checkout's working tree; write to its `.git/index` (`in_run` writes nothing, T23) | [ ] |
 | VD43 order, P5 | `local_group_order_independent`, `p5_group_folder_equals_inside_app` (T23) | — (properties; S33's plant covers P5) | [ ] |
 | Default no request (VD66, S63) | `local_default_no_request` (T23) | route reads the API with `api-includes` off | [ ] |
 | D606/D609 listed folders | `group_children_unlisted_folder_never_scanned` (T13), `only_listed_folders_children` (T36) | scan every chain folder | [ ] |
@@ -808,7 +857,7 @@ pub struct Located { pub refname: String, pub commit: String /* 40-hex */, pub b
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss { NoCheckout, NoRef, NoFile }          // NotRegular folds into NoFile (D645)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unusable { Reftable, Sha256, LacksObject { promisor: bool }, Open }
+pub enum Unusable { Reftable, Sha256, LacksObject { promisor: bool }, Open, Spent /* D697 */ }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitReadError { NotFound(Miss), Unusable(Unusable), TooLarge, NotUtf8 }
 
@@ -825,7 +874,7 @@ pub fn read_at(dir: &Path, git_ref: Option<&str>, path: &str) -> Result<(String,
 `git_file_ok` on `HEAD`, `config`, `packed-refs`, `objects/info/alternates` of git dir and common dir (→
 `Unusable(Open)`) → `extensions(read_capped(config of common or git dir))` → `Unusable` → `gix` open of exactly
 `git_dir`: `Options::isolated().open_path_as_is(true).config_overrides(["core.useReplaceRefs=false",
-"gitoxide.objects.allocLimit=8388608"])` (D664, D663).
+"core.multiPackIndex=false", "gitoxide.objects.allocLimit=67108864"])` (D664, D699, D696).
 `locate` algorithm: candidate names for `Some(r)`:
 `refs/tags/r`, `refs/remotes/origin/r`, `refs/heads/r` (each only if `r` validates), then `r` if `is_commit_sha(r)`;
 for `None`: `refs/remotes/origin/HEAD` (follow ≤ `SYMREF_DEPTH`); each loose candidate passes `git_file_ok` first (D663);
@@ -962,7 +1011,8 @@ pub(crate) fn copies(p: &Process, run: &RunCandidates, scan: &GroupScan, group_d
 pub const NO_LOCAL_COPY: &str = "no local copy";
 /// `<local>`: `local copy <dir> has no <ref>` (no ref: `refs/remotes/origin/HEAD`), `… has no file <file> at <ref>`,
 /// `… uses reftable`, `… is a SHA-256 repository`, `… lacks an object (partial clone)`, `… lacks an object`,
-/// `… is owned by another user`, `… cannot be opened`; `<dir>` = `shown`, or `of sources entry <K> (<layer> config)`.
+/// `… is owned by another user`, `… cannot be opened`, `… is not searched (limit of 1 GiB of git folders per run
+/// reached)` (D697); `<dir>` = `shown`, or `of sources entry <K> (<layer> config)`.
 pub enum LocalAt<'a> { Copy(&'a LocalCopy), Entry(&'a SourceEntry) }   // Entry: a `sources` path (D654, D666)
 pub fn local_miss(at: LocalAt, why: LocalWhy) -> String;
 /// D662 (verbose): `{local_miss}; it is passed over`, for `Unusable(*)` only.
@@ -1009,14 +1059,14 @@ on every run of T22–T23, T26–T36 that reads a followed file.
 | S2 no repository config names a local path (S27 unchanged); a repository slot never holds a local copy | existing S27 tests, T15 | — (construction) | [ ] |
 | S3 ownership: directory, `.git`, linked git dirs (one resolver, D665) through the D182 seam (current user or root, pinned); foreign read only as a listed folder's child | T1c, T11, T18, T30 | check only `.git`; accept foreign outside; root → foreign | [ ] |
 | S4 symlinks: group children never followed; a `.git` link judged by its own owner; tree links refused; git files that are links refused (D663); a `sources` path canonicalised after a lexical join to its file's folder as opened (D649 rev. 2) | T1c, T8, T10, T11, T13, T34 | `metadata` in the scan; canonical base | [ ] |
-| S5 siblings only in listed folders (D606, D609), none in CI by default | T13, T36 | scan every chain folder | [ ] |
+| S5 siblings only in listed folders (D606, D609), none in CI by default; there no foreign checkout either (T25a) | T13, T25a, T36 | scan every chain folder; pass `trusted-groups` as it is in CI | [ ] |
 | S6 origin check: path = project (and host = include host for (2), (3)) | T1b, T14, T18, T29 | skip the origin or host check | [ ] |
 | S7 file host of a local read = origin host (row 74) | T20, T32 | the include's host | [ ] |
-| S8 hostile repository: isolated open (only `<git_dir>/config` loaded, isolated permissions), nothing executed, includes not followed, replace refs ignored, ref names validated, symref and peel depth, size caps, alternates bounded, no `commondir` in a `.git` dir | T1c, T3, T5, T6, T8, T9 | `Options::default()`; replace refs on; ignore `commondir` | [ ] |
-| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 child probes per folder; one open per directory; git files regular and ≤ 1 MiB before any read (no FIFO hang, no `/dev/zero`); tag/commit headers ≤ 1 MiB, trees ≤ 8 MiB, blobs ≤ 1 MiB before decoding | T5, T6, T7, T13, T16, T20 | local read without a slot; drop `git_file_ok`; drop the header cap | [ ] |
+| S8 hostile repository: isolated open (only `<git_dir>/config` loaded, isolated permissions), nothing executed, includes not followed, replace refs ignored, ref names validated, symref and peel depth, size caps, alternates bounded, no `commondir` in a `.git` dir, objects checked against their ids | T1c, T3, T5, T6, T8, T9, T25e | `Options::default()`; replace refs on; ignore `commondir`; skip the id check | [ ] |
+| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 child probes per folder; one open per directory; git files regular and ≤ 1 MiB before any read (no FIFO hang, no `/dev/zero`), packs by their own index only; tag/commit headers ≤ 1 MiB, trees ≤ 8 MiB, blobs ≤ 1 MiB before decoding; ≤ 64 MiB per decoding, ≤ 1 GiB of it per run to find files; addresses ≤ 255 and 1 024 bytes | T5, T6, T7, T13, T16, T20, T25b, T25c, T25d, T25f | local read without a slot; drop `git_file_ok`; drop the header cap; a budget per lookup; use the multi-pack index | [ ] |
 | S10 a `sources` path's directory in no output; `<dir>` escaped and clipped | T19, T33 | print the path | [ ] |
 | S11 locally read text guarded in every sink | T33 | locally read files as run files | [ ] |
-| S12 nothing written to a checkout | T20, T23 | followed files `in_run` | [ ] |
+| S12 nothing written to a checkout | T20, T23 | write to a checkout's working tree; write to its `.git/index` | [ ] |
 | S13 a default run makes no request | T23 | API with the switch off | [ ] |
 | S14 a used URL entry wins over local copies; an unused one falls through (S64) | T17, T31 | URL with `api-sources` off | [ ] |
 
@@ -1051,8 +1101,8 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - A real foreign-owned checkout (a second user, or a root-owned one under `sudo`) outside and inside a listed folder.
 - The static binary (`result/bin/pin-toolkit`) run once against a real sibling checkout on a musl-only host (T3's STATIC
   only proves the musl build compiles; T37 runs `--version`).
-- A repository whose objects make `gix` allocate past the caps through delta bases (D663's residual): watched in the
-  security review, not tested.
+- A default run over a real group folder with large repositories: that it stays far from the budget of D697 (`-v` names a
+  copy that is not searched).
 - A real group folder with many (> 2 048) entries: the note and the wall time.
 
 ### §K Risks
@@ -1072,13 +1122,17 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
   the change (D661).
 - R7 wall time of group scans in large folders — capped (D647), scanned once per run; §J.
 - R8 disk: two targets at a time; STATIC in `/nix/store`.
-- R9 memory: `gix` has no overall memory limit; D663's caps bound what we ask it to decode, `allocLimit` (if present)
-  the rest; delta bases stay a residual (README Security, §J).
+- R9 memory: `gix` has no overall memory limit, but `allocLimit` bounds the whole buffer an object is decoded in, delta
+  bases included, and it ends circular delta chains; D663's caps bound the objects, D696 the buffer (64 MiB). Residual:
+  the time of a planted pack. A chain of 4 095 deltas over a base of 30 MiB copies some 120 GiB for one object; D697 allows
+  about a dozen such objects when files are looked for, and each of the 150 reads may cost as much. `git fetch` packs what
+  the server sends, whose chains are short (50 by default), so it takes local write access or an unpacked archive.
 - R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
   request is in flight then; V1e-2b revisits (review N1).
 - R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
-- R12 a FIFO planted as a loose object or a pack file (`.pack`, `.idx`, `multi-pack-index`) is not checked before `gix`
-  opens it: at worst a hang, nothing is read or run; it needs local write access to the checkout (D667).
+- R12 a FIFO planted as a loose object, a `.pack` or an `.idx` is not opened: `gix` takes regular files only, and no
+  multi-pack index names others (D699; `hostile_fifo_pack`, `hostile_fifo_loose_object`). Residual: a file swapped after
+  that look, as R4.
 
 ### §L Open for main (recommended defaults)
 

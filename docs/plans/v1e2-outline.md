@@ -118,7 +118,7 @@ resolvable (amends VD44/D40), with its planted violation (a repository-slot entr
 ## 6. Decision ranges
 
 V1e-2a D640–D659, its overflow (plan review, reviews) D660–D669 (the plan review used D660–D666); V1e-2b D670–D684, overflow D685–D694; D695–D699
-spare. V1e-1c uses D486–D500 and D610–D619; V1e-1d is reserved from D620 (D620–D639 left to it). A part that runs out
+taken by V1e-2a. V1e-1c uses D486–D500 and D610–D619; V1e-1d is reserved from D620 (D620–D639 left to it). A part that runs out
 asks main for the next block; numbers are never reused.
 
 Rebase rule: each part records BA at its T0 as a named commit (D343): main's tip after V1e-1c's merge (2a), the 2a
