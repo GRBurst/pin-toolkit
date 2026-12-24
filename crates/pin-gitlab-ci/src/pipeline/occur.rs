@@ -71,6 +71,14 @@ static SEVERAL: &str = "one of several conditionally included files";
 /// The `what` of the occurrences that `close` adds when the scan was cut.
 const STOPPED: &str = "the occurrence scan stopped at its limit";
 
+/// A text over this many bytes is split into names once ([`Scan::names_in`]).
+/// Below it a visit, which costs a step, reads it again: most scalars are
+/// short and read once, and an entry costs more than they do.
+const LONG_TEXT: usize = 256;
+
+/// The variable names in a text, by their place in it.
+type NamesIn = Rc<[Range<usize>]>;
+
 /// What the occurrence scan found so far (§F.9).
 pub(super) struct Scan {
     /// The cap of `steps`; a field so that tests can lower it.
@@ -85,8 +93,11 @@ pub(super) struct Scan {
     seen: HashSet<(DefId, FileId, usize, String)>,
     /// B1–B3 and forwarding: one per unit of work (D366).
     steps: usize,
-    /// D → the variable names in its value, lexed once (B3, review M3).
-    names: HashMap<DefId, Rc<[Range<usize>]>>,
+    /// The names in the values of definitions (B3, review M3) and in long
+    /// texts, by the address of the scalar, which its entry keeps alive.
+    /// They depend on the text alone: what a name reads, and whether a
+    /// position is a read, is decided per visit (D704).
+    names: HashMap<*const Scalar, (Rc<Scalar>, NamesIn)>,
     /// R-3: `(value site, d, at, what)`, `settle` finds the definition of
     /// `d`'s name there. By id: every use adds one (D703).
     later: Vec<(Site, DefId, Site, String)>,
@@ -212,6 +223,14 @@ impl Scan {
         }
     }
 
+    /// Where the variable names in the text of `s` are, found once per scalar:
+    /// aliases, `extends` and definitions share one (D704).
+    fn names_in(&mut self, s: &Rc<Scalar>) -> NamesIn {
+        let entry = self.names.entry(Rc::as_ptr(s));
+        let found = || (Rc::clone(s), var_names(&s.value).collect());
+        Rc::clone(&entry.or_insert_with(found).1)
+    }
+
     /// B3: what each definition bound in `scope` reads there, once per scope
     /// (the caller keeps a scope's `Rc` and passes it once): one step per
     /// name; a value without one costs none (review M3).
@@ -226,19 +245,12 @@ impl Scan {
                 self.cut = true;
                 return;
             }
-            let value = &defs.value(f).value;
-            let names = self.names.entry(f).or_insert_with(|| {
-                let var = |t| match t {
-                    Tok::Var { name, .. } => Some(name),
-                    _ => None,
-                };
-                lex(value, true).into_iter().filter_map(var).collect()
-            });
-            for name in Rc::clone(names).iter() {
+            let value = defs.value(f);
+            for name in self.names_in(value).iter() {
                 if !self.tick() {
                     return;
                 }
-                if let Some(d) = read_by(scope, &value[name.clone()]) {
+                if let Some(d) = read_by(scope, &value.value[name.clone()]) {
                     self.reads.entry(f).or_default().insert(d);
                 }
             }
@@ -261,6 +273,14 @@ impl Scan {
             }
         }
     }
+}
+
+/// The variable names in `text` (`$NAME`, `${NAME}` and `%NAME%`), by place.
+fn var_names(text: &str) -> impl Iterator<Item = Range<usize>> {
+    lex(text, true).into_iter().filter_map(|t| match t {
+        Tok::Var { name, .. } => Some(name),
+        _ => None,
+    })
 }
 
 /// The definition `name` reads in `scope`: its binding's, or the one a
@@ -320,18 +340,20 @@ impl Acc {
     }
 
     /// A scalar's `$NAME`, `${NAME}` and `%NAME%` (B1).
-    fn scalar(&mut self, s: &Scalar, scan: &mut Scan) {
+    fn scalar(&mut self, s: &Rc<Scalar>, scan: &mut Scan) {
         if !scan.tick() {
             return;
         }
-        for tok in lex(&s.value, true) {
-            if let Tok::Var { name, .. } = tok {
-                let name = Ref::Name(s.value[name].into());
-                self.push(&Read {
-                    what: name,
-                    at: s.site.clone(),
-                });
-            }
+        let names = match s.value.len() > LONG_TEXT {
+            true => scan.names_in(s),
+            false => var_names(&s.value).collect(),
+        };
+        for name in names.iter() {
+            let name = Ref::Name(s.value[name.clone()].into());
+            self.push(&Read {
+                what: name,
+                at: s.site.clone(),
+            });
         }
     }
 }

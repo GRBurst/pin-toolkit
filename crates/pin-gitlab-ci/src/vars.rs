@@ -32,6 +32,8 @@ pub(crate) enum Tok {
 /// Splits `s` into tokens. `$NAME` and `${NAME}` are variables; `%NAME%` is
 /// one only with `percent` (definition values).
 pub(crate) fn lex(s: &str, percent: bool) -> Vec<Tok> {
+    #[cfg(test)]
+    steps::lexed(s.len());
     let mut out = Vec::new();
     let mut lit = 0;
     let mut i = 0;
@@ -342,7 +344,7 @@ impl Defs {
     }
 
     /// The scalar a definition reads.
-    pub(crate) fn value(&self, id: DefId) -> &Scalar {
+    pub(crate) fn value(&self, id: DefId) -> &Rc<Scalar> {
         &self.values[id.0 as usize]
     }
 

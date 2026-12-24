@@ -1003,6 +1003,75 @@ mod tests {
         assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
     }
 
+    /// D704 (security review 3, N1): a text that aliases, `extends` or many
+    /// variables share is split into tokens once, not once per reader (an
+    /// included file of 763 KB took 5 minutes).
+    #[test]
+    fn shared_text_is_lexed_once() {
+        let (n, text) = (200, "f".repeat(16 << 10));
+        let per = |line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+        let rows = [
+            ("alias", format!("j: {{needs: [{}]}}\n", "*f,".repeat(n))),
+            (
+                "extends",
+                format!(
+                    ".t: {{note: *f}}\n{}",
+                    per(&|i| format!("j{i}: {{extends: .t}}\n"))
+                ),
+            ),
+            (
+                "own text",
+                format!(
+                    ".t: {{note: \"{text}\"}}\n{}",
+                    per(&|i| format!("j{i}: {{extends: .t}}\n"))
+                ),
+            ),
+            (
+                "variables",
+                format!("variables:\n{}", per(&|i| format!("  V{i}: *f\n"))),
+            ),
+        ];
+        let many = rows.iter().filter_map(|(what, rest)| {
+            value::steps::take_lexed();
+            evaluated(&format!(".f: &f \"{text}\"\n{rest}"));
+            let times = value::steps::take_lexed() / text.len();
+            (times > 10).then_some((*what, times))
+        });
+        assert_eq!(many.collect::<Vec<_>>(), []);
+    }
+
+    /// D704 (guard): only where the names are is kept; what a name reads is
+    /// found per reader. One long text is read by a job with its own `A`, by
+    /// one without, by one that inherits none, and as an image.
+    #[test]
+    fn shared_text_reads_per_scope_and_position() {
+        let text = format!(
+            "variables: {{A: g}}\n.f: &f \"r/{}:$A\"\nown: {{variables: {{A: j}}, script: [*f]}}\n\
+             global: {{script: [*f]}}\nnone: {{inherit: {{variables: false}}, script: [*f]}}\nuse: {{image: *f}}\n",
+            "f".repeat(1000)
+        );
+        let ev = evaluated(&text);
+        let reads = |line: usize| -> Vec<&str> {
+            let def = |o: &&pin_core::origin::Occurrence| {
+                ev.project.defs[o.def.0 as usize].at.line == line
+            };
+            ev.project
+                .occurrences
+                .iter()
+                .filter(def)
+                .map(|o| &*o.what)
+                .collect()
+        };
+        assert_eq!((reads(0), reads(2)), (vec!["script"], vec!["script"]));
+        let uses: Vec<_> = ev
+            .project
+            .uses
+            .iter()
+            .map(|u| (&*u.context, u.at.line))
+            .collect();
+        assert_eq!(uses, [("job use", 1)]);
+    }
+
     #[test]
     fn evaluate_occurrence_budget() {
         // D366 (T38b, review L2, L3): the occurrence scan, the forwarding and the

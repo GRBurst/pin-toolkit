@@ -251,6 +251,18 @@ pub(crate) mod steps {
         PROBES.with(|c| c.set(n));
     }
 
+    thread_local!(static LEXED: Cell<usize> = const { Cell::new(0) });
+
+    /// Counts the `n` bytes of a text split into tokens (`vars::lex`).
+    pub(crate) fn lexed(n: usize) {
+        LEXED.with(|c| c.set(c.get() + n));
+    }
+
+    /// The bytes split into tokens on this thread since the last call.
+    pub(crate) fn take_lexed() -> usize {
+        LEXED.with(|c| c.replace(0))
+    }
+
     /// One probe of a token span or a map entry.
     pub(crate) fn probe() {
         PROBES.with(|c| {
