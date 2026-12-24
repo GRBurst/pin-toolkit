@@ -13,6 +13,7 @@ use pin_core::yaml::Doc;
 use super::budget;
 use super::entries::{EntryUse, entry_uses};
 use super::include::config_doc;
+use super::occur::alias_facts;
 use super::uses::{declared_images, file_targets};
 use super::value::{Scalar, Value, file_value, file_value_checked, too_deep_msg};
 
@@ -43,6 +44,8 @@ pub(crate) struct Facts {
     /// (document, its include entries) of the documents GitLab does not read
     /// (D630): every one but the configuration.
     pub others: Vec<(usize, Vec<EntryUse>)>,
+    /// [`alias_facts`].
+    pub alias_reads: Vec<(usize, usize)>,
 }
 
 /// Why a file did not load.
@@ -267,6 +270,7 @@ impl<'f> Loader<'f> {
                     (!entries.is_empty()).then_some((i, entries))
                 })
                 .collect(),
+            alias_reads: alias_facts(&text, &docs),
         };
         Ok(Rc::new(FileModel {
             id: file.id,
@@ -332,6 +336,16 @@ mod tests {
                 format!("{:?}", (&targets, &declared)),
                 "{shape} {display}"
             );
+        });
+    }
+
+    /// D629: the alias reads taken when a file is read are what the walk of
+    /// its tree finds.
+    #[test]
+    fn alias_facts_equal_the_walk() {
+        parity_models(|shape, m, _| {
+            let walked = alias_facts(&m.text, &tree_of(m));
+            assert_eq!(m.facts.alias_reads, walked, "{shape} {}", m.display);
         });
     }
 

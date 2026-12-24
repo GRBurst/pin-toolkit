@@ -2193,8 +2193,8 @@ mod tests {
             .map(|i| format!("j{i}: {{variables: *t}}\n"))
             .collect();
         let files = MemFiles::new().run(MAIN, &format!(".t: &t {{{anchors}}}\n{aliases}"));
-        let m = Loader::new(&files).load(MAIN).expect("loads");
         value::steps::budget(4 * (n + n));
+        let m = Loader::new(&files).load(MAIN).expect("loads");
         let mut also = HashMap::new();
         occur::alias_reads(&m, &mut also);
         assert_eq!(also.len(), n);
@@ -2555,9 +2555,9 @@ mod tests {
         }
         text += &format!("b: {{script: *l{}}}\n", levels - 1);
         let files = MemFiles::new().run(MAIN, &text);
-        let m = Loader::new(&files).load(MAIN).expect("loads");
         let nodes = 3 * levels + 8;
         value::steps::budget(8 * nodes);
+        let m = Loader::new(&files).load(MAIN).expect("loads");
         let mut also = HashMap::new();
         occur::alias_reads(&m, &mut also);
         assert_eq!(also.len(), 1);

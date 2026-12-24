@@ -19,7 +19,7 @@ use super::{Built, Target, budget};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 use pin_core::share::{TEXT_MAX, clip};
 use pin_core::text::LineIndex;
-use pin_core::yaml::{PathSeg, Tree};
+use pin_core::yaml::{Doc, PathSeg, Tree};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
@@ -448,12 +448,22 @@ fn item(pos: Pos) -> Pos {
 }
 
 /// PI (D385): why each anchored scalar of `m` that an alias reads outside a
-/// use position may not be edited, by site: the first such alias by offset.
-/// Each document is walked once, and each anchor's node once per kind of
-/// alias position (`at_use`).
+/// use position may not be edited, by site ([`alias_facts`]).
 pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), String>) {
+    let f = clip(&m.display, TEXT_MAX);
+    for &(site, line) in &m.facts.alias_reads {
+        let why = format!("the reference is also read through an alias at {f}:{line}");
+        out.insert((m.id, site), why);
+    }
+}
+
+/// PI (D385): each anchored scalar of a file that an alias reads outside a use
+/// position, as `(its start, the line of the first such alias by offset)`, by
+/// start. Each document is walked once, and each anchor's node once per kind
+/// of alias position (`at_use`).
+pub(super) fn alias_facts(text: &str, docs: &[Doc]) -> Vec<(usize, usize)> {
     let mut first: HashMap<usize, usize> = HashMap::new();
-    for doc in &m.docs {
+    for doc in docs {
         let Some(root) = &doc.root else { continue };
         // (anchor, the alias's path while it may reach a use, its job key
         // blanked) → first alias.
@@ -488,12 +498,12 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
             });
         }
     }
-    let lines = LineIndex::new(&m.text);
-    for (site, at) in first {
-        let (f, l) = (clip(&m.display, TEXT_MAX), lines.line_of(at) + 1);
-        let why = format!("the reference is also read through an alias at {f}:{l}");
-        out.insert((m.id, site), why);
-    }
+    let lines = LineIndex::new(text);
+    let mut out: Vec<_> = (first.into_iter())
+        .map(|(site, at)| (site, lines.line_of(at) + 1))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// PI-r (D385): a scalar a `!reference` reads outside a use position: its

@@ -227,7 +227,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   read, not once per pipeline. RED: `other_documents_charged_once` (two pipelines including one two-document file).
   Permitted change: the multi-document rows of `spend_table` (new literals in this commit). Size ≈ 30.
   files: crates/pin-gitlab-ci/src/pipeline/{load.rs,mod.rs} · verify: TG '' && OPT0 · check: `grep -q 'fn other_documents_charged_once' crates/pin-gitlab-ci/src/pipeline/mod.rs` · depends: T14
-- [ ] V1e1d.T16: Facts, part 3: alias reads. `occur::alias_reads` splits: the walk gives `Facts.alias_reads: Vec<(usize, usize)>`
+- [x] V1e1d.T16: Facts, part 3: alias reads. `occur::alias_reads` splits: the walk gives `Facts.alias_reads: Vec<(usize, usize)>`
   (scalar start, line of its first alias), the reason text is rendered where `also` is filled. RED:
   `alias_facts_equal_the_walk`. Permitted changes: `use_alias_scan_budget`, `nested_alias_scan_budget` set their step budget
   before `load`, since the walk runs there. Planted: drop the `direct` clause → `include_entry_alias_reads_its_anchor` red.
