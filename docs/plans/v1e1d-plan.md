@@ -222,7 +222,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   `docs`. Permitted change: `occur.rs` `setup_with` calls `with_image_paths`. Planted
   (also T1's plant): a loader without `image_paths` → `model_parity` red on the `image-paths` shape. Size ≈ 45.
   files: crates/pin-gitlab-ci/src/pipeline/{load.rs,uses.rs,mod.rs,occur.rs (tests)} · verify: TG '' && OPT0 · check: `grep -q 'fn with_image_paths' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: Fork A
-- [ ] V1e1d.T15: Facts, part 2: documents GitLab does not read (D630). `Facts.others: Vec<(usize, Vec<EntryUse>)>`; `entry_docs`
+- [x] V1e1d.T15: Facts, part 2: documents GitLab does not read (D630). `Facts.others: Vec<(usize, Vec<EntryUse>)>`; `entry_docs`
   goes; `entry_uses_of` reads the config's entries, then `others` with `unread(m, i)`. These documents are charged once, when
   read, not once per pipeline. RED: `other_documents_charged_once` (two pipelines including one two-document file).
   Permitted change: the multi-document rows of `spend_table` (new literals in this commit). Size ≈ 30.

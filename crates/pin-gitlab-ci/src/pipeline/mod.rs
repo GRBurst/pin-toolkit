@@ -42,7 +42,7 @@ use structure::{
     resolve_reached, trigger_paths, trigger_project,
 };
 use uses::job_targets;
-use value::{Map, Scalar, Value, file_value};
+use value::{Map, Scalar, Value};
 
 /// The repository's CI file (V §6.1).
 const MAIN: &str = ".gitlab-ci.yml";
@@ -791,18 +791,6 @@ fn unread(m: &FileModel, doc: usize) -> Failed {
     }
 }
 
-/// The documents of `m` with an entry value, each with why GitLab skips it (L2, T43).
-fn entry_docs(m: &FileModel) -> Vec<(Value, Option<Failed>)> {
-    let doc = |i| match m.config_index == Some(i) {
-        true => Some((m.config.clone()?, None)),
-        false => Some((
-            file_value(m.id, &m.display, &m.text, &m.docs, i)?,
-            Some(unread(m, i)),
-        )),
-    };
-    (0..m.docs.len()).filter_map(doc).collect()
-}
-
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
 /// include sink, ungated (D301: the external include that makes the pipeline
 /// incomplete is the use itself). Each entry gives one use: an anchored item
@@ -816,9 +804,18 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
     };
     let none = Scope::default();
     let mut seen: BTreeSet<[(FileId, usize); 2]> = BTreeSet::new();
-    for (cfg, unread) in built.models.iter().flat_map(|m| entry_docs(m)) {
-        for e in entry_uses(&cfg) {
-            let key = match &e {
+    for m in &built.models {
+        let config = m.config.as_ref().map(entry_uses).unwrap_or_default();
+        // The documents GitLab does not read, around the configuration's: in
+        // document order (L2, T43).
+        let others = &m.facts.others;
+        let split = others.partition_point(|(i, _)| Some(*i) < m.config_index);
+        let (before, after) = others.split_at(split);
+        let docs = (before.iter().map(|(i, es)| (Some(*i), es)))
+            .chain([(None, &config)])
+            .chain(after.iter().map(|(i, es)| (Some(*i), es)));
+        for (doc, e) in docs.flat_map(|(doc, es)| es.iter().map(move |e| (doc, e))) {
+            let key = match e {
                 EntryUse::Component { s, .. } => [(s.site.file, s.site.span.start); 2],
                 EntryUse::Project {
                     project: p,
@@ -856,8 +853,8 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 EntryUse::Project { project, reference } => project.aliased || reference.aliased,
             };
             let target = if borrowed { Target::Borrowed } else { target };
-            let value = match &unread {
-                Some(failed) => Err(failed.clone()),
+            let value = match doc {
+                Some(i) => Err(unread(m, i)),
                 None => finish(value, [gate.as_ref(), None, None]),
             };
             project.uses.push(Use {
@@ -2705,7 +2702,7 @@ mod tests {
         let want = [
             // (shape, pipelines, uses, units)
             ("spec_two_docs", 1, 2, 403),
-            ("two_pipelines", 2, 7, 932),
+            ("two_pipelines", 2, 7, 762),
             ("unread_component", 1, 2, 257),
             ("image_paths", 2, 2, 408),
             ("alias_dag12", 1, 1, 2173),
@@ -2720,6 +2717,39 @@ mod tests {
             ("followed", 1, 3, 573),
         ];
         assert_eq!(got, want);
+    }
+
+    /// D630: a document GitLab does not read is charged when its file is
+    /// read, once, not once per pipeline that includes the file.
+    #[test]
+    fn other_documents_charged_once() {
+        let n = 1_000;
+        let items = "a,".repeat(n);
+        let two = format!("a: {{script: [x]}}\n---\ncomponent: $X/tpl@1.0\nbig: [{items}]\n");
+        let spent = |roots: &[&str]| {
+            let lib = MemFiles::new().repo("two.yml", &two);
+            let files = (roots.iter()).fold(lib, |f, r| f.run(r, "include: two.yml\n"));
+            let ev = evaluate(&files, &Inputs::default());
+            // One use of the other document per pipeline.
+            assert_eq!(ev.roots.len(), roots.len());
+            assert_eq!(ev.project.uses.len(), roots.len());
+            budget::spent()
+        };
+        let (one, both) = (spent(&[MAIN]), spent(&[MAIN, "other.yml"]));
+        let doc = n * budget::node_units();
+        assert!(one >= doc, "charged: {one}");
+        assert!(both - one < doc, "once: {one} -> {both}");
+    }
+
+    /// D630: include-entry uses are in document order, an unread document
+    /// before the configuration included.
+    #[test]
+    fn guard_entry_uses_in_document_order() {
+        let text = "spec: {}\ncomponent: $X/a@1\n---\ninclude:\n  - component: $X/b@1\n";
+        let uses = evaluated(text).project.uses;
+        let at: Vec<_> = uses.iter().map(|u| (u.at.line, u.value.is_ok())).collect();
+        assert_eq!(at, [(1, false), (4, false)]);
+        assert_eq!(uses[0].context, "key component");
     }
 
     /// The keys of `.a` and of `j` (merge applied) in the two merge shapes:

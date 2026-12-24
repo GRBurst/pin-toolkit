@@ -11,9 +11,10 @@ use pin_core::plugin::ImagePaths;
 use pin_core::yaml::Doc;
 
 use super::budget;
+use super::entries::{EntryUse, entry_uses};
 use super::include::config_doc;
 use super::uses::{declared_images, file_targets};
-use super::value::{Scalar, Value, file_value_checked, too_deep_msg};
+use super::value::{Scalar, Value, file_value, file_value_checked, too_deep_msg};
 
 /// One loaded file: its text, every document and the configuration document.
 #[derive(Debug)]
@@ -39,6 +40,9 @@ pub(crate) struct Facts {
     pub targets: Vec<(&'static str, bool, Rc<Scalar>)>,
     /// [`declared_images`].
     pub declared: Vec<usize>,
+    /// (document, its include entries) of the documents GitLab does not read
+    /// (D630): every one but the configuration.
+    pub others: Vec<(usize, Vec<EntryUse>)>,
 }
 
 /// Why a file did not load.
@@ -252,9 +256,17 @@ impl<'f> Loader<'f> {
             None => None,
         };
         let (id, display, paths) = (file.id, &file.display, &self.image_paths);
+        let others = (0..docs.len()).filter(|&i| Some(i) != config_index);
         let facts = Facts {
             targets: file_targets(id, display, &text, &docs, paths),
             declared: declared_images(id, display, &text, &docs, paths),
+            others: others
+                .filter_map(|i| {
+                    let value = file_value(id, display, &text, &docs, i)?;
+                    let entries = entry_uses(&value);
+                    (!entries.is_empty()).then_some((i, entries))
+                })
+                .collect(),
         };
         Ok(Rc::new(FileModel {
             id: file.id,
