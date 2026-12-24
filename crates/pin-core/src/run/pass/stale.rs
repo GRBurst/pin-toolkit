@@ -447,7 +447,8 @@ mod tests {
         };
         let mut m = Model::over(&files);
         for token in &tokens {
-            let at = m.site(file, token);
+            let mut at = m.site(file, token);
+            at.comment_ok = true; // as GitLab's `services: [...]` line
             let lit = m.lit(&at);
             m.use_ok("image", at, "j", vec![lit]);
         }

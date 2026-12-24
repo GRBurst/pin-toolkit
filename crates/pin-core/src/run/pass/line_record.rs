@@ -44,8 +44,8 @@ pub(super) enum Said<'f> {
         items: Vec<&'f str>,
     },
     /// Everything else, such as a list whose length is not the number of
-    /// slots, or any comment on a line without slots: not read, never
-    /// replaced.
+    /// slots, any comment on a line without slots, or the bytes of a string
+    /// the line ends in (D635): not read, never replaced.
     Note,
 }
 
@@ -57,8 +57,9 @@ impl<'f> Lines<'f> {
         files: &'f dyn ProjectFiles,
     ) -> Self {
         let mut index: BTreeMap<FileId, LineIndex> = BTreeMap::new();
-        // Per line: the end of its last token, its uses and its slots.
-        type Found = (usize, Vec<usize>, Vec<usize>);
+        // Per line: the end of its last token, its uses and its slots, and
+        // whether it ends inside a string, by a token that starts on it.
+        type Found = (usize, Vec<usize>, Vec<usize>, bool);
         let mut found: BTreeMap<LinePlace, Found> = BTreeMap::new();
         for (i, u) in project.uses.iter().enumerate() {
             #[cfg(test)]
@@ -69,21 +70,25 @@ impl<'f> Lines<'f> {
             };
             let index = index.entry(file).or_insert_with(|| LineIndex::new(text));
             let place = (file, index.line_of(span.end));
-            let (end, uses, slots) = found.entry(place).or_default();
+            let (end, uses, slots, string) = found.entry(place).or_default();
             *end = span.end.max(*end);
+            *string |= u.at.line == place.1 && !u.at.comment_ok;
             uses.push(i);
             if p.record_slot(token) {
                 slots.push(span.start);
             }
         }
-        let line = |((file, line), (end, uses, mut slots)): (LinePlace, Found)| {
+        let line = |((file, line), (end, uses, mut slots, string)): (LinePlace, Found)| {
             slots.sort_unstable();
             slots.dedup();
             let rest = text_of(files, file).zip(index[&file].line_end(line));
             let rest = rest.and_then(|(text, stop)| text.get(end..stop));
             // A lone `\r` ends the line too (as `Site::line_tag` reads it).
             let rest = rest.unwrap_or_default().split('\r').next();
-            let said = said(rest.unwrap_or_default(), end, slots.len());
+            let said = match said(rest.unwrap_or_default(), end, slots.len()) {
+                Said::Record { .. } if string => Said::Note, // D635
+                said => said,
+            };
             ((file, line), Line { uses, slots, said })
         };
         let lines = found.into_iter().map(line).collect();
@@ -223,7 +228,8 @@ mod tests {
         let mut m = Model::over(files);
         for t in tokens {
             let token = t.trim_start_matches('!').replace("{D}", D);
-            let at = m.site("ci.yml", &token);
+            let mut at = m.site("ci.yml", &token);
+            at.comment_ok = true; // the fake refuses one after a `[`
             if t.starts_with('!') {
                 let why = Skip::new(ReasonClass::Policy, "unknown variable");
                 m.use_err("image", at, "j", why, &[]);
@@ -321,6 +327,23 @@ mod tests {
             let (read, _) = read_flow(&[A, token], " # 1.0");
             assert_eq!(read[0].as_deref(), Some("1.0"), "{token}");
         }
+    }
+
+    /// D635: a line that ends inside a string holds no comment: its `# 0.9`
+    /// is no record. A token that began on an earlier line says nothing about
+    /// this one.
+    #[test]
+    fn string_at_the_line_end_is_no_record() {
+        let of = |line_ok, start_ok| {
+            let files = flow(&["\"x\n  y\"", A], ", \"K # 0.9\n  Y\"");
+            let mut project = uses(&files, &["\"x\n  y\"", A]);
+            project.uses[0].at.comment_ok = start_ok;
+            project.uses[1].at.comment_ok = line_ok;
+            let (read, said) = read(&files, &project);
+            (read[1].map(str::to_owned), format!("{said:?}"))
+        };
+        assert_eq!(of(false, true), (None, "Note".to_string()));
+        assert_eq!(of(true, false).0.as_deref(), Some("0.9"));
     }
 
     /// D624: without a slot nothing on the line takes a tag of a list.
@@ -575,7 +598,7 @@ mod tests {
         let mut start = text.find('$').expect("a token");
         for token in &tokens {
             let span = start..start + token.len();
-            let at = Site::new(FileId(0), &text, 1, span, token, false);
+            let at = Site::new(FileId(0), &text, 1, span, token, true);
             let lit = m.lit(&at);
             m.use_ok("image", at, "j", vec![lit]);
             start += token.len() + 1;
