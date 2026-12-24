@@ -21,8 +21,8 @@ struct Hops {
     /// transport error after a followed redirect belongs to that hop,
     /// while the error keeps the request URL.
     last: Option<reqwest::Url>,
-    /// A hop to another origin, to be made by [`execute`] without the
-    /// request's credentials (D761).
+    /// A hop to another origin, the same-host https upgrade included, to
+    /// be made by [`execute`] (D761).
     leave: Option<reqwest::Url>,
     /// The number of URLs requested up to the last `leave`.
     before: usize,
@@ -203,9 +203,11 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
 ///
 /// The client itself never leaves the request's origin (D761): reqwest
 /// copies the **original** headers onto every hop and drops `Authorization`
-/// only on a hop whose host differs from the one before, so on A -> B -> B
-/// the second B request would carry it again. The policy stops there and
-/// [`execute`] goes on without credentials.
+/// only on a hop whose host or port differs from the one before, so on
+/// A -> B -> B the second B request would carry it again. They include the
+/// `Proxy-Authorization` it adds to an http request, which after an https
+/// upgrade would go to the server. The policy stops there and [`execute`]
+/// goes on.
 pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, String> {
     let redirect = match kind {
         Redirects::Never => reqwest::redirect::Policy::none(),
@@ -220,7 +222,7 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
                     return false;
                 }
                 hops.last = Some(next.clone());
-                if same_origin(prev, next) || same_host_upgrade(prev, next) {
+                if same_origin(prev, next) {
                     return true;
                 }
                 hops.before = count;
@@ -373,8 +375,9 @@ impl Net {
 /// `request` and its redirects. The client follows those that stay on the
 /// origin; one that leaves it is a new request here, which has no header of
 /// the old one but `Accept`, and no body, so no later hop, back to the first
-/// origin included, can carry the credentials again (D761). All of them
-/// share the request's timeout.
+/// origin included, can carry the credentials again (D761). The same-host
+/// https upgrade keeps the caller's headers, but none that reqwest added
+/// for an http proxy. All of them share the request's timeout.
 async fn follow_all(
     client: &reqwest::Client,
     request: reqwest::Request,
@@ -382,17 +385,22 @@ async fn follow_all(
     let start = tokio::time::Instant::now();
     let url = request.url().clone();
     let timeout = request.timeout().copied();
-    let accept = request.headers().get(reqwest::header::ACCEPT).cloned();
+    let mut headers = request.headers().clone();
+    headers.remove(reqwest::header::CONTENT_TYPE); // no hop here has a body
     let method = match *request.method() {
         reqwest::Method::HEAD => reqwest::Method::HEAD,
         _ => reqwest::Method::GET,
     };
     let mut result = client.execute(request).await;
     while let Some(next) = HOPS.with(|hops| hops.borrow_mut().leave.take()) {
-        let mut request = reqwest::Request::new(method.clone(), next);
-        if let Some(accept) = &accept {
-            (request.headers_mut()).insert(reqwest::header::ACCEPT, accept.clone());
+        // The answer that was not followed has the URL before `next`.
+        if !(result.as_ref()).is_ok_and(|prev| same_host_upgrade(prev.url(), &next)) {
+            let accept = headers.remove(reqwest::header::ACCEPT);
+            headers.clear();
+            headers.extend(accept.map(|accept| (reqwest::header::ACCEPT, accept)));
         }
+        let mut request = reqwest::Request::new(method.clone(), next);
+        *request.headers_mut() = headers.clone();
         *request.timeout_mut() = timeout.map(|t| t.saturating_sub(start.elapsed()));
         result = client.execute(request).await;
     }
