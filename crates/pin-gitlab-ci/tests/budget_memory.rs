@@ -830,10 +830,9 @@ fn extends_heavy_2mb_single_file_fits() {
 /// step cap stopped `flat` at about 1.06 × the default whatever the setting).
 /// M1 (T30): the densest 2 MiB file (a node per two bytes) passes the reserve
 /// (9 units per byte) and exceeds the budget afterwards (1 M nodes are 21 M
-/// units). Its one model peaks at 560 MB of heap, about 520 MB at the old
-/// reserve of 10 units per byte (1.95 MB): the §G.4 `flowseq` shape splits
-/// the same nodes over four files and peaks at 249 MB, so the 500 MB target
-/// does not cover this single file (§L, B.T34).
+/// units). Its one model peaks at 515 MB of heap: the §G.4 `flowseq` shape
+/// splits the same nodes over four files and peaks at 240 MB, so the 500 MB
+/// target does not cover this single file (§L, B.T34).
 #[test]
 #[ignore = "release"]
 fn hostile_2mb_file_stays_bounded() {
@@ -1243,7 +1242,7 @@ fn print_cost(name: &str, n: usize, at_90: bool, c: &Cost) {
 
 /// Peak RSS of the pass (D408, M4 (c)).
 const TARGET_RSS: usize = 700_000_000;
-/// The 2 MiB flow file: one model keeps about 560 MB heap and 695 MB RSS
+/// The 2 MiB flow file: one model keeps about 520 MB heap and 650 MB RSS
 /// (T30 residual (1)); D408 accepts 600 MB and 750 MB for this row only.
 const FLOW_HEAP: usize = 600_000_000;
 const FLOW_RSS: usize = 750_000_000;

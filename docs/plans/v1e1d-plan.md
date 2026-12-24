@@ -261,6 +261,12 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   `FOLLOW_HEAP`/`FOLLOW_RSS` follow the measurement (+ 15 %), `TARGET_BYTES`/`TARGET_RSS` stay; the comments with byte figures in `budget.rs` and
   `budget_memory.rs` get the new numbers; weights and the default of `limits.project-units` unchanged (D633). Size ≈ 20.
   files: crates/pin-gitlab-ci/src/pipeline/{value.rs,budget.rs (comments)}, crates/pin-gitlab-ci/tests/budget_memory.rs · verify: TG '' && MEM && OPT0 · check: `grep -q 'fn scalars_of_one_job_share_top' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T20
+- [x] V1e1d.T21b: Facts cost nothing where there is nothing to find (found by T21's numbers: the 2 MiB flow-file rows were
+  7.9 % above BA, from the facts of T14 and T17). `reference_facts` follows aliases only in a document that writes a
+  `!reference`; `file_scalars` scans the token line ends only when a scalar is selected. Same facts, same charges. RED:
+  `reference_facts_skip_edges` (a tag reached only through an alias, and another tag), `unselected_scalars_cost_no_token_scan`.
+  MEM: both 2 MiB flow-file rows within 2 % of BA, into `$RD/memory.md`. Size ≈ 10.
+  files: crates/pin-gitlab-ci/src/pipeline/{occur.rs,value.rs,load.rs (tests),budget.rs (comments)}, crates/pin-gitlab-ci/tests/budget_memory.rs (comments) · verify: TG '' && MEM && OPT0 · check: `grep -q 'fn reference_facts_skip_edges' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T21
 
 Lane M ends with TG ''.
 

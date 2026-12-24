@@ -382,6 +382,34 @@ mod tests {
         });
     }
 
+    /// V1e1d.T21b: aliases are followed for the `!reference` facts only in a
+    /// document that writes one; a tag reached through an alias is still found
+    /// at that place, and another tag is not one.
+    #[test]
+    fn reference_facts_skip_edges() {
+        use crate::pipeline::occur::Seg;
+        use crate::pipeline::value::steps;
+        let parse = |text: &str| pin_core::yaml::tree(text).expect("valid YAML");
+        // No `!reference`: no alias walk is entered, whatever else is tagged.
+        let docs = parse(".x: &x !other [.a, b]\nj: {image: *x}\n---\nk: &k {a: *x}\nl: *k\n");
+        steps::budget(0);
+        let (tags, own) = reference_facts(&docs);
+        steps::budget(usize::MAX);
+        assert!(tags.is_empty() && own.is_empty(), "{tags:?} {own:?}");
+        // The tag is written away from any use, which only an alias reaches:
+        // directly, through `<<:`, and in the document after one without a tag.
+        let used = [Seg::Key(""), Seg::Key("image")];
+        for text in [
+            ".x: &x !reference [.a, b]\nj: {image: *x}\n",
+            ".x: &x {image: !reference [.a, b]}\nj: {<<: *x}\n",
+            "j: {image: a}\n---\n.x: &x !reference [.a, b]\nk: {image: *x}\n",
+        ] {
+            let (tags, own) = reference_facts(&parse(text));
+            assert_eq!(own.len(), 1, "{text}");
+            assert!(tags.iter().any(|t| t.path == used), "{text}: {tags:?}");
+        }
+    }
+
     #[test]
     fn load_memoises() {
         let files = MemFiles::new().run("a.yml", "job: {}\n");

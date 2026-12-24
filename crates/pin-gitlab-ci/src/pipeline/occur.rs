@@ -596,9 +596,15 @@ pub(super) fn reference_facts(docs: &[Doc]) -> (Vec<RefTag>, Vec<Rc<[String]>>) 
         _ => None,
     };
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        let before = own.len();
         visit(root, &mut Vec::new(), false, &mut |t, _| {
             own.extend(args_of(t).map(|(_, args)| args));
         });
+        // An alias reaches only nodes of its own document: without a tag there
+        // is nothing to follow, and following costs memory per node.
+        if own.len() == before {
+            continue;
+        }
         Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
             if let Some((at, args)) = args_of(t) {
                 let path = open(path).unwrap_or(vec![Seg::Item]);

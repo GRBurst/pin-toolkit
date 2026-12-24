@@ -23,8 +23,8 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 // stands for at most 55 heap bytes on every hostile shape at its cap. What
 // each weight stands for (release, counting allocator, two models at the
 // default cap; V1e-1d made the model lighter and kept the weights, D633):
-// - a parsed node keeps about 260 bytes (a flow sequence of 2-byte items),
-//   (20 units: 13 B/unit): `NODE_UNITS`;
+// - a parsed node keeps about 250 bytes (a flow sequence of 2-byte items),
+//   (20 units: 12 B/unit): `NODE_UNITS`;
 // - a merge charges a map entry five times (`KEY_UNITS` 2 → 10 units); a unit
 //   of the merge shapes (`flat`, `extends`) stands for about 13 B;
 // - a 4 KB key is kept once, whatever copies it (D631), and each copy still
@@ -65,7 +65,7 @@ pub(crate) fn node_units() -> usize {
 /// T43; T30 M1). The worst density is a node per two bytes, 10 units a byte;
 /// the reserve takes 9, so that GitLab's 2 MiB fits the default (18.9 M of
 /// 19.5 M) and a flow sequence of 2-byte items (the densest text) is refused
-/// only between 1.95 and 2.17 MB, where one model peaks near 560 MB of heap
+/// only between 1.95 and 2.17 MB, where one model peaks near 515 MB of heap
 /// (`hostile_2mb_file_stays_bounded`).
 pub(crate) fn file_units(bytes: usize) -> usize {
     RESERVE_UNITS_PER_BYTE.saturating_mul(bytes)

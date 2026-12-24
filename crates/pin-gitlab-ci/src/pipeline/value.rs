@@ -560,21 +560,24 @@ pub(crate) fn file_scalars<T>(
     docs: &[Doc],
     select: impl Fn(&ScalarRef) -> Option<T>,
 ) -> Vec<(T, Rc<Scalar>)> {
+    let picked: Vec<_> = (docs.iter().filter_map(|d| d.root.as_ref()))
+        .flat_map(|root| root.scalars())
+        .filter(|s| !s.span.is_empty())
+        .filter_map(|s| Some((select(s)?, s)))
+        .collect();
+    // Most files select none, and the token scan costs memory per token.
+    if picked.is_empty() {
+        return Vec::new();
+    }
     let inside = ends_inside(text, docs);
-    let label = label_of(file, label);
-    let (mut out, mut top) = (Vec::new(), None);
-    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
-        for s in root.scalars() {
-            if s.span.is_empty() {
-                continue;
-            }
-            let Some(t) = select(s) else { continue };
+    let (label, mut top) = (label_of(file, label), None);
+    (picked.into_iter())
+        .map(|(t, s)| {
             let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
             let s = scalar(file, label.as_ref(), text, s, comment_ok, &mut top);
-            out.push((t, s));
-        }
-    }
-    out
+            (t, s)
+        })
+        .collect()
 }
 
 /// Per line of the file: its end lies inside a scalar or alias token of any
@@ -691,6 +694,26 @@ mod tests {
         let picked = file_scalars(FileId(0), "", &text, &docs, |_| Some(()));
         assert!(picked.len() >= n);
         assert!(picked.iter().all(|(_, s)| s.site.comment_ok));
+    }
+
+    /// V1e1d.T21b: a file of which no scalar is selected is not scanned for its
+    /// tokens' line ends; a selected scalar still knows its own.
+    #[test]
+    fn unselected_scalars_cost_no_token_scan() {
+        let text = "a: \"x\n  y\"\nb: 1\n";
+        let docs = pin_core::yaml::tree(text).unwrap();
+        steps::probes(0);
+        let none = file_scalars(FileId(0), "", text, &docs, |_| None::<()>);
+        steps::probes(usize::MAX);
+        assert!(none.is_empty());
+        let all = file_scalars(FileId(0), "", text, &docs, |_| Some(()));
+        let ok: Vec<_> = (all.iter())
+            .map(|(_, s)| (s.value.as_str(), s.site.comment_ok))
+            .collect();
+        assert!(
+            ok.contains(&("x y", false)) && ok.contains(&("1", true)),
+            "{ok:?}"
+        );
     }
 
     fn scalar_at<'a>(m: &'a Map, path: &[&str]) -> &'a Scalar {
