@@ -102,7 +102,6 @@ impl Ctx {
     /// The text of the file that [`Locate::locate`] found in `c`, or why it
     /// is not read.
     #[cfg(feature = "local")]
-    #[allow(dead_code)] // build-up: V1e2a.T16
     pub(crate) fn local_file(&self, c: &LocalCopy, l: &Located) -> Result<Arc<str>, NotRead> {
         let key = (c.dir.clone(), l.blob.clone());
         let mut texts = self.local.texts.borrow_mut();
@@ -115,7 +114,6 @@ impl Ctx {
 
     /// Without the `local` feature nothing is found, so nothing is read.
     #[cfg(not(feature = "local"))]
-    #[allow(dead_code)] // build-up: V1e2a.T16
     pub(crate) fn local_file(&self, _c: &LocalCopy, _l: &Located) -> Result<Arc<str>, NotRead> {
         Err(unread(GitReadError::NotFound(Miss::NoCheckout)))
     }

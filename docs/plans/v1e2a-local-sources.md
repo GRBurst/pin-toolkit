@@ -369,7 +369,7 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   `note_follow_text_once`, so once per text whatever later source serves the want; review M1). Planted: report the last
   miss → `local_reason_first_miss` red; drop the note → `local_unusable_noted` red. Size ≈ 50.
   files: crates/pin-core/src/follow.rs, crates/pin-core/src/run/pass/follow.rs · verify: TC local_reason && TC local_unusable && TC consts_ && TT '' && OPT0 · check: `grep -q 'fn local_reason_closed_set' crates/pin-core/src/follow.rs` · depends: T18
-- [ ] V1e2a.T20: The phase reads through local copies (D652, D653, D655; VD59 rev. 5, row 74, VD45). A `Read::Local`
+- [x] V1e2a.T20: The phase reads through local copies (D652, D653, D655; VD59 rev. 5, row 74, VD45). A `Read::Local`
   takes a slot of the one slot set (≤ 150 for all routes) by its address's `file_key`; the batch reads it with
   `ctx.local_file`; `insert_as(key, scope, read_as = a.external(), …)` with `a` = the origin address
   (`Admitted::local`, §F.3); `via` = `Local`, `copies: BTreeMap<FileId, LocalCopy>`; the note `read_local(…)` once per

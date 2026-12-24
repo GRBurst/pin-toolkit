@@ -485,7 +485,6 @@ pub(crate) struct Routed {
     /// reads.
     pub used: Option<SourceEntry>,
     /// What a [`Via::Local`] read reads.
-    #[allow(dead_code)] // build-up: V1e2a.T17
     pub local: Option<(LocalCopy, Located)>,
 }
 
@@ -870,6 +869,17 @@ pub fn local_miss(at: LocalAt<'_>, why: LocalWhy<'_>) -> String {
 pub fn passed_over(at: LocalAt<'_>, why: Unusable) -> String {
     let miss = local_miss(at, LocalWhy::Unusable(why));
     format!("{miss}; it is passed over")
+}
+
+/// D655 (VD40), a `verbose` note `include <label> <text>`: `is read from
+/// the local copy <dir> at <refname> (<commit>)`, or `is read from sources
+/// entry <K> (<layer> config) at …`.
+pub fn read_local(c: &LocalCopy, entry: Option<&SourceEntry>, l: &Located) -> String {
+    let from = match entry {
+        Some(e) => entry_name(e),
+        None => format!("the local copy {}", c.shown),
+    };
+    format!("is read from {from} at {} ({})", l.refname, l.commit)
 }
 
 /// D648, a `trust` warning: `local copy <dir> is owned by another user; it
@@ -1943,6 +1953,25 @@ mod tests {
                 format!("local copy of sources entry teamA/ci-lib (global config) {text}")
             );
         }
+    }
+
+    /// §F.6 (D655, VD40): the folder, the ref that matched and the commit;
+    /// for a `sources` path the entry instead of the folder.
+    #[test]
+    fn read_local_texts_as_in_f6() {
+        let commit = "c".repeat(40);
+        let c = copy(LocalKind::Run, "../lib", PRIMARY, "teama/lib");
+        assert_eq!(
+            read_local(&c, None, &located()),
+            format!("is read from the local copy ../lib at refs/tags/v1 ({commit})")
+        );
+        let entry = local_entry("teamA/lib", "global");
+        assert_eq!(
+            read_local(&c, Some(&entry), &located()),
+            format!(
+                "is read from sources entry teamA/lib (global config) at refs/tags/v1 ({commit})"
+            )
+        );
     }
 
     /// Why `e`, a want of a run file, is not read (the tail of a note).
