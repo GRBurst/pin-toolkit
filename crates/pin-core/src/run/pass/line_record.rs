@@ -142,7 +142,7 @@ pub(super) struct Slot<'a> {
     /// use failed.
     pub composed: Option<&'a str>,
     /// After this run its digest is `composed`'s (`ok`, or re-pinned), which
-    /// may stand in the run file: it holds no followed text (D637).
+    /// may stand in the run file: that tag holds no followed text (D637).
     pub current: bool,
 }
 

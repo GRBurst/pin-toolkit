@@ -245,6 +245,11 @@ impl<P: Plugin> Settle<'_, P> {
             let value = self.project.uses[i].value.as_ref();
             value.is_ok_and(|c| guard::followed(c).is_some())
         };
+        let followed_tag = |i: usize, tag: &Option<String>| {
+            let value = self.project.uses[i].value.as_ref().ok();
+            let in_tag = value.zip(tag.as_deref());
+            in_tag.is_some_and(|(c, tag)| !guard::followed_in_tag(c, tag).is_empty())
+        };
         let composed = |i: usize| {
             self.project.uses[i].value.as_ref().ok()?;
             if of_use[i].is_none() && followed(i) {
@@ -278,7 +283,7 @@ impl<P: Plugin> Settle<'_, P> {
                 item: self.records.recorded(at).filter(|_| old),
                 composed: composed.as_deref(),
                 // D637: nor is it written beside the image it belongs to.
-                current: routed.is_some_and(|(r, _)| right(r)) && !followed(i),
+                current: routed.is_some_and(|(r, _)| right(r)) && !followed_tag(i, composed),
             };
             let writer = routed.filter(|(r, _)| !r.splices.is_empty());
             let writer = writer.filter(|_| slot.write.is_some() || slot.item.is_none());

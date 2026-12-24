@@ -5,13 +5,14 @@
 use std::ops::Range;
 
 use super::{GroupPlan, UseState};
-use crate::origin::{Composed, FileId, Part, Project, Site, Use};
+use crate::origin::{Composed, DefId, FileId, Part, Project, Site, Use};
 use crate::plugin::{Plugin, ProjectFiles};
 use crate::policy::Location;
+use crate::policy::anyway::AnywayCase;
 use crate::report::{ReasonClass, Skip};
 use crate::run::Ctx;
 pub(crate) use crate::share::Shown;
-use crate::share::{TEXT_MAX, clip};
+use crate::share::{self, TEXT_MAX, clip};
 
 /// D446: the followed file of the first leaf of `c` read from one (a
 /// literal whose site is on an external id), else `None`.
@@ -34,7 +35,7 @@ pub(super) fn followed(c: &Composed) -> Option<FileId> {
 /// segment holds `.`, `:` or an upper-case letter, or is `localhost`).
 pub(super) fn host_followed(c: &Composed, l: &Location) -> bool {
     let mut spans = Vec::new();
-    external_spans(&c.parts, &mut 0, &mut spans);
+    external_spans(&c.parts, None, &mut 0, &mut spans);
     let text = c.text();
     let end = text.find('/').unwrap_or(text.len());
     let seg = &text[..end];
@@ -43,21 +44,56 @@ pub(super) fn host_followed(c: &Composed, l: &Location) -> bool {
             || seg.chars().any(|ch| ch.is_ascii_uppercase())
             || seg == "localhost");
     let names = !l.host.is_empty() && (shaped || l.is_host(seg));
-    names && spans.iter().any(|r| r.start < end && r.start < r.end)
+    names && spans.iter().any(|(r, _)| r.start < end && r.start < r.end)
 }
 
-/// The `text()` ranges of the leaves on external ids, in order.
-fn external_spans(parts: &[Part], off: &mut usize, out: &mut Vec<Range<usize>>) {
+/// The definitions (`None`: none) whose followed text is in `tag`, the tag
+/// `c` composes (`name:tag` or `name:tag@digest`). None for an untagged
+/// value: its `latest` is written nowhere.
+pub(super) fn followed_in_tag(c: &Composed, tag: &str) -> Vec<Option<DefId>> {
+    let text = c.text();
+    let end = text.rfind('@').unwrap_or(text.len());
+    let name = text[..end].strip_suffix(tag);
+    let Some(name) = name.filter(|name| name.ends_with(':')) else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    external_spans(&c.parts, None, &mut 0, &mut spans);
+    let within = |r: &Range<usize>| r.start < end && name.len() < r.end && r.start < r.end;
+    spans.retain(|(r, _)| within(r));
+    spans.into_iter().map(|(_, def)| def).collect()
+}
+
+/// D620, D637: `tag`, which `u` composes, holds followed text that no run may
+/// write beside the pin: case D (V §5.9) is off for the definition it is read
+/// from.
+pub(super) fn withheld_tag<T>(ctx: &Ctx, project: &Project<T>, u: &Use<T>, tag: &str) -> bool {
+    let case_d = |def: Option<DefId>| {
+        let def = def.and_then(|d| share::def_of(project, d));
+        def.is_some_and(|d| (ctx.policy()).anyway(AnywayCase::FollowedDefinition, &d.name))
+    };
+    let value = u.value.as_ref();
+    value.is_ok_and(|c| !followed_in_tag(c, tag).into_iter().all(case_d))
+}
+
+/// The `text()` ranges of the leaves on external ids, in order, each with the
+/// definition it is read from (innermost; `def` is the one around `parts`).
+fn external_spans(
+    parts: &[Part],
+    def: Option<DefId>,
+    off: &mut usize,
+    out: &mut Vec<(Range<usize>, Option<DefId>)>,
+) {
     for part in parts {
         match part {
             Part::Literal { at, text, .. } => {
                 if at.file.is_external() {
-                    out.push(*off..*off + text.len());
+                    out.push((*off..*off + text.len(), def));
                 }
                 *off += text.len();
             }
             Part::Computed { value, .. } => *off += value.len(),
-            Part::Var { parts, .. } => external_spans(parts, off, out),
+            Part::Var { def, parts } => external_spans(parts, Some(*def), off, out),
         }
     }
 }
@@ -371,6 +407,34 @@ mod tests {
         assert_eq!(followed(&c), Some(FileId(EXT + 1)));
         let direct = composed(vec![lit(EXT + 4, "evil.example.com/x:1")]);
         assert_eq!(followed(&direct), Some(FileId(EXT + 4)));
+    }
+
+    /// D637 (security review 2 N5): only followed bytes of the tag count, each
+    /// with its innermost definition.
+    #[test]
+    fn followed_in_tag_table() {
+        let ext = |text: &str| var(1, vec![lit(EXT, text)]);
+        let run = |text: &str| lit(0, text);
+        let nested = var(0, vec![ext("1")]);
+        let table: [(&str, Vec<Part>, &str, usize); 8] = [
+            ("the tag", vec![run("r/x:"), ext("1")], "1", 1),
+            ("through a run variable", vec![run("r/x:"), nested], "1", 1),
+            (
+                "a part of it",
+                vec![run("r/x:1"), ext("-a"), run("@d")],
+                "1-a",
+                1,
+            ),
+            ("the whole value", vec![ext("r:5/x:1")], "1", 1),
+            ("the registry", vec![ext("r"), run("/x:1@d")], "1", 0),
+            ("up to the colon", vec![ext("r/x:"), run("1")], "1", 0),
+            ("the digest", vec![run("r/x:1@"), ext("d")], "1", 0),
+            ("no tag", vec![ext("r/latest"), run("@d")], "latest", 0),
+        ];
+        for (name, parts, tag, n) in table {
+            let got = followed_in_tag(&composed(parts), tag);
+            assert_eq!(got, vec![Some(DefId(1)); n], "{name}");
+        }
     }
 
     /// D449: only a host written by followed bytes in the first segment

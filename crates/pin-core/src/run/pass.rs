@@ -391,9 +391,17 @@ async fn resolve<P: Plugin>(
                 true => None,
                 false => recorded_tag(u, files, on.then_some(lines)),
             };
+            // D620, D637: a wrong comment is not corrected to a followed tag.
+            let differs = recorded.filter(|_| on).zip(p.composed_tag(x));
+            let differs = differs.filter(|(old, tag)| old != tag);
+            let withheld =
+                differs.is_some_and(|(_, tag)| guard::withheld_tag(ctx, project, u, &tag));
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
-                plan
+                match withheld {
+                    true => stale::uncorrected(u, plan),
+                    false => plan,
+                }
             };
             let planned = own(p.resolve_use(ctx, u, x, d, recorded).await);
             if !crosses(project, &groups[g], &planned) {

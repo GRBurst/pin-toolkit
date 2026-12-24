@@ -50,6 +50,23 @@ pub(super) fn held<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
     writes.then(|| replaced_pin(u, plan)).flatten()
 }
 
+/// `plan` of `u` without the correction of a wrong comment (D620), whose tag
+/// may not be written (`guard::withheld_tag`): the right pin is `ok`, a moved
+/// one is written and the comment stays. A bump has no reason and is none: its
+/// comment goes with its digest (D420).
+pub(super) fn uncorrected<T>(u: &Use<T>, plan: Plan) -> Plan {
+    if plan.comment.is_none() || plan.reason.is_none() || plan.status != Status::Pinned {
+        return plan;
+    }
+    match replaced_pin(u, &plan) {
+        None => Plan::new(Status::Ok),
+        Some(_) => Plan {
+            comment: None,
+            ..plan
+        },
+    }
+}
+
 /// How a use the pass cannot write keeps its pin.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kept {
