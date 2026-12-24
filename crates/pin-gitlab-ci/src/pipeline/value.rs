@@ -167,7 +167,24 @@ pub(crate) fn file_value(
     docs: &[Doc],
     index: usize,
 ) -> Option<Value> {
-    file_value_checked(file, label, text, docs, index).unwrap_or_else(|(v, _)| v)
+    let ends = LineEnds::new(text, docs);
+    file_value_checked(file, label, text, docs, index, &ends).unwrap_or_else(|(v, _)| v)
+}
+
+/// What the values of all documents of a file need of its whole text,
+/// computed once per file: a file may hold a document per 6 bytes.
+pub(crate) struct LineEnds {
+    index: LineIndex,
+    /// Per line: its end lies inside a token ([`ends_inside`]).
+    inside: Vec<bool>,
+}
+
+impl LineEnds {
+    pub(crate) fn new(text: &str, docs: &[Doc]) -> Self {
+        let index = LineIndex::new(text);
+        let inside = ends_inside(&index, docs);
+        LineEnds { index, inside }
+    }
 }
 
 /// [`file_value`], or `Err` with the 1-based line of the first alias whose
@@ -179,6 +196,7 @@ pub(crate) fn file_value_checked(
     text: &str,
     docs: &[Doc],
     index: usize,
+    ends: &LineEnds,
 ) -> Result<Option<Value>, (Option<Value>, usize)> {
     let Some(doc) = docs.get(index) else {
         return Ok(None);
@@ -186,11 +204,11 @@ pub(crate) fn file_value_checked(
     let label = label_of(file, label);
     let mut cx = Ctx {
         file,
-        lines: label.as_ref().map(|_| LineIndex::new(text)),
+        lines: label.as_ref().map(|_| &ends.index),
         label,
         text,
         doc,
-        inside: ends_inside(text, docs),
+        inside: &ends.inside,
         memo: HashMap::new(),
         busy: Vec::new(),
         depth: 0,
@@ -220,7 +238,7 @@ pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
             lines: None,
             text,
             doc,
-            inside: Vec::new(),
+            inside: &[],
             memo: HashMap::new(),
             busy: Vec::new(),
             depth: 0,
@@ -364,11 +382,11 @@ struct Ctx<'a> {
     file: FileId,
     /// A followed file's label and line index (D550).
     label: Option<Rc<str>>,
-    lines: Option<LineIndex>,
+    lines: Option<&'a LineIndex>,
     text: &'a str,
     doc: &'a Doc,
     /// Per line: its end lies inside a multi-line token.
-    inside: Vec<bool>,
+    inside: &'a [bool],
     /// Each anchor's value and its height (D549).
     memo: HashMap<usize, (Value, usize)>,
     busy: Vec<usize>,
@@ -569,7 +587,7 @@ pub(crate) fn file_scalars<T>(
     if picked.is_empty() {
         return Vec::new();
     }
-    let inside = ends_inside(text, docs);
+    let inside = ends_inside(&LineIndex::new(text), docs);
     let (label, mut top) = (label_of(file, label), None);
     (picked.into_iter())
         .map(|(t, s)| {
@@ -582,7 +600,7 @@ pub(crate) fn file_scalars<T>(
 
 /// Per line of the file: its end lies inside a scalar or alias token of any
 /// document (discover's `comment_ok` rule, D297), found in one pass (T43 M2).
-fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
+fn ends_inside(lines: &LineIndex, docs: &[Doc]) -> Vec<bool> {
     let mut tokens = Vec::new();
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
         tokens.extend(root.scalars().into_iter().map(|s| s.span.clone()));
@@ -590,7 +608,7 @@ fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
     }
     #[cfg(test)]
     tokens.iter().for_each(|_| steps::probe());
-    LineIndex::new(text).ends_inside(tokens)
+    lines.ends_inside(tokens)
 }
 
 /// The first mapping key of a token's path. `last` is the previous token's:
@@ -1103,7 +1121,8 @@ mod tests {
         let docs = pin_core::yaml::tree(&over).unwrap();
         assert_eq!(too_deep(&over, &docs), Some(256));
         // The full build notes the same line as the heights-only check.
-        let built = file_value_checked(FileId(0), "", &over, &docs, 0);
+        let ends = LineEnds::new(&over, &docs);
+        let built = file_value_checked(FileId(0), "", &over, &docs, 0, &ends);
         assert_eq!(built.err().map(|(_, line)| line), Some(256));
         let m = parse_map(&over);
         assert!(matches!(m.get("j"), Some(Value::Map(j)) if matches!(

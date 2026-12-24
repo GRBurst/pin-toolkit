@@ -14,7 +14,7 @@ use super::entries::{EntryUse, entry_uses};
 use super::include::config_doc;
 use super::occur::{Seg, alias_facts, reference_facts};
 use super::uses::{declared_images, file_targets};
-use super::value::{Scalar, Value, file_value, file_value_checked, too_deep_msg};
+use super::value::{LineEnds, Scalar, Value, file_value_checked, too_deep_msg};
 
 /// One loaded file: its text, the configuration and what else later steps read
 /// from its tree (D629).
@@ -263,14 +263,14 @@ impl<'f> Loader<'f> {
             }
         })?;
         let config_index = config_doc(&docs);
+        let ends = LineEnds::new(&text, &docs);
+        let value = |i| file_value_checked(file.id, &file.display, &text, &docs, i, &ends);
         // D549: a value nested past the cap through aliases is a parse error.
         let config = match config_index {
-            Some(i) => file_value_checked(file.id, &file.display, &text, &docs, i).map_err(
-                |(_, line)| match file.external {
-                    Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
-                    None => LoadError::Parse(too_deep_msg()),
-                },
-            )?,
+            Some(i) => value(i).map_err(|(_, line)| match file.external {
+                Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
+                None => LoadError::Parse(too_deep_msg()),
+            })?,
             None => None,
         };
         let (id, display, paths) = (file.id, &file.display, &self.image_paths);
@@ -281,8 +281,7 @@ impl<'f> Loader<'f> {
             declared: declared_images(id, display, &text, &docs, paths),
             others: others
                 .filter_map(|i| {
-                    let value = file_value(id, display, &text, &docs, i)?;
-                    let entries = entry_uses(&value);
+                    let entries = entry_uses(&value(i).unwrap_or_else(|(v, _)| v)?);
                     (!entries.is_empty()).then_some((i, entries))
                 })
                 .collect(),
@@ -408,6 +407,21 @@ mod tests {
             assert_eq!(own.len(), 1, "{text}");
             assert!(tags.iter().any(|t| t.path == used), "{text}: {tags:?}");
         }
+    }
+
+    /// V1e1d.T23a: what tells where a comment may stand is computed once per
+    /// file, not once per document: 2 000 documents cost a bounded number of
+    /// token probes each.
+    #[test]
+    fn many_documents_cost_linear_probes() {
+        use crate::pipeline::value::steps;
+        let n = 2_000;
+        let text = format!("a: {{image: b}}\n{}", "---\ncomponent: $A\n".repeat(n));
+        let files = MemFiles::new().run("a.yml", &text);
+        steps::probes(8 * n);
+        let m = Loader::new(&files).load("a.yml").expect("it loads");
+        steps::probes(usize::MAX);
+        assert_eq!(m.facts.others.len(), n);
     }
 
     #[test]
