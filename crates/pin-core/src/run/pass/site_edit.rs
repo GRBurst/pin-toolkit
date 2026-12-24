@@ -65,16 +65,23 @@ pub(crate) fn route<T>(
 /// The row of a site group whose comment has no safe place (D418).
 pub(crate) const NO_COMMENT: &str = "no safe place for comment";
 
+/// Whether the line of `site`'s token can hold its comment: it may follow
+/// the token, which lies on one line.
+pub(crate) fn has_place(site: &Site, text: &str) -> bool {
+    let token = text.get(site.span.clone());
+    site.comment_ok && token.is_some_and(|token| !token.contains(['\n', '\r']))
+}
+
 /// The site group's `  # <tag>` on the line of its scalar (§F.6; D418,
-/// VD70, L12): after the token, the rest of the line holds no `#` → the
-/// comment goes at the end of the line's content (after a flow `]`); it
-/// is exactly `# <tag>` → `None` (kept). Anything else, `!comment_ok`, a
-/// token spanning lines or a tag outside the tag grammar (D78) → `skipped
-/// (no safe place for comment)`, and the site's pin is dropped with it.
+/// VD70, L12), `tag` one tag or the line's list of them (D626): after the
+/// token, the rest of the line holds no `#` → the comment goes at the end
+/// of the line's content (after a flow `]`); it is exactly `# <tag>` →
+/// `None` (kept). Anything else, no [`has_place`] or a tag outside the tag
+/// grammar (D78) → `skipped (no safe place for comment)`, and the site's
+/// pin is dropped with it.
 pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splice>, Skip> {
     let refuse = || Skip::new(ReasonClass::Policy, NO_COMMENT);
-    let token = text.get(site.span.clone()).ok_or_else(refuse)?;
-    if !site.comment_ok || !tag_token(tag) || token.contains(['\n', '\r']) {
+    if !has_place(site, text) || !tag.split(", ").all(tag_token) {
         return Err(refuse());
     }
     let rest = &text[site.span.end..];

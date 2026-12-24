@@ -188,7 +188,7 @@ Acceptance:
   `anyway_guard_refuses_list_without_own_tag`, `anyway_guard_refuses_replacing_other_bytes`. Planted: drop the range test →
   the last red. Size ≈ 20.
   files: crates/pin-core/src/run/pass/site_edit.rs · verify: TC anyway_guard && OPT0 · check: `grep -q 'fn anyway_guard_refuses_replacing_other_bytes' crates/pin-core/src/run/pass/site_edit.rs` · depends: T10
-- [ ] V1e1d.T12: First pins write and join lists (D626; S72, S75). `per_line`: site groups with different tags on one line
+- [x] V1e1d.T12: First pins write and join lists (D626; S72, S75). `per_line`: site groups with different tags on one line
   write one list; on a line that already holds slots and a readable record they join it; `after` = `None`, an `Own` comment on
   the line, or user text → `skipped (no safe place for comment)` as today. Without slots before the run, `site_edit::comment`'s
   rules stay (its tests unchanged; it now takes a record of one or more tags), so `# do, not` is never replaced. RED (`route.rs`): `site_comments_different_tags_make_a_list` (was

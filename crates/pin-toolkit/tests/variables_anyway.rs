@@ -910,7 +910,7 @@ fn s55_row76_flow_line_one_comment() {
 
 /// T27 (S55 variants, row 76): a block sequence gives one `# 2.4.1` per
 /// line; two services with different tags on one flow line are both
-/// skipped; `different-artifacts-match = "SVC"` (not a whole name) acts as
+/// pinned under one list (D626); `different-artifacts-match = "SVC"` (not a whole name) acts as
 /// no setting, `different-artifacts = true` as the match; `--no-variables`
 /// with the table changes nothing.
 #[test]
@@ -924,8 +924,7 @@ fn s55_variants() {
     assert_eq!(verdicts(&out), [want.clone(), want], "{}", out.stdout);
 
     // The two services on one flow line with different tags (`A`, `B`,
-    // each read by a second artifact): both skipped, nothing written for
-    // them.
+    // each read by a second artifact): both pinned, their tags listed.
     let shared = format!(
         "variables:\n  A: \"2.4.1\"\n  B: \"2.5.0\"\njob:\n  services: [{H}/api:$A, {H}/worker:$B]\nother:\n  image: {H}/tool:$A\nlater:\n  image: {H}/tool2:$B\n"
     );
@@ -941,11 +940,15 @@ fn s55_variants() {
         .filter(|r| r["kind"] == "service")
         .map(|r| (r["status"].clone(), r["reason"].clone()))
         .collect();
-    let skipped = serde_json::json!("no safe place for comment");
-    let skip = (serde_json::json!("skipped"), skipped);
-    assert_eq!(services, [skip.clone(), skip], "{}", out.stdout);
-    let line4 = after[CI].lines().nth(3).unwrap();
-    assert_eq!(line4, shared.lines().nth(3).unwrap());
+    let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(services, [want.clone(), want], "{}", out.stdout);
+    let pin = |app: &str, var: &str, tag: &str| {
+        let digest = digest_of(&format!("{H}/{app}:{tag}"));
+        format!("{H}/{app}:${var}@{digest}")
+    };
+    let (api, worker) = (pin("api", "A", "2.4.1"), pin("worker", "B", "2.5.0"));
+    let want = format!("  services: [{api}, {worker}]  # 2.4.1, 2.5.0");
+    assert_eq!(after[CI].lines().nth(4), Some(want.as_str()));
 
     // A `-match` that is not a whole name: as no setting.
     let plain = run(&files_of(&S55), &["gitlab-ci"]);

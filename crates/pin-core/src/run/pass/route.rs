@@ -106,15 +106,13 @@ struct Settle<'a, P: Plugin> {
 }
 
 impl<P: Plugin> Settle<'_, P> {
-    /// The comments of one line (D418, D625; S55 H1, S73), keyed by the
-    /// edit site's line. Equal replacements of one recorded comment by
-    /// groups that own it (components) collapse to one, different ones are
-    /// each refused. The tags of re-pins go into the line's record, written
-    /// once, whole: every other slot keeps its item ([`Settle::after`]);
-    /// where one is not known, or beside a comment a group owns, they are
-    /// refused. The site groups of a line write one `  # <tag>` when their
-    /// tags are equal (the first holds it), else each is refused, as is
-    /// every site group on a line another group comments too.
+    /// The comments of one line (D418, D625, D626; S55 H1, S72–S75), keyed
+    /// by the edit site's line. Equal replacements of one recorded comment
+    /// by groups that own it (components) collapse to one, different ones
+    /// are each refused. The tags of re-pins and first pins (site groups)
+    /// make one comment, written once, whole ([`Settle::comment`]; the first
+    /// writer holds it); where it has no safe place they are refused, as is
+    /// a first pin whose own token has none.
     fn per_line(&self, out: &mut [Commented]) {
         let mut of_use = vec![None; self.project.uses.len()];
         let mut lines: BTreeMap<LinePlace, Vec<usize>> = BTreeMap::new();
@@ -136,39 +134,48 @@ impl<P: Plugin> Settle<'_, P> {
                 true => replaced.iter().skip(1).for_each(|&k| drop_own(&mut out[k])),
                 false => self.refuse(out, &replaced),
             }
-            let is_site = |k: &usize| !self.groups[out[*k].0.group].anyway.is_empty();
-            let (sites, repins): (Vec<usize>, Vec<usize>) = tags.into_iter().partition(is_site);
-            self.first_pins(out, &sites, !own.is_empty());
-            let Some(&first) = repins.first() else {
+            let site = |k: usize| &self.groups[out[k].0.group].group.site;
+            let has_place = |k: &usize| {
+                let text = text_of(self.files, site(*k).file);
+                text.is_some_and(|text| site_edit::has_place(site(*k), text))
+            };
+            let (tags, none): (Vec<usize>, Vec<usize>) = tags.into_iter().partition(has_place);
+            let first = tags.first().map(|&k| (k, site(k)));
+            self.refuse(out, &none);
+            let Some((first, site)) = first else {
                 continue;
             };
-            let site = &self.groups[out[first].0.group].group.site;
-            match self.record(site, out, &of_use).filter(|_| own.is_empty()) {
+            match self.comment(site, out, &of_use).filter(|_| own.is_empty()) {
                 Some(splice) => {
                     let splice = splice.map(|s| (site.file, s));
                     out[first].0.splices.extend(splice);
                 }
-                None => self.refuse(out, &repins),
+                None => self.refuse(out, &tags),
             }
         }
     }
 
-    /// The splice writing the record of `site`'s line as `out` leaves it
-    /// (`Some(None)`: it says so already); `None`: no record, or a slot's
-    /// tag is not known.
-    fn record(
+    /// The splice of the comment on `site`'s line once `out` is written
+    /// (`Some(None)`: it says so already): in place of its record, else at
+    /// the line's end by `site_edit::comment`'s rules. `None`: a slot's tag
+    /// is not known, or a comment there is no record of the slots (a note).
+    fn comment(
         &self,
         site: &Site,
         out: &[Commented],
         of_use: &[Option<usize>],
     ) -> Option<Option<Splice>> {
         let line = self.records.line(site)?;
-        let Said::Record { body, .. } = &line.said else {
-            return None;
-        };
+        let text = text_of(self.files, site.file)?;
         let tags = self.after(line, out, of_use)?;
-        let same = text_of(self.files, site.file)?.get(body.clone())? == tags;
-        Some((!same).then(|| Splice::replace(body.start, body.end, tags)))
+        match &line.said {
+            Said::Record { body, .. } => {
+                let same = text.get(body.clone())? == tags;
+                Some((!same).then(|| Splice::replace(body.start, body.end, tags)))
+            }
+            Said::Note if !line.slots.is_empty() => None,
+            Said::Nothing | Said::Note => site_edit::comment(site, text, &tags).ok(),
+        }
     }
 
     /// What the comment of `line` says once `out` is written (D625), of tag
@@ -219,33 +226,6 @@ impl<P: Plugin> Settle<'_, P> {
         let slots: Vec<Slot<'_>> = slots.into_values().collect();
         let single = matches!(&line.said, Said::Record { items, .. } if items.len() == 1);
         after(&slots, single).filter(|tags| tags.split(", ").all(tag_token))
-    }
-
-    /// The first pins of one line, `sites`, by the rule before lists; each
-    /// is refused where a group `owned` the comment.
-    /// build-up: V1e1d.T10 (T12 replaces it)
-    fn first_pins(&self, out: &mut [Commented], sites: &[usize], owned: bool) {
-        let mut written: Vec<(usize, Splice)> = Vec::new();
-        for &k in sites {
-            let (r, Some(Comment::Tag(tag))) = &out[k] else {
-                continue;
-            };
-            let site = &self.groups[r.group].group.site;
-            let text = text_of(self.files, site.file).unwrap_or_default();
-            match site_edit::comment(site, text, tag) {
-                Ok(splice) => written.extend(splice.map(|s| (k, s))),
-                Err(_) => self.refuse(out, &[k]),
-            }
-        }
-        let Some((first, splice)) = written.first().cloned() else {
-            return;
-        };
-        if owned || written.iter().any(|(_, s)| *s != splice) {
-            let written: Vec<usize> = written.into_iter().map(|(k, _)| k).collect();
-            return self.refuse(out, &written);
-        }
-        let file = self.groups[out[first].0.group].group.site.file;
-        out[first].0.splices.push((file, splice));
     }
 
     /// The groups `members` have no place for their comment: none of them
@@ -488,7 +468,7 @@ mod tests {
     use super::*;
     use crate::edit::{Splice, apply};
     use crate::files::MemFiles;
-    use crate::origin::{FileId, Part, TextEdit};
+    use crate::origin::{Failed, FileId, Part, TextEdit};
     use crate::plugin::ProjectEnv;
     use crate::report::{ReasonClass, Skip, Status};
     use crate::run::pass::fake::{FakeModel, FakeTarget, Model, fake_digest, pin_plan, var};
@@ -998,10 +978,10 @@ mod tests {
 
     const AB: &str = "variables:\n  A: \"2.4.1\"\n  B: \"3.0.0\"\na:\n  services: [reg.example.com/api:$A, reg.example.com/worker:$B]\n";
 
-    /// S55 variant: different tags on one line: each site group refused,
-    /// its pin dropped (never `# 2.4.1, 3.0.0`).
+    /// D626 (S72): different tags on one line: both pins and one list, in
+    /// line order.
     #[test]
-    fn site_comments_different_tags_refused() {
+    fn site_comments_different_tags_make_a_list() {
         let files = MemFiles::new().run("ci.yml", AB);
         let defs = [("A", "\"2.4.1\""), ("B", "\"3.0.0\"")];
         let p = uses_model(
@@ -1010,7 +990,120 @@ mod tests {
             &["reg.example.com/api:$A", "reg.example.com/worker:$B"],
         );
         let r = route_sites(&p, &files, &["2.4.1", "3.0.0"]);
-        r.iter().for_each(assert_no_place);
+        assert_all_written(&r);
+        let out = written_all(&files, &r);
+        assert!(out.ends_with("]  # 2.4.1, 3.0.0\n"), "{out}");
+        assert_eq!(out.matches("@sha256:").count(), 2, "{out}");
+    }
+
+    /// D626 (S75): a first pin joins the line's record at its place when
+    /// every other slot's tag is known: its item is the tag it composes, or
+    /// without a comment its pin is current.
+    #[test]
+    fn site_pin_joins_a_record() {
+        let (new, ok) = (Is::First("3.0.0"), Is::Ok);
+        let bump = Is::Repin(Some("2.5.0"));
+        let same = Is::First("2.5.0");
+        /// The images, the comment before, the images and the comment after.
+        type Case<'a> = (&'a [(&'a str, Is)], &'a str, &'a str, &'a str);
+        let table: [Case<'_>; 8] = [
+            (
+                &[("a:$V@", ok), ("b:$W", new)],
+                "  # 2.5.0",
+                "reg/a:$V@, reg/b:$W@+",
+                "  # 2.5.0, 3.0.0",
+            ),
+            (
+                &[("b:$W", new), ("a:$V@", ok)],
+                "  # 2.5.0",
+                "reg/b:$W@+, reg/a:$V@",
+                "  # 3.0.0, 2.5.0",
+            ),
+            (
+                &[("a:$V@", ok), ("b:$W", new), ("c:$W@", ok)],
+                "  # 2.5.0, 3.0.0",
+                "reg/a:$V@, reg/b:$W@+, reg/c:$W@",
+                "  # 2.5.0, 3.0.0, 3.0.0",
+            ),
+            (
+                &[("a:$V@", ok), ("b:$V", same)],
+                "  # 2.5.0",
+                "reg/a:$V@, reg/b:$V@+",
+                "  # 2.5.0",
+            ),
+            (
+                &[("a:$V@", ok), ("b:$W", new)],
+                "",
+                "reg/a:$V@, reg/b:$W@+",
+                "  # 2.5.0, 3.0.0",
+            ),
+            (
+                &[("a:$V@", Is::Blocked), ("b:$W", new)],
+                "  # 2.5.0",
+                "reg/a:$V@, reg/b:$W@+",
+                "  # 2.5.0, 3.0.0",
+            ),
+            (
+                &[("a:$V@", bump), ("b:$W", new)],
+                "  # 2.4.1",
+                "reg/a:$V@+, reg/b:$W@+",
+                "  # 2.5.0, 3.0.0",
+            ),
+            (
+                &[("b:$W", new), ("a:$V-x", Is::Pin)],
+                "",
+                "reg/b:$W@+, reg/a:$V-x@+",
+                "  # 3.0.0, 2.5.0-x",
+            ),
+        ];
+        for (images, before, after, comment) in table {
+            let (r, out) = flow(images, before);
+            assert!(
+                r.iter()
+                    .all(|r| r.row.is_none() || r.plan.status == Status::Unresolved)
+            );
+            assert_eq!(out, line(after, comment), "{before}");
+        }
+    }
+
+    /// The first pins of `images` (the last one) are refused beside
+    /// `comment`, the line unchanged.
+    fn assert_first_refused(images: &[(&str, Is)], comment: &str) {
+        let (r, out) = flow(images, comment);
+        assert_no_place(r.last().expect("a group"));
+        let names: Vec<String> = images.iter().map(|(i, _)| format!("reg/{i}")).collect();
+        assert_eq!(out, line(&names.join(", "), comment));
+    }
+
+    /// D626 (H3): no list where another slot's tag is not known: its use
+    /// failed, or it holds a moved pin without a comment.
+    #[test]
+    fn site_pin_beside_unknown_slot_refused() {
+        let new = ("b:$W", Is::First("3.0.0"));
+        for comment in ["", "  # 2.5.0", "  # cache"] {
+            assert_first_refused(&[("a:$V@", Is::Failed), new], comment);
+        }
+        assert_first_refused(&[("a:$V@", Is::Blocked), new], "");
+        assert_first_refused(&[("a:$V@", Is::Blocked), new], "  # 2.4.1");
+    }
+
+    /// D624, D626: a comment that is no record of the slots, or not surely
+    /// one, is never extended nor replaced.
+    #[test]
+    fn site_pin_beside_a_note_refused() {
+        let new = ("b:$W", Is::First("3.0.0"));
+        for is in [Is::Ok, Is::Blocked] {
+            for comment in ["  # cache", "  # reviewed, ok", "  # keep me"] {
+                assert_first_refused(&[("a:$V@", is), new], comment);
+            }
+        }
+        // Not even one naming what the line would then hold (D624: it was
+        // no record of the slots before the run).
+        let (r, _) = flow(&[("a:$V@", Is::Ok), new], "  # 2.5.0, 3.0.0\n  ]");
+        assert_no_place(&r[1]);
+        for comment in ["  # do, not", "  # 3.0.0, 2.5.0", "  # cache"] {
+            assert_first_refused(&[("a:$V", Is::First("2.5.0")), new], comment);
+        }
     }
 
     /// A site-group comment on a line that also gets another group's
@@ -1101,23 +1194,31 @@ mod tests {
         Blocked,
         /// Re-pinned; the plan writes this tag, if any.
         Repin(Option<&'static str>),
+        /// Pinned first, at its own site, with no comment (`$V-x`).
+        Pin,
+        /// Pinned first, anyway, with this tag.
+        First(&'static str),
+        /// Its value is not known in this run.
+        Failed,
     }
 
     /// The line `  services: [<images>]<comment>` over `V` = 2.5.0 and `W`
     /// = 3.0.0 once its images are routed as decided; `@` ends one that
-    /// held a pin ([`OLD`]) before the run.
+    /// held a pin ([`OLD`]) before the run; a `comment` ending in `]` closes
+    /// the list on a line of its own.
     fn flow(images: &[(&str, Is)], comment: &str) -> (Vec<Routed>, String) {
         let host = "reg.example.com/";
         let token =
             |(image, _): &(&str, Is)| format!("{host}{image}").replace('@', &format!("@{OLD}"));
         let tokens: Vec<String> = images.iter().map(token).collect();
+        let close = if comment.ends_with(']') { "" } else { "]" };
         let text = format!(
-            "variables:\n  V: \"2.5.0\"\n  W: \"3.0.0\"\na:\n  services: [{}]{comment}\n",
+            "variables:\n  V: \"2.5.0\"\n  W: \"3.0.0\"\na:\n  services: [{}{close}{comment}\n",
             tokens.join(", ")
         );
         let files = MemFiles::new().run("ci.yml", &text);
         let defs = [("V", "\"2.5.0\""), ("W", "\"3.0.0\"")];
-        let p = uses_model(
+        let mut p = uses_model(
             &files,
             &defs,
             &tokens.iter().map(|t| &**t).collect::<Vec<_>>(),
@@ -1130,14 +1231,32 @@ mod tests {
                 anyway: Vec::new(),
                 ..site_group_at(&p, k, None)
             };
+            let first = Plan {
+                edits: vec![TextEdit {
+                    range: value.len()..value.len(),
+                    with: format!("@{NEW}"),
+                }],
+                ..Plan::new(Status::Pinned)
+            };
             let moved = Skip::new(ReasonClass::Moved, "tag moved");
             let (group, plan) = match *is {
                 Is::Ok => (ordinary, Plan::new(Status::Ok)),
                 Is::Blocked => (ordinary, Plan::unresolved(moved)),
                 Is::Repin(tag) => (ordinary, sha_plan(Status::Pinned, digest, NEW, tag)),
+                Is::Pin => (ordinary, first),
+                Is::First(tag) => (site_group_at(&p, k, Some(tag)), first),
+                Is::Failed => {
+                    p.uses[k].value = Err(Failed {
+                        reason: moved,
+                        defs: BTreeSet::new(),
+                        as_seen: None,
+                        refused: None,
+                    });
+                    continue;
+                }
             };
+            plans.push((groups.len(), plan));
             groups.push(group);
-            plans.push((k, plan));
         }
         let routed = edits(&p, &groups, plans, &files, &BTreeSet::new());
         let out = written_all(&files, &routed);
