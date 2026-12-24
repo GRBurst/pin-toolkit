@@ -894,3 +894,53 @@ async fn first_pin_writes_no_followed_neighbour_tag() {
     let (_, after) = beside("neighbour", &format!("{TRUSTED}/worker:$TAG@{held}"), "").await;
     assert!(!after.contains("from-lib"), "{after}");
 }
+
+/// Security review 2 N4: whether a stale-pin lookup of followed text may go
+/// out (D501) is asked before the text is compared with the comment, so no
+/// line of the run, of stderr too, tells whether the comment names it: for a
+/// pin the model refused (an escape, D438) and one in a context file (D437).
+#[tokio::test]
+async fn stale_pin_of_followed_text_is_no_oracle() {
+    let include = "include:\n  - project: teama/ci-lib\n    file: tag.yml\n";
+    let any = digest_of("any");
+    let of = |guess: &str| {
+        let escaped =
+            format!("{include}a:\n  image: \"evil.example.com/x\\x3a$TAG@{any}\"  # {guess}\n");
+        // A variable in an image of the run file: else no pipeline is read.
+        let user = format!(
+            "{include}  - local: ci/ctx.yml\nvariables:\n  C: {TRUSTED}/c:1\n\
+             b:\n  extends: .t\nc:\n  image: $C\n"
+        );
+        let ctx = format!(".t:\n  image: evil.example.com/x:$TAG@{any}  # {guess}\n");
+        [
+            vec![(".gitlab-ci.yml", escaped)],
+            vec![(".gitlab-ci.yml", user), ("ci/ctx.yml", ctx)],
+        ]
+    };
+    let port = regex::Regex::new(r"127\.0\.0\.1:\d+").unwrap();
+    let mut seen = Vec::new();
+    for guess in ["1.0-from-mars", "1.0-from-lib"] {
+        for files in of(guess) {
+            let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, &**t)).collect();
+            let flags = [&HOST[..], &["-v", "--debug"]].concat();
+            let r = run(
+                "stale-oracle",
+                &files,
+                &TAG_LIB,
+                &flags,
+                &StubOpts::default(),
+            )
+            .await;
+            assert!(evil(&r).is_empty(), "{:?}", r.requests);
+            let mut requests = r.requests;
+            requests.sort();
+            // The stub's port is the run's own.
+            let stderr = port.replace_all(&r.out.stderr, "");
+            assert!(stderr.contains("/tag.yml/raw"), "followed: {stderr}");
+            let all = [r.out.stdout, stderr.into_owned(), requests.join("\n")].join("\n--\n");
+            seen.push((r.out.code, all.replace(guess, "?")));
+        }
+    }
+    assert_eq!(seen[0], seen[2], "an escaped pin");
+    assert_eq!(seen[1], seen[3], "a context file");
+}

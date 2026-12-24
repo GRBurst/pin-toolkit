@@ -132,15 +132,29 @@ async fn sendable(ctx: &Ctx, loc: Option<&Location>) -> bool {
 /// use is judged by the composition it was seen or refused as (`seen()`,
 /// T18b): fail closed.
 pub(super) async fn may_look_up<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>) -> bool {
+    !u.at.file.is_external() && (!holds_followed(u) || sendable(ctx, loc).await)
+}
+
+/// Whether the value of `u` may be compared with the tag it records before
+/// [`may_look_up`] (its answer, no host recorded: nothing is sent yet).
+/// Asking the trust may print a line, as a decision does (`--debug`), so it
+/// comes first: else the run would tell whether the comment names followed
+/// text (D637; security review 2 N4).
+pub(super) async fn may_compare<T>(ctx: &Ctx, u: &Use<T>, loc: Option<&Location>) -> bool {
     if u.at.file.is_external() {
         return false;
     }
+    let trusted = async |l| ctx.trusted_destination(l).await || ctx.send_followed_text();
+    !holds_followed(u) || matches!(loc, Some(l) if trusted(l).await)
+}
+
+/// The value of `u`, or what a failed use was seen as, holds followed text.
+fn holds_followed<T>(u: &Use<T>) -> bool {
     let c = match &u.value {
         Ok(c) => Some(c),
         Err(f) => f.seen(),
     };
-    let holds = c.and_then(followed).is_some();
-    !holds || sendable(ctx, loc).await
+    c.and_then(followed).is_some()
 }
 
 /// D502 (VD62, S7; §F.7): what any printer may show of use `u` (rows,

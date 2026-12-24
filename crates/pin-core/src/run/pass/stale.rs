@@ -93,7 +93,8 @@ pub(super) fn kept_row(kept: &Kept, why: &str) -> Skip {
 /// costs no request and gets no row (a moved tag there stays unchecked,
 /// as every pin in a context file). D501: the lookup obeys the leak
 /// guard ([`guard::may_look_up`]): none for a use in a followed file, and
-/// one for a value holding followed text only where it may be sent.
+/// one for a value holding followed text only where it may be sent, asked
+/// before that text is compared with the record ([`guard::may_compare`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn context_rows<P: Plugin>(
     p: &P,
@@ -116,12 +117,14 @@ pub(super) async fn context_rows<P: Plugin>(
         }
         let (x, d) = parsed.get(i)?.as_ref().zip(s.decision.as_ref())?;
         let recorded = recorded_tag(u, files, p.recorded_on_line(x).then_some(lines))?;
-        let differs = p.reads_record(u, x) && p.record_differs(u, x, recorded);
-        differs.then_some((u, x, d, recorded, file, s.location.as_ref()))
+        Some((u, x, d, recorded, file, s.location.as_ref()))
     });
     let futures: Vec<_> = candidates
         .map(|(u, x, d, recorded, file, loc)| async move {
-            if !guard::may_look_up(ctx, u, loc).await {
+            if !guard::may_compare(ctx, u, loc).await
+                || !(p.reads_record(u, x) && p.record_differs(u, x, recorded))
+                || !guard::may_look_up(ctx, u, loc).await
+            {
                 return None; // D501: no request, no row
             }
             let _permit = sem.acquire().await.expect("semaphore is never closed");
@@ -221,11 +224,13 @@ pub(super) async fn failed<P: Plugin>(
             let c = u.value.as_ref().ok()?;
             let x = p.parse_use(u, &c.text(), env).ok()?;
             let recorded = recorded_tag(u, files, p.recorded_on_line(&x).then_some(lines))?;
-            if !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded)) {
-                return None;
-            }
             let mut state = states.get(i)?.clone();
             state.location = p.location(&x);
+            if !guard::may_compare(ctx, u, state.location.as_ref()).await
+                || !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded))
+            {
+                return None;
+            }
             decide_use(p, ctx, u, where_of(c.class()?), &mut state, files).await;
             let d = state
                 .decision
