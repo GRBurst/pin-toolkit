@@ -24,11 +24,13 @@ pub(super) type LinePlace = (FileId, usize);
 
 /// One line: its slots and what its comment says for them.
 pub(super) struct Line<'f> {
+    /// The uses whose token ends here, in the model's order.
+    pub(super) uses: Vec<usize>,
     /// The starts of the tokens holding a record (`Plugin::record_slot`),
     /// ascending, distinct: a token shared by jobs counts once, a token
     /// whose use failed counts too (the rule is textual, D623).
-    slots: Vec<usize>,
-    said: Said<'f>,
+    pub(super) slots: Vec<usize>,
+    pub(super) said: Said<'f>,
 }
 
 /// The comment ending a line, against its slots before the run (D624).
@@ -38,7 +40,6 @@ pub(super) enum Said<'f> {
     /// One tag for every slot, or one per slot in line order.
     Record {
         /// The items' range in the file, first to last.
-        #[allow(dead_code)] // build-up: V1e1d.T7 (read at T10)
         body: Range<usize>,
         items: Vec<&'f str>,
     },
@@ -56,9 +57,10 @@ impl<'f> Lines<'f> {
         files: &'f dyn ProjectFiles,
     ) -> Self {
         let mut index: BTreeMap<FileId, LineIndex> = BTreeMap::new();
-        // Per line: the end of its last token, and its slots.
-        let mut found: BTreeMap<LinePlace, (usize, Vec<usize>)> = BTreeMap::new();
-        for u in &project.uses {
+        // Per line: the end of its last token, its uses and its slots.
+        type Found = (usize, Vec<usize>, Vec<usize>);
+        let mut found: BTreeMap<LinePlace, Found> = BTreeMap::new();
+        for (i, u) in project.uses.iter().enumerate() {
             #[cfg(test)]
             super::steps::tick();
             let (file, span) = (u.at.file, &u.at.span);
@@ -66,13 +68,15 @@ impl<'f> Lines<'f> {
                 continue;
             };
             let index = index.entry(file).or_insert_with(|| LineIndex::new(text));
-            let (end, slots) = found.entry((file, index.line_of(span.end))).or_default();
+            let place = (file, index.line_of(span.end));
+            let (end, uses, slots) = found.entry(place).or_default();
             *end = span.end.max(*end);
+            uses.push(i);
             if p.record_slot(token) {
                 slots.push(span.start);
             }
         }
-        let line = |((file, line), (end, mut slots)): (LinePlace, (usize, Vec<usize>))| {
+        let line = |((file, line), (end, uses, mut slots)): (LinePlace, Found)| {
             slots.sort_unstable();
             slots.dedup();
             let rest = text_of(files, file).zip(index[&file].line_end(line));
@@ -80,7 +84,7 @@ impl<'f> Lines<'f> {
             // A lone `\r` ends the line too (as `Site::line_tag` reads it).
             let rest = rest.unwrap_or_default().split('\r').next();
             let said = said(rest.unwrap_or_default(), end, slots.len());
-            ((file, line), Line { slots, said })
+            ((file, line), Line { uses, slots, said })
         };
         let lines = found.into_iter().map(line).collect();
         Self {
@@ -108,25 +112,14 @@ impl<'f> Lines<'f> {
     }
 
     /// The line whose comment follows the token at `at`: where it ends.
-    pub(super) fn place(&self, at: &Site) -> Option<LinePlace> {
+    pub(super) fn line(&self, at: &Site) -> Option<&Line<'f>> {
         token(self.files, at)?;
         let line = self.index.get(&at.file)?.line_of(at.span.end);
-        Some((at.file, line))
-    }
-
-    fn line(&self, at: &Site) -> Option<&Line<'f>> {
-        self.lines.get(&self.place(at)?)
-    }
-
-    /// The record of the line at `place` is a list, one tag per slot.
-    pub(super) fn is_list(&self, place: &LinePlace) -> bool {
-        let said = self.lines.get(place).map(|line| &line.said);
-        matches!(said, Some(Said::Record { items, .. }) if items.len() > 1)
+        self.lines.get(&(at.file, line))
     }
 }
 
 /// One slot of a line after the run, for [`after`].
-#[allow(dead_code)] // build-up: V1e1d.T8 (built at T10)
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Slot<'a> {
     /// It held a digest before this run.
@@ -145,7 +138,6 @@ pub(super) struct Slot<'a> {
 /// What the comment of a line says after the run (D625, D626), one tag per
 /// slot in line order; `None`: a slot's tag is not known, so nothing on the
 /// line may be written. `single`: one item stands for every slot.
-#[allow(dead_code)] // build-up: V1e1d.T8 (called at T10)
 pub(super) fn after<'a>(slots: &[Slot<'a>], single: bool) -> Option<String> {
     let first_pin = |s: &Slot<'_>| s.write.is_some() && !s.old;
     let strict = single || slots.iter().any(first_pin);

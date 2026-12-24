@@ -494,9 +494,8 @@ pub trait Plugin: PluginMeta {
         false
     }
     /// Whether `u`'s plan consumes the tag it records (D431, security
-    /// review 3 M1): only such a use leaves a tag in the line comment
-    /// [`recorded_on_line`](Plugin::recorded_on_line) reads, so only it
-    /// counts when the line's uses must agree on one tag.
+    /// review 3 M1): only such a use's pin is checked against its record
+    /// where the pass cannot write it (D437, D438).
     fn reads_record(&self, _u: &Use<Self::Target>, _p: &Self::Parsed) -> bool {
         true
     }
@@ -517,8 +516,8 @@ pub trait Plugin: PluginMeta {
         false
     }
     /// The tag `p` composes, the one its record must name (an image's
-    /// effective tag); `None` when the plugin cannot tell. D439: the row
-    /// of a line comment shared by different tags names them.
+    /// effective tag); `None` when the plugin cannot tell. D625: a line's
+    /// comment keeps a word shared by its images only where it is this tag.
     fn composed_tag(&self, _p: &Self::Parsed) -> Option<String> {
         None
     }

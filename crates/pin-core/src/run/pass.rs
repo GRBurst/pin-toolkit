@@ -15,7 +15,7 @@ use std::task::Poll;
 
 use tokio::sync::Semaphore;
 
-use crate::edit::{Splice, tag_token};
+use crate::edit::Splice;
 use crate::files::{Followed, ProjectFile};
 use crate::origin::{CROSSES, Exceeded, FileId, Leaf, Plan, Project, TextEdit, Use};
 use crate::plugin::{
@@ -44,7 +44,7 @@ mod site_edit;
 mod stale;
 mod unseen;
 
-use line_record::{LinePlace, Lines};
+use line_record::Lines;
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -322,7 +322,9 @@ async fn over<'a, P: Plugin>(
         stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &lines, &sem).await;
     let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &lines, &sem).await;
     context.extend(failed.context);
-    let routed = route::edits(&project, &groups, plans, i.files, &foreign);
+    let routed = route::edits(
+        p, &project, &parsed, &groups, plans, i.files, &lines, &foreign,
+    );
     let mut m = merge::merge(
         per_file, &reserved, routed, &groups, &project, &states, i.files,
     );
@@ -347,11 +349,10 @@ async fn over<'a, P: Plugin>(
 
 /// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per
 /// group with a representative, under `sem` like the per-file targets
-/// (VD15); `(group index, the representative's plan)`, the tokens of one
-/// line comment settled ([`one_line_tag`]). A group with a share
-/// outcome has no representative and is not resolved (step 4a, resolving
-/// anyway, is V1d-3). On a `foreign` line ([`foreign_lines`]) the line
-/// comment is a per-file target's: no use records its tag there or
+/// (VD15); `(group index, the representative's plan)`. A group with a
+/// share outcome has no representative and is not resolved (step 4a,
+/// resolving anyway, is V1d-3). On a `foreign` line ([`foreign_lines`]) the
+/// line comment is a per-file target's: no use records its tag there or
 /// writes one (T26a, D427).
 #[allow(clippy::too_many_arguments)]
 async fn resolve<P: Plugin>(
@@ -379,23 +380,13 @@ async fn resolve<P: Plugin>(
                 .or(states[rep].decision.as_ref());
             let Some((x, d)) = parsed[rep].as_ref().zip(d) else {
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
-                return ((g, Plan::unresolved(why)), None);
+                return (g, Plan::unresolved(why));
             };
             let on = p.recorded_on_line(x);
             let lent = on && on_foreign_line(u, files, foreign);
-            let (recorded, on_line) = match lent {
-                true => (None, None),
-                false => recorded_tag(u, files, on.then_some(lines)).unzip(),
-            };
-            // D431 (security review 3 M1): only a use that consumes the
-            // record leaves a tag in the line comment.
-            let reads = p.reads_record(u, x);
-            let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
-            // D439: the composed tag, echoed only as one tag token (D78).
-            let composed = p.composed_tag(x).filter(|t| tag_token(t));
-            let read = |plan: &Plan| {
-                let held = stale::replaced_pin(u, plan);
-                on_line.map(|(at, r)| (at, r, held, composed.clone()))
+            let recorded = match lent {
+                true => None,
+                false => recorded_tag(u, files, on.then_some(lines)),
             };
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
@@ -403,8 +394,7 @@ async fn resolve<P: Plugin>(
             };
             let planned = own(p.resolve_use(ctx, u, x, d, recorded).await);
             if !crosses(project, &groups[g], &planned) {
-                let read = read(&planned);
-                return ((g, planned), read);
+                return (g, planned);
             }
             // Row 50 (VD13): the update is not offered; the current tag is
             // pinned, as without `--update`.
@@ -416,93 +406,10 @@ async fn resolve<P: Plugin>(
                 update,
                 ..d.clone()
             };
-            let plan = own(p.resolve_use(ctx, u, x, &d, recorded).await);
-            let read = read(&plan);
-            ((g, plan), read)
+            (g, own(p.resolve_use(ctx, u, x, &d, recorded).await))
         })
         .collect();
-    let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
-    one_line_tag(&mut plans, &on_line, lines);
-    plans
-}
-
-/// A use's read of its line comment: where, the recorded tag, the held
-/// digest its plan replaces ([`stale::replaced_pin`]), and the tag it
-/// composes (`Plugin::composed_tag`, a tag token, D439).
-type LineRead<'f> = (LinePlace, &'f str, Option<String>, Option<String>);
-
-/// §L L13 (T24b): the tokens reading one line comment as their tag must
-/// leave it one tag, the comment a plan writes or else the recorded one;
-/// when they would not, each that decided is refused (`skipped (no safe
-/// place for comment)`), so nothing on the line is written. D431
-/// (security review 3 M1): a refused plan that replaces a held digest (a
-/// bump or a moved re-pin) leaves a pin its tag no longer serves, so its
-/// row is `unresolved (stale pin <digest> kept: no safe place for
-/// comment)` (exit 1), never a quiet skip. D439 (final review 3 M1):
-/// when the readers compose different tags, that row names them and the
-/// remedy ([`shared_comment`]). A list (D624) is read but not written yet:
-/// any change on its line is refused so (build-up: V1e1d.T7, until T10).
-fn one_line_tag(
-    plans: &mut [(usize, Plan)],
-    on_line: &[Option<LineRead<'_>>],
-    records: &Lines<'_>,
-) {
-    type Line<'a> = (Vec<usize>, BTreeSet<String>, BTreeSet<Option<&'a str>>);
-    let mut lines: BTreeMap<LinePlace, Line<'_>> = BTreeMap::new();
-    let mut written_to: BTreeSet<LinePlace> = BTreeSet::new();
-    for (k, read) in on_line.iter().enumerate() {
-        let Some((at, recorded, _, composed)) = read else {
-            continue;
-        };
-        let plan = &plans[k].1;
-        let writes = matches!(plan.status, Status::Pinned | Status::Updated);
-        let written = plan.comment.as_deref().filter(|_| writes);
-        let left = written.unwrap_or(recorded);
-        let (members, tags, composes) = lines.entry(*at).or_default();
-        members.push(k);
-        tags.insert(left.to_string());
-        composes.insert(composed.as_deref());
-        if writes {
-            written_to.insert(*at);
-        }
-    }
-    let shared = lines.into_iter().filter(|(at, (_, tags, _))| {
-        written_to.contains(at) && (tags.len() > 1 || records.is_list(at))
-    });
-    for (_, (members, _, composes)) in shared {
-        let why = shared_comment(&composes);
-        for k in members {
-            let plan = &mut plans[k].1;
-            let stale = on_line[k]
-                .as_ref()
-                .and_then(|(_, _, held, _)| held.as_deref());
-            match stale {
-                Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
-                    *plan = Plan::unresolved(stale::stale_pin(held, &why));
-                }
-                _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
-                    *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// D439 (final review 3 M1): why a stale pin on a shared line comment is
-/// kept. When the line's readers compose different tags, each known (a tag
-/// token, D78), the row names them and the remedy: `one comment on this
-/// line for tags 3.12 and 3.13; put the images on separate lines`; else
-/// the generic `no safe place for comment`. Nothing else is echoed.
-fn shared_comment(composes: &BTreeSet<Option<&str>>) -> String {
-    let tags: Option<Vec<&str>> = composes.iter().copied().collect();
-    match tags.as_deref() {
-        Some([init @ .., last]) if !init.is_empty() => format!(
-            "one comment on this line for tags {} and {last}; put the images on separate lines",
-            init.join(", ")
-        ),
-        _ => site_edit::NO_COMMENT.to_string(),
-    }
+    join_all(futures).await
 }
 
 /// Whether `plan` is an update whose tag range crosses parts of the value
@@ -524,20 +431,20 @@ fn crosses<T>(project: &Project<T>, g: &GroupPlan, plan: &Plan) -> bool {
 /// include, whose comment follows `}` and not the token (§J). `on_line`
 /// (when the plugin's `recorded_on_line`; S62, D420) reads the comment
 /// ending the line also past more flow content, a list by the token's
-/// position (D624), and says which line it was.
+/// position (D624).
 fn recorded_tag<'f, T>(
     u: &Use<T>,
     files: &'f dyn ProjectFiles,
     on_line: Option<&Lines<'f>>,
-) -> Option<(&'f str, Option<LinePlace>)> {
+) -> Option<&'f str> {
     let Leaf::Literal { at, .. } = u.value.as_ref().ok()?.tail()? else {
         return None;
     };
     if let Some(lines) = on_line {
-        return Some((lines.recorded(at)?, lines.place(at)));
+        return lines.recorded(at);
     }
     let text = files.file(at.file)?.text.as_deref().ok()?;
-    at.recorded_tag(text).map(|tag| (tag, None))
+    at.recorded_tag(text)
 }
 
 /// H1 (T26a, D427): whether the line ending `u`'s tail token holds a
@@ -782,20 +689,6 @@ pub(crate) mod steps {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// D439: the shared-comment reason names every composed tag, sorted;
-    /// one unknown or a single tag keeps the generic text.
-    #[test]
-    fn shared_comment_names_composed_tags() {
-        let of = |t: &[Option<&'static str>]| shared_comment(&t.iter().copied().collect());
-        let fix = "; put the images on separate lines";
-        let two = format!("one comment on this line for tags 3.12 and 3.13{fix}");
-        assert_eq!(of(&[Some("3.13"), Some("3.12")]), two);
-        let three = format!("one comment on this line for tags 1, 2 and 3{fix}");
-        assert_eq!(of(&[Some("3"), Some("1"), Some("2")]), three);
-        assert_eq!(of(&[Some("3.12"), None]), site_edit::NO_COMMENT);
-        assert_eq!(of(&[Some("3.12")]), site_edit::NO_COMMENT);
-    }
 
     /// Guard (T26 F5, T30 M2): each cause has its own text, and both name
     /// the setting that raises the limit.
@@ -1653,49 +1546,9 @@ mod driver {
         assert_eq!(status, [Status::Ok, Status::Ok]);
     }
 
-    /// The list is a record now, but T10 writes it: until then a re-pin of
-    /// one of its images is refused as beside another tag (D439), never
-    /// written without its comment. build-up: V1e1d.T7 (T10 replaces it).
-    #[tokio::test]
-    async fn repin_on_a_list_is_refused() {
-        let (files, project) = two_slots();
-        let repin = |i: usize| {
-            let text = project.uses[i].value.as_ref().expect("a value").text();
-            let at = text.find("sha256:").expect("a held digest");
-            Plan {
-                edits: vec![TextEdit {
-                    range: at..text.len(),
-                    with: fake_digest("new"),
-                }],
-                comment: Some("3".into()),
-                ..Plan::new(Status::Pinned)
-            }
-        };
-        let plans = [repin(0), repin(1)];
-        for writers in [&[0][..], &[1], &[0, 1]] {
-            let mut fake = FakeModel::new(vec![project.clone()]);
-            fake.on_line = true;
-            for &i in writers {
-                fake = fake.plan(i, plans[i].clone());
-            }
-            let out = run(&fake, &files, 1).await.expect("a pass");
-            for (i, row) in rows(&out, 0).iter().enumerate() {
-                let held = &fake_digest(["A", "B"][i])[..19];
-                let kept = format!("stale pin {held} kept: no safe place for comment");
-                let want = match writers.contains(&i) {
-                    true => (Status::Unresolved, kept.as_str()),
-                    false => (Status::Skipped, "no safe place for comment"),
-                };
-                let f = &row.finding;
-                let got = (f.status, f.reason.as_deref().unwrap_or_default());
-                assert_eq!((got, f.edits.len()), (want, 0), "{writers:?} {i}");
-            }
-        }
-    }
-
     /// The recorded tag of use `n` of `text`'s only model `p`.
     fn recorded(files: &MemFiles, p: &Project<FakeTarget>, n: usize) -> Option<String> {
-        recorded_tag(&p.uses[n], files, None).map(|(tag, _)| tag.to_string())
+        recorded_tag(&p.uses[n], files, None).map(str::to_string)
     }
 
     /// Guard: a literal tail at the use's own site reads the use's comment.

@@ -115,7 +115,7 @@ pub(super) async fn context_rows<P: Plugin>(
             return None;
         }
         let (x, d) = parsed.get(i)?.as_ref().zip(s.decision.as_ref())?;
-        let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(x).then_some(lines))?;
+        let recorded = recorded_tag(u, files, p.recorded_on_line(x).then_some(lines))?;
         let differs = p.reads_record(u, x) && p.record_differs(u, x, recorded);
         differs.then_some((u, x, d, recorded, file, s.location.as_ref()))
     });
@@ -220,7 +220,7 @@ pub(super) async fn failed<P: Plugin>(
             let u = &seen.uses[i];
             let c = u.value.as_ref().ok()?;
             let x = p.parse_use(u, &c.text(), env).ok()?;
-            let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(&x).then_some(lines))?;
+            let recorded = recorded_tag(u, files, p.recorded_on_line(&x).then_some(lines))?;
             if !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded)) {
                 return None;
             }

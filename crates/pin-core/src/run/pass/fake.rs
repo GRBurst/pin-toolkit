@@ -447,10 +447,13 @@ impl Plugin for FakeModel {
     /// The text after the last `:` past the last `/`, else `latest`;
     /// `None` with a digest (`@`).
     fn pin_tag(&self, p: &FakeParsed) -> Option<String> {
-        if p.text.contains('@') {
-            return None;
-        }
-        let name = p.text.rsplit('/').next().unwrap_or(&p.text);
+        (!p.text.contains('@')).then(|| self.composed_tag(p))?
+    }
+
+    /// [`FakeModel::pin_tag`]'s rule on the text without its digest.
+    fn composed_tag(&self, p: &FakeParsed) -> Option<String> {
+        let text = artifact_of(&p.text);
+        let name = text.rsplit('/').next().unwrap_or(&text);
         let tag = name.rsplit_once(':').map_or("latest", |(_, t)| t);
         Some(tag.to_string())
     }

@@ -238,7 +238,7 @@ impl Plugin for GitlabCi {
         }
     }
 
-    /// D439: an image's composed tag (`effective_tag`, as `resolve_use`).
+    /// D625: an image's composed tag (`effective_tag`, as `resolve_use`).
     fn composed_tag(&self, p: &project::Parsed) -> Option<String> {
         match p {
             project::Parsed::Image(r) => Some(r.effective_tag().to_string()),

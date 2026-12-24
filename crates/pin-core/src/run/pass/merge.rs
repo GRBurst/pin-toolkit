@@ -172,7 +172,7 @@ fn touch(a: &Splice, b: &Splice) -> bool {
 
 /// The token at `span` after the value edits among `edits` (comment
 /// insertions aside); `None` when one crosses the token's bounds.
-fn token_after<'s>(
+pub(super) fn token_after<'s>(
     text: &str,
     span: &Range<usize>,
     edits: impl Iterator<Item = &'s Splice>,
@@ -206,7 +206,7 @@ fn edits_in(f: &Finding, site: &Site) -> bool {
 }
 
 /// Group `r`'s splices in file `id`.
-fn in_file(r: &Routed, id: FileId) -> impl Iterator<Item = &Splice> {
+pub(super) fn in_file(r: &Routed, id: FileId) -> impl Iterator<Item = &Splice> {
     r.splices
         .iter()
         .filter(move |(f, _)| *f == id)

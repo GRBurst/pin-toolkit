@@ -576,11 +576,9 @@ fn verdicts(out: &Output) -> Vec<(serde_json::Value, serde_json::Value)> {
 /// T24b (S62 on S55's flow output; D420, §L L13): S55 pinned at 2.4.1
 /// whose `SVC_VERSION` is then `2.5.0`: the line's `# 2.4.1` is the
 /// recorded tag of both tokens, so both re-pin under one `  # 2.5.0`,
-/// pinned, without the moved reason. One line tag shared by tokens of
-/// different composed tags (`A` bumped beside `B`) is refused, nothing
-/// written: the bump keeps a stale pin, so its row is `unresolved` naming
-/// it (D431, security review 3 M1) with both tags and the remedy (D439),
-/// `B`'s is skipped.
+/// pinned, without the moved reason. One line tag shared by tokens that
+/// now compose different tags (`A` bumped beside `B`) becomes a list, one
+/// tag per image in line order (D625): `A` is re-pinned, `B` stays `ok`.
 #[test]
 fn s62_flow_line_bump_repins() {
     let mut files = files_with(&S55, S55_MATCH);
@@ -602,17 +600,12 @@ fn s62_flow_line_bump_repins() {
         pin("worker", "B")
     );
     let (out, after) = run(&[(CI, text.clone())], &["gitlab-ci", "--json"]);
-    assert_eq!(after[CI], text);
-    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    let held = digest_of(&format!("{H}/api:1.0"));
-    let stale = format!(
-        "stale pin {} kept: one comment on this line for tags 1.0 and 1.1; put the images on separate lines",
-        &held[..19]
-    );
-    let bumped = (serde_json::json!("unresolved"), serde_json::json!(stale));
-    let reason = serde_json::json!("no safe place for comment");
-    let want = (serde_json::json!("skipped"), reason);
-    assert_eq!(verdicts(&out), [bumped, want], "{}", out.stdout);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let digest = |tag: &str| digest_of(&format!("{H}/api:{tag}"));
+    let want = text.replace(&digest("1.0"), &digest("1.1"));
+    assert_eq!(after[CI], want.replace("  # 1.0\n", "  # 1.1, 1.0\n"));
+    let row = |status: &str| (serde_json::json!(status), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [row("pinned"), row("ok")], "{}", out.stdout);
 }
 
 /// T24b (join item 5, Lane T's gap; S62): an anyway pin without a comment

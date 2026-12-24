@@ -165,7 +165,7 @@ Acceptance:
   today's splice in `per_line`. No behaviour change: no test changes; evidence: TC route, TC site_edit, TA
   before and after in the commit body. Size ≈ 45.
   files: crates/pin-core/src/run/pass/route.rs, crates/pin-core/src/run/pass/site_edit.rs · verify: TC route && TC site_edit && TA && OPT0 · check: `grep -q 'Tag(String)' crates/pin-core/src/run/pass/route.rs` · depends: T8
-- [ ] V1e1d.T10: Re-pins write by position (D625; S73; replaces D439). `per_line`: per line with a `Tag` writer, build the
+- [x] V1e1d.T10: Re-pins write by position (D625; S73; replaces D439). `per_line`: per line with a `Tag` writer, build the
   slots (each with the composed tag of its parsed use, `None` when it failed), take `after`, replace the record's body once
   (the first writer holds the splice; an equal body → none; §F.6 rules 3–5). `one_line_tag`, `shared_comment` and `LineRead`
   are deleted: a blocked, off or ignored slot keeps its item and stops no other (but T8's rule for one item over several
