@@ -61,7 +61,7 @@ pub(super) async fn phase<'a, P: Plugin>(
     // want order.
     let mut paths = None;
     // How each followed file was read, and the `external_ok` outcome per
-    // address read (D478, D572).
+    // address read and text (D478, D572).
     let (mut via, mut charged) = (Vias::new(), BTreeMap::new());
     if !env.follow {
         return f;
@@ -163,23 +163,32 @@ pub(super) async fn phase<'a, P: Plugin>(
                     Ok(_) if f.external(e, w.in_followed_file).is_some() => {}
                     // D476: the written key, read as the address read.
                     Ok(t) => {
-                        // D572, D478: one check and one charge per address
-                        // read, whatever key or route reads it; its outcome,
-                        // `Ok` or refused, holds for every later key.
-                        let checked = charged.entry(file_key(&a)).or_insert_with(|| {
-                            let left = paths.get_or_insert_with(|| run_paths_left(files));
-                            p.external_ok(&t, left)
-                        });
-                        let text = checked.clone().map(|()| t).map_err(|why| {
-                            let text = format!("could not be read ({why})");
-                            ctx.warn_follow_once(&w.label, &text);
-                            text
-                        });
                         let read_as = match v {
                             // D652: a copy's origin is the file host.
                             Via::Url | Via::Local => a.external(),
                             Via::Api => e.clone(),
                         };
+                        let text = match f.read_as(&read_as) {
+                            // D478: the file of an earlier key, as it was read.
+                            Some(first) => first.text.clone(),
+                            // D572: else one check and one charge, its outcome
+                            // holding for every later key, per text of an
+                            // address: the API's, and each a copy has there.
+                            None => {
+                                let blob = copy.as_ref().map(|(_, l)| l.blob.clone());
+                                let checked =
+                                    charged.entry((file_key(&a), blob)).or_insert_with(|| {
+                                        let left =
+                                            paths.get_or_insert_with(|| run_paths_left(files));
+                                        p.external_ok(&t, left)
+                                    });
+                                let unusable = |why| format!("could not be read ({why})");
+                                checked.clone().map(|()| t).map_err(unusable)
+                            }
+                        };
+                        if let Err(why) = &text {
+                            ctx.warn_follow_once(&w.label, why);
+                        }
                         let (before, walk) = (f.count(), text.is_ok());
                         let id =
                             f.insert_as(e.clone(), w.in_followed_file, read_as, &w.label, text);
@@ -2149,6 +2158,44 @@ mod tests {
                 assert_eq!(rec(&f, &key), Some(Ok(text.into())));
                 assert_eq!(fake.checked.load(Ordering::SeqCst), 1);
                 assert_eq!(warnings(&diag), Vec::<String>::new());
+            }
+        }
+
+        /// D478, D572: `ref: HEAD` is the API's and no ref the copy's, one
+        /// address with two texts: each is checked, and has its own outcome.
+        #[tokio::test]
+        async fn phase_head_ref_and_copy_each_checked() {
+            let head = External::Project {
+                host: HOST.into(),
+                project: "a/b".into(),
+                git_ref: Some("HEAD".into()),
+                file: "x.yml".into(),
+            };
+            let bad = || Err("could not be read (fake: the file does not parse)".to_owned());
+            for (copy, api, head_at) in [
+                ("l: 1\n", "!bad\n", 1),
+                ("l: 1\n", "!bad\n", 0),
+                ("!bad\n", "i: 1\n", 1),
+                ("!bad\n", "i: 1\n", 0),
+            ] {
+                let lib = Checkout::new("head", &[("x.yml", copy)]);
+                let (server, diag) = (serve(move |_| ok(api)).await, Arc::default());
+                let env = with_copies(env(), vec![lib.copy("lib", HOST, "a/b")]);
+                let fake = FakeModel::new(vec![]).wants(vec![
+                    want("x.yml", 1 - head_at),
+                    want_of("project:a/b@HEAD:x.yml", vec![head.clone()], head_at),
+                ]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                let want = |text: &str| match text {
+                    "!bad\n" => bad(),
+                    good => Ok(good.to_owned()),
+                };
+                let case = format!("{copy:?} {api:?} {head_at}");
+                assert_eq!(rec(&f, &ext("x.yml")), Some(want(copy)), "{case}");
+                assert_eq!(rec(&f, &head), Some(want(api)), "{case}");
+                assert_eq!(fake.checked.load(Ordering::SeqCst), 2, "{case}");
+                assert_eq!(warnings(&diag).len(), 1, "{case}");
             }
         }
 

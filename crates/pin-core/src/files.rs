@@ -323,6 +323,12 @@ impl<'a> Followed<'a> {
         self.files[k].id
     }
 
+    /// The file that [`Followed::insert_as`] shares with a new key read as
+    /// `read_as`.
+    pub(crate) fn read_as(&self, read_as: &External) -> Option<&ProjectFile> {
+        self.read.get(read_as).map(|&k| &self.files[k])
+    }
+
     /// A new followed file read as `external`; its index.
     fn push(&mut self, external: External, label: &str, text: Result<Arc<str>, String>) -> usize {
         let k = self.files.len();
