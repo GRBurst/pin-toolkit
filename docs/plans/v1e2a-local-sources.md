@@ -507,6 +507,19 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   files: crates/pin-core/src/git/read_at.rs · depends: T25i
 - [x] V1e2a.T25k: (F5) this plan: R9, §J, §F.6, S9, T38's list, D700–D702.
   files: docs/plans/v1e2a-local-sources.md · depends: T25j
+- [x] V1e2a.T25l: (security review 3, N1) the lists of `trigger: include:` and `extends:` borrow their texts (D703). RED
+  `aliased_trigger_list_is_not_copied`, `aliased_extends_list_is_not_copied` (peak heap, counting allocator).
+  files: crates/pin-gitlab-ci/src/pipeline/{structure,mod,occur}.rs, crates/pin-gitlab-ci/tests/budget_memory.rs · depends: T25k
+- [x] V1e2a.T25m: (N1, the sweep) the same copies on other paths of a followed file (D703). RED
+  `aliased_texts_are_not_copied_per_entry`, `long_name_is_not_copied_per_read`,
+  `long_conditional_name_is_not_copied_per_use`, `replaced_values_share_their_job_name`, `started_children_are_kept_once`,
+  `forwarded_names_are_paid_by_length`, `uses_of_one_job_stop_at_the_budget`.
+  files: crates/pin-gitlab-ci/src/pipeline/{structure,value,merge,occur,mod}.rs, tests as T25l · depends: T25l
+- [x] V1e2a.T25n: (N1, the time) a long text is split into names once (D704). RED `shared_text_is_lexed_once` (bytes read);
+  guard `shared_text_reads_per_scope_and_position` (planted: the reads kept without the position → red).
+  files: crates/pin-gitlab-ci/src/{vars,pipeline/occur,pipeline/value,pipeline/mod}.rs · depends: T25m
+- [x] V1e2a.T25o: this plan: D703, D704, R9.
+  files: docs/plans/v1e2a-local-sources.md · depends: T25n
 
 **Fork B** (orchestrator; after T23 and every T24x/T25x fix; disk rule: two lanes at a time, A1 ∥ A2, then A3 ∥ A4;
 the serial target is deleted first): test-only lanes; each owns one new
@@ -774,7 +787,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
 
-### §C Decisions (D640–D659; overflow D660–D669, D695–D702)
+### §C Decisions (D640–D659; overflow D660–D669, D695–D704)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
@@ -816,6 +829,8 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D700 | Behind the count of D697, a time limit: 60 s per run (`WORK_TIME`) for finding and reading files in local copies together, not the run's wall time, looked at before each object. Past it, lookups are `Unusable(Spent)`, and the text of D697 names both limits: `… is not searched (limit of 1 GiB or 60 s for git folders per run reached)`; a file found but not read is `could not be read (limit of 60 s for git folders per run reached)`, and no other source is asked (D645). Amends D697 | a compressed object may hold any number of empty blocks: a folder with 5 MB of them, which `git push`, `gc` and `clone` carry, cost 0.44 s and 16 KB of the count per lookup, up to 2.5 h in a run (extrapolated; security review 2, F1). `gix` tells the stored size of the last object only, not of its delta bases, so no count sees it. The count takes 3 to 5 s, so only a repository far off its rate reaches the time: other runs give equal results | the time limit alone (equal runs would differ near it); counting stored bytes (misses the bases); a cache of folders (many small deltas on one padded base avoid it) |
 | D701 | An include entry is built, with its copies of the address, only when it is asked for, so the model builds no more than it walks (150). Of a followed file the phase gets the first 152 wants in the order written: the 151 it decides (D546) and one that tells that there are more; entries that stand for no read do not count. When a followed file has more than 151, the limit warning says `at least <n> include(s) not read`. Run files: all. Amends D546's exact count | D698 bounds an address, not the number of them: 90 000 aliases of one name in 265 KB took 336 MB per file, 2.4 GB for eight files of a round (security review 2, F2), and the model as much for eight that include each other. Known: when the 152nd want repeats a decided one and nothing else is past the limit, there is no warning about the rest; the model then says that the limit is reached | counting the rest without building it (exact, but a second walk that must agree with the first in every form of an entry) |
 | D702 | A repository remembers the objects that could not be decoded or have another id: they are `Unusable(Open)` without another attempt or charge. Amends D696 | each lookup below one damaged folder paid 64 MiB: 16 includes of one damaged checkout ended the search in all healthy ones, and the reason named those (security review 2, F3). Left: 16 different damaged folders do the same | not charging a failed decoding (it can cost as much as a good one) |
+| D703 | The model of a followed file keeps a text or a name once, not once per list entry, job or read. `trigger: include:` and `extends:` lists, `inherit:` lists and the walks over them borrow; failed `!reference`s keep the number of a path; replaced values share the name of their job; a base's or a variable's name in a reason that is kept per job, use or read is cut to `TEXT_MAX`, as it is printed. No new limit and no new message. A trigger job pays units for each path it reads (one, and one per 64 bytes) and for a forwarded name by its length; each child is kept once; the uses of one job stop at the budget | a YAML alias repeats a text for 3 bytes: 20 000 entries of 500 KB in a file of 558 KB took 10 GB, 90 000 ended the process under a limit of 12 GB (security review 3, N1). Left: copies that units pay for, 24 to 71 bytes each, end at the budget, but at up to 1.4 GB per model (R9) | a limit on the length of a path or a base (needs a message, and the copies per job stay) |
+| D704 | Where the variable names in a text are is found once per scalar, for definitions and for texts over 256 bytes. The entry is keyed by the scalar's address, keeps the scalar alive, and holds only places in its text, so it depends on nothing else: which definition a name reads (the scope), and whether the scalar is a read at its position, are decided at every visit, and every visit still costs a step. Amends B3 (keyed by definition) | each alias, job or variable that shares a text split it again: the file of 763 KB of D703 took 299 s, now 1.6 s | the reads of a scalar per position, as maps and lists have (they depend on more than the text); only for aliases (`extends` and `!reference` share texts, too) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -1160,6 +1175,12 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
   access or an unpacked archive), the 120 GiB that a chain of 4 095 deltas over a base of 30 MiB copies.
   The include lists of followed files: 152 entries of up to 3.7 KB each (D701), about 85 MB for the 150 files of a run at
   most (calculated), and as much for the wants decided.
+  The model of a hostile followed file (D703): below the unit budget a use, a scope or a merged key may copy a text of
+  hundreds of KB. The budget ends that, but up to 71 bytes per unit are more than D387 reckons with (500 MB for two
+  models): one model peaks at 1.2 GB for `services: [*f, …]` or `image: *f` with a variable in the text, 1.4 GB for jobs
+  that share a `variables:` map with a null value under a long name, 0.9 GB for `rules:variables`, `matrix` and merge keys,
+  0.5 GB for `inherit:` (seen, 400 KB texts). Time: about 30 to 70 s for one file of 0.7 to 0.8 MB that names a base or a
+  variable with a name of hundreds of KB, or literal `services:`, tens of thousands of times (seen, busy machine).
 - R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
   request is in flight then; V1e-2b revisits (review N1).
 - R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
