@@ -203,7 +203,8 @@ pub(crate) fn extend_all(config: &Map) -> Extended {
     };
     let mut out = config.clone();
     let mut errors = Vec::new();
-    for (k, v) in config.iter() {
+    for (key, v) in config.entries() {
+        let k = &**key;
         let Value::Map(m) = v else { continue };
         if KEYWORDS.contains(&k) && k != "variables" {
             // D372: GitLab's `allowed_keys` reject `extends` in any other keyword.
@@ -217,7 +218,7 @@ pub(crate) fn extend_all(config: &Map) -> Extended {
             continue;
         }
         match ext.resolve(k, m, &[]) {
-            Ok((merged, _)) => out.insert(k.to_string(), Value::Map(Rc::new(merged))),
+            Ok((merged, _)) => out.insert(Rc::clone(key), Value::Map(Rc::new(merged))),
             Err(e) => errors.push((k.to_string(), e)),
         }
     }
@@ -265,8 +266,8 @@ fn resolve_counted(config: &Map) -> (Map, usize, HashSet<(FileId, usize)>) {
         depth: 1,
     };
     let mut out = Map::default();
-    for (k, v) in config.iter() {
-        out.insert(k.to_string(), refs.walk(v).0);
+    for (k, v) in config.entries() {
+        out.insert(Rc::clone(k), refs.walk(v).0);
     }
     (out, refs.steps, refs.reached)
 }
@@ -360,10 +361,10 @@ impl Refs<'_> {
         let out = match v {
             Value::Map(m) => {
                 let mut n = Map::default();
-                for (k, w) in m.iter() {
+                for (k, w) in m.entries() {
                     let (x, dx, hx) = self.walk(w);
                     (d, h) = (d.max(dx), h.max(hx));
-                    n.insert(k.to_string(), x);
+                    n.insert(Rc::clone(k), x);
                 }
                 Value::Map(Rc::new(n))
             }
@@ -562,7 +563,7 @@ pub(crate) fn apply_default(config: &mut Map) {
                 .filter(|v| !is_null(v))
                 .cloned();
             if let Some(v) = src {
-                job.insert(key.to_string(), v);
+                job.insert(key, v);
             }
         }
         config.insert(name, Value::Map(Rc::new(job)));

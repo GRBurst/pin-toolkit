@@ -246,7 +246,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   (the walk). MEM `pass_peak_memory_follow_heavy`: realistic ≤ **15.5 ×** or stop and report (§B.2; with another BA value `b` at
   T0: ≤ `b` − 8.1 ×); lower `FOLLOW_HEAP`/`FOLLOW_RSS` to measurement + 15 %. Planted: keep `docs` → the new bound red. Size ≈ 10.
   files: crates/pin-gitlab-ci/src/pipeline/{load.rs,mod.rs,occur.rs,uses.rs}, crates/pin-gitlab-ci/tests/budget_memory.rs · verify: TG '' && MEM && OPT0 · check: `! grep -q 'pub docs' crates/pin-gitlab-ci/src/pipeline/load.rs` · depends: T17
-- [ ] V1e1d.T19: `Map` holds each key once (D631; §F.8). Keys are `Rc<str>`, shared by the entries, the index and every copy
+- [x] V1e1d.T19: `Map` holds each key once (D631; §F.8). Keys are `Rc<str>`, shared by the entries, the index and every copy
   (merge, extends, default); `insert(impl Into<Rc<str>>, …)`; `entries()` gives `(&Rc<str>, &Value)` for the merges. Charges
   unchanged. RED: `map_copy_shares_keys` (`Rc::ptr_eq` after `clone` and `deep_merge`). Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/{value.rs,structure.rs,merge.rs} · verify: TG '' && OPT0 · check: `grep -q 'fn map_copy_shares_keys' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T18

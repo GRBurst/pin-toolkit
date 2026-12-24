@@ -67,11 +67,12 @@ fn label_of(file: FileId, label: &str) -> Option<Rc<str>> {
 
 /// An ordered mapping with unique keys (D299: a duplicate keeps its first
 /// position and takes the last value), indexed by key (T43 M2: a lookup does
-/// not scan every key).
+/// not scan every key). A key is stored once: the index and every copy share
+/// it (D631).
 #[derive(Debug, Default)]
 pub(crate) struct Map {
-    entries: Vec<(String, Value)>,
-    index: HashMap<String, usize>,
+    entries: Vec<(Rc<str>, Value)>,
+    index: HashMap<Rc<str>, usize>,
 }
 
 /// A copy spends the units of every entry (M2, T43).
@@ -96,14 +97,15 @@ impl Map {
     }
 
     /// Overwrites the value in place, or appends a new key.
-    pub(crate) fn insert(&mut self, key: String, value: Value) {
+    pub(crate) fn insert(&mut self, key: impl Into<Rc<str>>, value: Value) {
+        let key = key.into();
         #[cfg(test)]
         steps::probe();
         budget::spend(budget::key_units(key.len()));
         match self.index.get(&key) {
             Some(&i) => self.entries[i].1 = value,
             None => {
-                self.index.insert(key.clone(), self.entries.len());
+                self.index.insert(Rc::clone(&key), self.entries.len());
                 self.entries.push((key, value));
             }
         }
@@ -120,7 +122,12 @@ impl Map {
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.entries().map(|(k, v)| (&**k, v))
+    }
+
+    /// [`Map::iter`] with the shared keys, for a copy that keeps them.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Rc<str>, &Value)> {
+        self.entries.iter().map(|(k, v)| (k, v))
     }
 }
 
@@ -317,12 +324,12 @@ fn merge_memo(a: &Value, b: &Value, memo: &mut HashMap<(*const Map, *const Map),
                 return v.clone();
             }
             let mut m = (**x).clone();
-            for (k, w) in y.iter() {
+            for (k, w) in y.entries() {
                 let merged = match m.get(k) {
                     Some(v) => merge_memo(v, w, memo),
                     None => w.clone(),
                 };
-                m.insert(k.to_string(), merged);
+                m.insert(Rc::clone(k), merged);
             }
             let v = Value::Map(Rc::new(m));
             memo.insert(key, v.clone());
@@ -401,7 +408,7 @@ impl Ctx<'_> {
                         continue;
                     }
                     if let Some(k) = e.key.text.as_ref().filter(|_| !self.check) {
-                        m.insert(k.clone(), v);
+                        m.insert(k.as_str(), v);
                     }
                     if e.key.text.is_some() {
                         below = below.max(h);
@@ -499,8 +506,8 @@ fn merge_into(m: &mut Map, v: &Value) -> bool {
         // M2 (T43): past the budget the result is discarded; stop merging.
         Value::Map(_) | Value::Seq(_) if budget::over() => true,
         Value::Map(x) => {
-            for (k, w) in x.iter() {
-                m.insert(k.to_string(), w.clone());
+            for (k, w) in x.entries() {
+                m.insert(Rc::clone(k), w.clone());
             }
             true
         }
@@ -508,13 +515,13 @@ fn merge_into(m: &mut Map, v: &Value) -> bool {
             let mut h = Map::default();
             for x in xs.iter().rev() {
                 if let Value::Map(x) = x {
-                    for (k, w) in x.iter() {
-                        h.insert(k.to_string(), w.clone());
+                    for (k, w) in x.entries() {
+                        h.insert(Rc::clone(k), w.clone());
                     }
                 }
             }
-            for (k, w) in h.iter() {
-                m.insert(k.to_string(), w.clone());
+            for (k, w) in h.entries() {
+                m.insert(Rc::clone(k), w.clone());
             }
             true
         }
@@ -737,6 +744,45 @@ mod tests {
     fn value_stays_two_words() {
         assert!(std::mem::size_of::<Value>() <= 16);
         assert!(std::mem::size_of::<(String, Value)>() <= 40);
+    }
+
+    /// D631: a key is stored once. A copy, `<<:`, `deep_merge`, `extends` and
+    /// the resolved configuration hold the same key.
+    #[test]
+    fn map_copy_shares_keys() {
+        fn child<'a>(m: &'a Map, k: &str) -> &'a Map {
+            match m.get(k) {
+                Some(Value::Map(x)) => x,
+                other => panic!("{k}: {other:?}"),
+            }
+        }
+        fn key<'a>(m: &'a Map, k: &str) -> &'a Rc<str> {
+            m.entries().find(|(n, _)| &***n == k).expect("key").0
+        }
+        let same = |a: &Map, b: &Map, k: &str| Rc::ptr_eq(key(a, k), key(b, k));
+        let m = parse_map(".a: &a\n  x: 1\nb:\n  extends: .a\nc:\n  <<: *a\nd:\n  <<: [*a]\n");
+        let a = child(&m, ".a");
+        // Two holders: the entry and the index.
+        let wide: String = (0..10).map(|i| format!("k{i}: v\n")).collect();
+        let w = parse_map(&wide);
+        assert!(w.entries().all(|(k, _)| Rc::strong_count(k) == 2), "index");
+        assert!(same(&m.clone(), &m, "b"), "clone");
+        // Both `<<:` forms copy the one value of the alias (built apart from `.a`).
+        assert!(same(child(&m, "c"), child(&m, "d"), "x"), "merge key");
+        let extended = crate::pipeline::structure::extend_all(&m).config;
+        assert!(same(child(&extended, "b"), a, "x"), "extends");
+        let resolved = crate::pipeline::structure::resolve_reached(&m).0;
+        assert!(same(child(&resolved, ".a"), a, "x"), "!reference pass");
+        let base = parse_map("p:\n  x: 1\n");
+        let over = parse_map("p:\n  x: 2\n  w: 1\nq: 1\n");
+        let value = |m: &Map| Value::Map(Rc::new(m.clone()));
+        let Value::Map(got) = deep_merge(&value(&base), &value(&over)) else {
+            panic!("not a map");
+        };
+        assert!(same(&got, &base, "p"), "deep_merge, both sides");
+        assert!(same(child(&got, "p"), child(&base, "p"), "x"));
+        assert!(same(child(&got, "p"), child(&over, "p"), "w"), "only over");
+        assert!(same(&got, &over, "q"), "only over");
     }
 
     #[test]
