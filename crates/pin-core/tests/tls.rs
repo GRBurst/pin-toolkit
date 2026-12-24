@@ -12,9 +12,9 @@ use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::oci::{ImageRef, RegError};
 use pin_core::run::{Ctx, ResolverEnv};
-use tls_support::{TestCa, TlsProxy, scratch, tls_proxy};
-use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use tls_support::{TestCa, TlsProxy, scratch, tls_proxy, upgrade_proxy};
+use wiremock::matchers::{any, header, header_exists, method, path};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const DIGEST: &str = "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 const MANIFEST: &str = "/v2/app/manifests/1";
@@ -259,4 +259,114 @@ async fn gitlab_client_trusts_ssl_cert_file() {
     );
     let vars = [("SSL_CERT_FILE", file.to_str().unwrap())];
     assert_eq!(resolve(&vars).await, Ok(SHA.into()));
+}
+
+/// Host A speaks http and https on one port; its http side redirects every
+/// request to the https side, which sends a signed-in one (`login` header)
+/// on to B (`https://localhost`), where one more same-origin hop follows.
+/// Without `login` A answers 401 with a Basic challenge.
+struct Upgrade {
+    https_a: MockServer,
+    b: MockServer,
+    a_port: u16,
+    ca_file: String,
+    _http_a: MockServer,
+    _proxies: [TlsProxy; 2],
+}
+
+async fn upgrade_then_hop(tag: &str, login: &'static str) -> Upgrade {
+    let ca = TestCa::new("corp");
+    let ca_file = ca.write(&scratch(tag), "corp.pem");
+    let (http_a, https_a, b) = (
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    );
+    let a = upgrade_proxy(*http_a.address(), *https_a.address(), &ca, &["127.0.0.1"]).await;
+    let to_b = tls_proxy(*b.address(), &ca, &["localhost"]).await;
+    let a_port = a.port;
+    Mock::given(any())
+        .respond_with(move |r: &Request| {
+            let to = format!("https://127.0.0.1:{a_port}{}", r.url.path());
+            ResponseTemplate::new(307).insert_header("location", to)
+        })
+        .mount(&http_a)
+        .await;
+    Mock::given(header_exists(login))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("https://localhost:{}/h0", to_b.port)),
+        )
+        .mount(&https_a)
+        .await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(401).insert_header("www-authenticate", "Basic realm=\"r\""),
+        )
+        .mount(&https_a)
+        .await;
+    Mock::given(path("/h0"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/h1"))
+        .mount(&b)
+        .await;
+    Mock::given(path("/h1"))
+        .respond_with(ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST))
+        .mount(&b)
+        .await;
+    Upgrade {
+        https_a,
+        b,
+        a_port,
+        ca_file: ca_file.to_str().unwrap().to_string(),
+        _http_a: http_a,
+        _proxies: [a, to_b],
+    }
+}
+
+/// D761: a registry login survives the same-host http -> https upgrade and
+/// is gone on every hop after the chain leaves the host.
+#[tokio::test]
+async fn registry_login_stays_on_its_host_after_an_https_upgrade() {
+    let u = upgrade_then_hop("upgrade-registry", "authorization").await;
+    let mut e = env(&[
+        ("SSL_CERT_FILE", u.ca_file.as_str()),
+        ("DOCKERHUB_USER", "u"),
+        ("DOCKERHUB_TOKEN", "SECRET-VALUE-H1"),
+    ]);
+    let base = format!("http://127.0.0.1:{}", u.a_port);
+    e.base_urls.registry.insert("docker.io".into(), base);
+    assert_eq!(digest(e, "docker.io").await, Ok(DIGEST.into()));
+    let at_a = u.https_a.received_requests().await.unwrap();
+    assert!(at_a.last().unwrap().headers.contains_key("authorization"));
+    let at_b: Vec<_> = (u.b.received_requests().await.unwrap().iter())
+        .map(|r| {
+            (
+                r.url.path().to_string(),
+                r.headers.contains_key("authorization"),
+            )
+        })
+        .collect();
+    assert_eq!(at_b, [("/h0".into(), false), ("/h1".into(), false)]);
+}
+
+/// The GitLab token survives the same upgrade and never reaches B.
+#[tokio::test]
+async fn gitlab_token_stays_on_its_host_after_an_https_upgrade() {
+    let u = upgrade_then_hop("upgrade-gitlab", "private-token").await;
+    let mut e = env(&[
+        ("SSL_CERT_FILE", u.ca_file.as_str()),
+        ("GITLAB_TOKEN", "glpat-SECRET-VALUE-H1"),
+    ]);
+    let base = format!("http://127.0.0.1:{}/api/v4", u.a_port);
+    e.base_urls.gitlab.insert("gitlab.com".into(), base);
+    let got = Ctx::new(pin_core::run::UpdatePolicy::for_tests(), 0, e)
+        .gitlab_resolve(None, "g/p", "v1")
+        .await;
+    assert!(
+        matches!(&got, Err(m) if m.ends_with("refused (credentials stay on their origin)")),
+        "{got:?}"
+    );
+    let at_a = u.https_a.received_requests().await.unwrap();
+    assert!(at_a.last().unwrap().headers.contains_key("private-token"));
+    assert!(u.b.received_requests().await.unwrap().is_empty());
 }

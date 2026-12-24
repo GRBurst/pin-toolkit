@@ -528,3 +528,231 @@ async fn refresh_post_same_origin_307_completes() {
     assert_eq!(c.digest(&alpine()).await, Ok(DIGEST.to_string()));
     a.verify().await;
 }
+
+// Plan review M8b H1 (D761): once a request left its origin, no later hop
+// carries its credential again.
+
+/// Chains as server indices (0 = A, the login's origin) after the first
+/// request to A.
+const CHAINS: [&[usize]; 5] = [
+    &[1, 1],       // A -> B -> B
+    &[1, 0, 0],    // A -> B -> A -> A
+    &[1, 2, 2],    // A -> B -> C -> C
+    &[0, 1, 1],    // A -> A -> B -> B
+    &[0, 1, 1, 1], // A -> A -> B -> B -> B
+];
+
+async fn three_servers() -> [MockServer; 3] {
+    [
+        MockServer::start().await,
+        MockServer::start().await,
+        MockServer::start().await,
+    ]
+}
+
+/// The redirect to stop `i` of `chain`.
+fn to_stop(servers: &[MockServer; 3], chain: &[usize], i: usize, status: u16) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("location", format!("{}/h{i}", servers[chain[i]].uri()))
+}
+
+/// Stop `i` of `chain` answers `/h{i}` with a redirect to the next one;
+/// the last is a manifest, a tag list and a token response in one.
+async fn mount_chain(servers: &[MockServer; 3], chain: &[usize], status: u16) {
+    for (i, at) in chain.iter().enumerate() {
+        let answer = if i + 1 < chain.len() {
+            to_stop(servers, chain, i + 1, status)
+        } else {
+            ResponseTemplate::new(200)
+                .insert_header("docker-content-digest", DIGEST)
+                .set_body_json(serde_json::json!({"tags": ["1"], "token": "tok"}))
+        };
+        Mock::given(path(format!("/h{i}")))
+            .respond_with(answer)
+            .mount(&servers[*at])
+            .await;
+    }
+}
+
+/// The requests to the stops of a chain, in order: `{stop} {method}`, plus
+/// ` LOGIN` for one with a credential header or a body.
+async fn stops(servers: &[MockServer; 3]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in servers {
+        for r in s.received_requests().await.unwrap() {
+            let Some(stop) = r.url.path().strip_prefix("/h") else {
+                continue;
+            };
+            let login = ["authorization", "private-token", "job-token"]
+                .iter()
+                .any(|h| r.headers.contains_key(*h))
+                || !r.body.is_empty();
+            out.push(format!(
+                "{stop} {}{}",
+                r.method,
+                if login { " LOGIN" } else { "" }
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What [`stops`] must show: the login only on the stops before the chain
+/// first leaves A.
+fn login_until_left(chain: &[usize], method: &str) -> Vec<String> {
+    let left = chain.iter().position(|at| *at != 0).unwrap();
+    (0..chain.len())
+        .map(|i| format!("{i} {method}{}", if i < left { " LOGIN" } else { "" }))
+        .collect()
+}
+
+fn login(creds: HostCreds, a: &MockServer) -> (RegistryClient, ImageRef) {
+    let c = RegistryClient::new(
+        Creds::none().with_host("reg.example", creds),
+        std::collections::HashMap::from([("reg.example".to_string(), a.uri())]),
+    );
+    (c, ImageRef::parse("reg.example/r:1").unwrap())
+}
+
+fn basic() -> HostCreds {
+    HostCreds::Basic {
+        user: "u".to_string(),
+        password: "SECRET-VALUE-H1".to_string(),
+    }
+}
+
+/// A answers `/v2/…` without `Authorization` by the 401 `challenge`, and
+/// with it by `signed_in`.
+async fn challenge(a: &MockServer, challenge: &str, signed_in: ResponseTemplate) {
+    Mock::given(wiremock::matchers::path_regex("^/v2/"))
+        .and(header_exists("authorization"))
+        .respond_with(signed_in)
+        .mount(a)
+        .await;
+    Mock::given(wiremock::matchers::path_regex("^/v2/"))
+        .respond_with(ResponseTemplate::new(401).insert_header("www-authenticate", challenge))
+        .mount(a)
+        .await;
+}
+
+fn bearer_challenge(a: &MockServer) -> String {
+    format!(
+        r#"Bearer realm="{}/token",service="s",scope="repository:r:pull""#,
+        a.uri()
+    )
+}
+
+/// The registry client: manifest HEAD and tags GET, with a Bearer token
+/// and with a Basic login. The chain itself is still followed.
+#[tokio::test]
+async fn registry_login_never_returns_after_leaving_its_origin() {
+    for chain in CHAINS {
+        for status in [301, 302, 303, 307, 308] {
+            for scheme in ["Bearer", "Basic"] {
+                for call in ["HEAD", "GET"] {
+                    let what = format!("{chain:?} {status} {scheme} {call}");
+                    let s = three_servers().await;
+                    let www = if scheme == "Bearer" {
+                        bearer_challenge(&s[0])
+                    } else {
+                        r#"Basic realm="r""#.to_string()
+                    };
+                    challenge(&s[0], &www, to_stop(&s, chain, 0, status)).await;
+                    Mock::given(path("/token"))
+                        .respond_with(
+                            ResponseTemplate::new(200)
+                                .set_body_json(serde_json::json!({"token": "tok"})),
+                        )
+                        .mount(&s[0])
+                        .await;
+                    mount_chain(&s, chain, status).await;
+                    let (c, r) = login(basic(), &s[0]);
+                    if call == "HEAD" {
+                        assert_eq!(c.digest(&r).await, Ok(DIGEST.to_string()), "{what}");
+                    } else {
+                        assert_eq!(c.list_tags(&r).await, Ok(vec!["1".to_string()]), "{what}");
+                    }
+                    assert_eq!(stops(&s).await, login_until_left(chain, call), "{what}");
+                    // The registry answers by `Accept`: every hop asks for the same.
+                    let mut accepts = Vec::new();
+                    for server in &s {
+                        for r in server.received_requests().await.unwrap() {
+                            if r.url.path() != "/token" {
+                                accepts.push(r.headers.get("accept").cloned());
+                            }
+                        }
+                    }
+                    accepts.dedup();
+                    assert_eq!(accepts.len(), 1, "{what}: {accepts:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The token client: the password (Basic), a stored token (Bearer) and the
+/// refresh-token form. Cross-origin it follows 301–303 only.
+#[tokio::test]
+async fn token_endpoint_login_never_returns_after_leaving_its_origin() {
+    let bearer = HostCreds::Bearer {
+        token: "SECRET-VALUE-H1".to_string(),
+    };
+    let refresh = HostCreds::Refresh {
+        token: "SECRET-VALUE-H1".into(),
+    };
+    for chain in CHAINS {
+        for status in [301, 302, 303] {
+            for creds in [basic(), bearer.clone(), refresh.clone()] {
+                let what = format!("{chain:?} {status} {creds:?}");
+                let s = three_servers().await;
+                let manifest =
+                    ResponseTemplate::new(200).insert_header("docker-content-digest", DIGEST);
+                challenge(&s[0], &bearer_challenge(&s[0]), manifest).await;
+                Mock::given(path("/token"))
+                    .respond_with(to_stop(&s, chain, 0, status))
+                    .mount(&s[0])
+                    .await;
+                mount_chain(&s, chain, status).await;
+                let want = if matches!(creds, HostCreds::Refresh { .. }) {
+                    // POST -> GET without the form on the first redirect.
+                    (0..chain.len()).map(|i| format!("{i} GET")).collect()
+                } else {
+                    login_until_left(chain, "GET")
+                };
+                let (c, r) = login(creds, &s[0]);
+                assert_eq!(c.digest(&r).await, Ok(DIGEST.to_string()), "{what}");
+                assert_eq!(stops(&s).await, want, "{what}");
+            }
+        }
+    }
+}
+
+/// The GitLab client, `PRIVATE-TOKEN` and `JOB-TOKEN`: the chain ends
+/// where it would leave A.
+#[tokio::test]
+async fn gitlab_token_never_leaves_its_origin_on_a_chain() {
+    for chain in CHAINS {
+        for status in [301, 302, 303, 307, 308] {
+            for job_token in [false, true] {
+                let what = format!("{chain:?} {status} job_token {job_token}");
+                let s = three_servers().await;
+                Mock::given(path("/projects/g%2Fp/releases"))
+                    .respond_with(to_stop(&s, chain, 0, status))
+                    .mount(&s[0])
+                    .await;
+                mount_chain(&s, chain, status).await;
+                let token = Some("glpat-SECRET-VALUE-H1".to_string());
+                let c = GitLabClient::new(s[0].uri(), token, job_token);
+                let err = c.releases("g/p").await.unwrap_err().to_string();
+                assert!(
+                    err.ends_with("refused (credentials stay on their origin)"),
+                    "{what}: {err}"
+                );
+                let mut want = login_until_left(chain, "GET");
+                want.retain(|stop| stop.ends_with("LOGIN"));
+                assert_eq!(stops(&s).await, want, "{what}");
+            }
+        }
+    }
+}

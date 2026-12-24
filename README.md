@@ -2236,6 +2236,8 @@ with a short version of this section.
   `credsStore`, host `auths`. A login is used only for the host (or
   repository path) it is stored for, and for the token service that host names
   in its challenge, which may be another host (e.g. `auth.docker.io`).
+  A redirect to another host, port or scheme is followed without the login,
+  and so is every hop after it (the same host's http → https keeps it).
   Credential helpers (`docker-credential-<name>`) run from absolute `PATH`
   directories with a reduced environment, only after a challenge from that
   host; see [Per-host logins](#per-host-logins).
