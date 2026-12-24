@@ -19,6 +19,7 @@ use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 
 use super::decide::{decide_use, where_of};
+use super::line_record::Lines;
 use super::{Planned, UseState, guard, recorded_tag};
 
 /// The reason of a context-file use whose held pin is stale (D437).
@@ -93,6 +94,7 @@ pub(super) fn kept_row(kept: &Kept, why: &str) -> Skip {
 /// as every pin in a context file). D501: the lookup obeys the leak
 /// guard ([`guard::may_look_up`]): none for a use in a followed file, and
 /// one for a value holding followed text only where it may be sent.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn context_rows<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -100,6 +102,7 @@ pub(super) async fn context_rows<P: Plugin>(
     states: &[UseState],
     parsed: &[Option<P::Parsed>],
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     sem: &Semaphore,
 ) -> Vec<(String, Planned)> {
     let candidates = project.uses.iter().enumerate().filter_map(|(i, u)| {
@@ -112,7 +115,7 @@ pub(super) async fn context_rows<P: Plugin>(
             return None;
         }
         let (x, d) = parsed.get(i)?.as_ref().zip(s.decision.as_ref())?;
-        let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(x))?;
+        let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(x).then_some(lines))?;
         let differs = p.reads_record(u, x) && p.record_differs(u, x, recorded);
         differs.then_some((u, x, d, recorded, file, s.location.as_ref()))
     });
@@ -184,6 +187,7 @@ pub(super) struct FailedStale {
 /// and an exceeded model are left alone; the lookup obeys the leak guard
 /// as in [`context_rows`] (D501). Each candidate's value is lent
 /// its `refused` for the check and restored before returning.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn failed<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -191,6 +195,7 @@ pub(super) async fn failed<P: Plugin>(
     states: &[UseState],
     env: &ProjectEnv,
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     sem: &Semaphore,
 ) -> FailedStale {
     if project.exceeded.is_some() {
@@ -215,7 +220,7 @@ pub(super) async fn failed<P: Plugin>(
             let u = &seen.uses[i];
             let c = u.value.as_ref().ok()?;
             let x = p.parse_use(u, &c.text(), env).ok()?;
-            let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(&x))?;
+            let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(&x).then_some(lines))?;
             if !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded)) {
                 return None;
             }
@@ -304,6 +309,12 @@ mod tests {
         }
         fn record_differs(&self, _: &Use<FakeTarget>, _: &FakeParsed, _: &str) -> bool {
             true
+        }
+        fn recorded_on_line(&self, p: &FakeParsed) -> bool {
+            self.0.recorded_on_line(p)
+        }
+        fn record_slot(&self, token: &str) -> bool {
+            self.0.record_slot(token)
         }
         async fn resolve_use(
             &self,
@@ -396,8 +407,8 @@ mod tests {
         let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
         let (env, sel) = (ProjectEnv::default(), sel());
         let (states, parsed) = decide::uses(&plugin, ctx, project, &env, &sel, files).await;
-        let sem = Semaphore::new(4);
-        let rows = context_rows(&plugin, ctx, project, &states, &parsed, files, &sem).await;
+        let (lines, sem) = (Lines::new(&plugin, project, files), Semaphore::new(4));
+        let rows = context_rows(&plugin, ctx, project, &states, &parsed, files, &lines, &sem).await;
         (rows, plugin.0.calls.resolve_use.load(Ordering::SeqCst))
     }
 
@@ -424,6 +435,81 @@ mod tests {
         let ctx = ctx(&[], &[], false);
         let (rows, lookups) = context_of(&project, relabel(&project), &ctx, &files).await;
         assert_eq!((rows.len(), lookups), (0, 1));
+    }
+
+    /// `s: [a:$A@<d>, b:$B@<d>]  # 1, 2` in `file`, and its model.
+    fn two_slots(files: MemFiles, file: &str) -> (MemFiles, Project<FakeTarget>) {
+        let tokens = ["a:$A", "b:$B"].map(|t| format!("{t}@{D}"));
+        let text = format!("j:\n  s: [{}]  # 1, 2\n", tokens.join(", "));
+        let files = match file {
+            "ci.yml" => files.run(file, &text),
+            _ => files.repo(file, &text),
+        };
+        let mut m = Model::over(&files);
+        for token in &tokens {
+            let at = m.site(file, token);
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "j", vec![lit]);
+        }
+        let project = m.build();
+        (files, project)
+    }
+
+    fn on_line() -> Stale {
+        let mut fake = FakeModel::new(vec![]);
+        fake.on_line = true;
+        Stale(fake)
+    }
+
+    /// The recorded tag each lookup of `plugin` got, by use.
+    fn asked(plugin: &Stale) -> Vec<(usize, Option<String>)> {
+        let asked = plugin.0.asked.lock().unwrap();
+        asked.iter().map(|(u, tag, _)| (*u, tag.clone())).collect()
+    }
+
+    /// D624: a use in a context file reads its slot's tag of a list.
+    #[tokio::test]
+    async fn context_row_reads_its_slot() {
+        let run = MemFiles::new().run("ci.yml", "j:\n  image: a:1\n");
+        let (files, project) = two_slots(run, "ctx.yml");
+        let (plugin, ctx, sem) = (on_line(), ctx(&[], &[], false), Semaphore::new(1));
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let (states, parsed) = decide::uses(&plugin, &ctx, &project, &env, &sel, &files).await;
+        let lines = Lines::new(&plugin, &project, &files);
+        context_rows(
+            &plugin, &ctx, &project, &states, &parsed, &files, &lines, &sem,
+        )
+        .await;
+        let want = [(0, Some("1".into())), (1, Some("2".into()))];
+        assert_eq!(asked(&plugin), want);
+    }
+
+    /// D624: a failed use reads its slot's tag of a list.
+    #[tokio::test]
+    async fn failed_use_reads_its_slot() {
+        let (files, mut project) = two_slots(MemFiles::new(), "ci.yml");
+        let c = project.uses[1].value.clone().expect("a value");
+        project.uses[1].value = Err(Failed {
+            reason: Skip::new(ReasonClass::Policy, "the edit site escapes"),
+            defs: c.defs(),
+            as_seen: None,
+            refused: Some(c),
+        });
+        let (plugin, ctx, sem) = (on_line(), ctx(&[], &[], false), Semaphore::new(1));
+        let (env, states) = (ProjectEnv::default(), vec![UseState::default(); 2]);
+        let lines = Lines::new(&plugin, &project, &files);
+        failed(
+            &plugin,
+            &ctx,
+            &mut project,
+            &states,
+            &env,
+            &files,
+            &lines,
+            &sem,
+        )
+        .await;
+        assert_eq!(asked(&plugin), [(1, Some("2".into()))]);
     }
 
     /// D501 (a): a use sited in a followed file gets no lookup and no row,
@@ -490,8 +576,11 @@ mod tests {
         let (project, states, parsed) = restored_lent(&files, ext).await;
         let plugin = Stale(FakeModel::new(vec![]).plan(0, repin(&project)));
         let ctx = ctx(&[], &[], false);
-        let sem = Semaphore::new(4);
-        let rows = context_rows(&plugin, &ctx, &project, &states, &parsed, &files, &sem).await;
+        let (lines, sem) = (Lines::new(&plugin, &project, &files), Semaphore::new(4));
+        let rows = context_rows(
+            &plugin, &ctx, &project, &states, &parsed, &files, &lines, &sem,
+        )
+        .await;
         let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
         assert_eq!((rows.len(), lookups), (0, 0));
     }
@@ -532,7 +621,18 @@ mod tests {
         let states = vec![UseState::default()];
         let sem = Semaphore::new(4);
         let env = ProjectEnv::default();
-        let out = failed(&plugin, ctx, &mut project, &states, &env, files, &sem).await;
+        let lines = Lines::new(&plugin, &project, files);
+        let out = failed(
+            &plugin,
+            ctx,
+            &mut project,
+            &states,
+            &env,
+            files,
+            &lines,
+            &sem,
+        )
+        .await;
         let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
         (project, out, lookups)
     }

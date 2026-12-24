@@ -33,7 +33,6 @@ mod dissolve;
 pub(crate) mod fake;
 mod follow;
 mod guard;
-#[allow(dead_code)] // build-up: V1e1d.T6
 mod line_record;
 mod merge;
 mod notes;
@@ -44,6 +43,8 @@ mod rows;
 mod site_edit;
 mod stale;
 mod unseen;
+
+use line_record::{LinePlace, Lines};
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -309,15 +310,17 @@ async fn over<'a, P: Plugin>(
     follow::unread_notes(p, ctx, i.env, &followed, &notes); // D563
     let scans = scans(p, ctx, &i, &project.claimed);
     let foreign = foreign_lines(p, &scans);
+    let lines = Lines::new(p, &project, i.files); // D624: before the run
     let ((per_file, reserved), plans) = both(
         per_file(p, ctx, scans, &sem),
         resolve(
-            p, ctx, &project, &states, &parsed, &groups, i.files, &foreign, &sem,
+            p, ctx, &project, &states, &parsed, &groups, i.files, &lines, &foreign, &sem,
         ),
     )
     .await;
-    let mut context = stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &sem).await;
-    let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &sem).await;
+    let mut context =
+        stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &lines, &sem).await;
+    let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &lines, &sem).await;
     context.extend(failed.context);
     let routed = route::edits(&project, &groups, plans, i.files, &foreign);
     let mut m = merge::merge(
@@ -359,6 +362,7 @@ async fn resolve<P: Plugin>(
     parsed: &[Option<P::Parsed>],
     groups: &[GroupPlan],
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     foreign: &BTreeSet<(FileId, usize)>,
     sem: &Semaphore,
 ) -> Vec<(usize, Plan)> {
@@ -381,7 +385,7 @@ async fn resolve<P: Plugin>(
             let lent = on && on_foreign_line(u, files, foreign);
             let (recorded, on_line) = match lent {
                 true => (None, None),
-                false => recorded_tag(u, files, on).unzip(),
+                false => recorded_tag(u, files, on.then_some(lines)).unzip(),
             };
             // D431 (security review 3 M1): only a use that consumes the
             // record leaves a tag in the line comment.
@@ -418,13 +422,9 @@ async fn resolve<P: Plugin>(
         })
         .collect();
     let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
-    one_line_tag(&mut plans, &on_line);
+    one_line_tag(&mut plans, &on_line, lines);
     plans
 }
-
-/// Where a use read its tag in the comment ending its line: the file and
-/// the comment's offset ([`recorded_tag`]).
-type LinePlace = (FileId, usize);
 
 /// A use's read of its line comment: where, the recorded tag, the held
 /// digest its plan replaces ([`stale::replaced_pin`]), and the tag it
@@ -440,10 +440,16 @@ type LineRead<'f> = (LinePlace, &'f str, Option<String>, Option<String>);
 /// row is `unresolved (stale pin <digest> kept: no safe place for
 /// comment)` (exit 1), never a quiet skip. D439 (final review 3 M1):
 /// when the readers compose different tags, that row names them and the
-/// remedy ([`shared_comment`]).
-fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
+/// remedy ([`shared_comment`]). A list (D624) is read but not written yet:
+/// any change on its line is refused so (build-up: V1e1d.T7, until T10).
+fn one_line_tag(
+    plans: &mut [(usize, Plan)],
+    on_line: &[Option<LineRead<'_>>],
+    records: &Lines<'_>,
+) {
     type Line<'a> = (Vec<usize>, BTreeSet<String>, BTreeSet<Option<&'a str>>);
     let mut lines: BTreeMap<LinePlace, Line<'_>> = BTreeMap::new();
+    let mut written_to: BTreeSet<LinePlace> = BTreeSet::new();
     for (k, read) in on_line.iter().enumerate() {
         let Some((at, recorded, _, composed)) = read else {
             continue;
@@ -456,9 +462,14 @@ fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
         members.push(k);
         tags.insert(left.to_string());
         composes.insert(composed.as_deref());
+        if writes {
+            written_to.insert(*at);
+        }
     }
-    let shared = lines.into_values().filter(|(_, tags, _)| tags.len() > 1);
-    for (members, _, composes) in shared {
+    let shared = lines.into_iter().filter(|(at, (_, tags, _))| {
+        written_to.contains(at) && (tags.len() > 1 || records.is_list(at))
+    });
+    for (_, (members, _, composes)) in shared {
         let why = shared_comment(&composes);
         for k in members {
             let plan = &mut plans[k].1;
@@ -511,22 +522,22 @@ fn crosses<T>(project: &Project<T>, g: &GroupPlan, plan: &Plan) -> bool {
 /// comment after its scalar (the pinned definition's, or the use's own
 /// token). A computed or missing tail records none; neither does a flow
 /// include, whose comment follows `}` and not the token (§J). `on_line`
-/// (the plugin's `recorded_on_line`; S62, D420) reads the comment ending
-/// the line also past more flow content, and says where it lies.
+/// (when the plugin's `recorded_on_line`; S62, D420) reads the comment
+/// ending the line also past more flow content, a list by the token's
+/// position (D624), and says which line it was.
 fn recorded_tag<'f, T>(
     u: &Use<T>,
     files: &'f dyn ProjectFiles,
-    on_line: bool,
+    on_line: Option<&Lines<'f>>,
 ) -> Option<(&'f str, Option<LinePlace>)> {
     let Leaf::Literal { at, .. } = u.value.as_ref().ok()?.tail()? else {
         return None;
     };
-    let text = files.file(at.file)?.text.as_deref().ok()?;
-    if !on_line {
-        return at.recorded_tag(text).map(|tag| (tag, None));
+    if let Some(lines) = on_line {
+        return Some((lines.recorded(at)?, lines.place(at)));
     }
-    let r = at.line_tag(text)?;
-    Some((&text[r.clone()], Some((at.file, r.start))))
+    let text = files.file(at.file)?.text.as_deref().ok()?;
+    at.recorded_tag(text).map(|tag| (tag, None))
 }
 
 /// H1 (T26a, D427): whether the line ending `u`'s tail token holds a
@@ -1370,6 +1381,7 @@ mod driver {
             &parsed,
             &[gp],
             &files,
+            &Lines::new(&spy, &project, &files),
             &BTreeSet::new(),
             &sem,
         )
@@ -1605,9 +1617,85 @@ mod driver {
         assert_eq!(fake.asked.lock().unwrap()[0].1.as_deref(), Some("v1"));
     }
 
+    /// `ci.yml` with `s: [a:$A@<d>, b:$B@<d>]  # 1, 2`, and its model.
+    fn two_slots() -> (MemFiles, Project<FakeTarget>) {
+        let tokens = ["A", "B"].map(|v| format!("{}:${v}@{}", v.to_lowercase(), fake_digest(v)));
+        let text = format!("j:\n  s: [{}]  # 1, 2\n", tokens.join(", "));
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        for token in &tokens {
+            let mut at = m.site("ci.yml", token);
+            at.comment_ok = true; // as GitLab's `services: [...]` line
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "j", vec![lit]);
+        }
+        let project = m.build();
+        (files, project)
+    }
+
+    /// D624: each use is resolved with the tag at its slot's place in the
+    /// list; a list nothing writes to keeps its rows `ok`.
+    #[tokio::test]
+    async fn resolve_asks_with_the_slot_tag() {
+        let (files, project) = two_slots();
+        let fake = FakeModel {
+            on_line: true,
+            ..FakeModel::new(vec![project])
+        };
+        let out = run(&fake, &files, 1).await.expect("a pass");
+        let asked = fake.asked.lock().unwrap().clone();
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|(u, tag, _)| (*u, tag.as_deref()))
+            .collect();
+        assert_eq!(asked, [(0, Some("1")), (1, Some("2"))]);
+        let status: Vec<Status> = rows(&out, 0).iter().map(|r| r.finding.status).collect();
+        assert_eq!(status, [Status::Ok, Status::Ok]);
+    }
+
+    /// The list is a record now, but T10 writes it: until then a re-pin of
+    /// one of its images is refused as beside another tag (D439), never
+    /// written without its comment. build-up: V1e1d.T7 (T10 replaces it).
+    #[tokio::test]
+    async fn repin_on_a_list_is_refused() {
+        let (files, project) = two_slots();
+        let repin = |i: usize| {
+            let text = project.uses[i].value.as_ref().expect("a value").text();
+            let at = text.find("sha256:").expect("a held digest");
+            Plan {
+                edits: vec![TextEdit {
+                    range: at..text.len(),
+                    with: fake_digest("new"),
+                }],
+                comment: Some("3".into()),
+                ..Plan::new(Status::Pinned)
+            }
+        };
+        let plans = [repin(0), repin(1)];
+        for writers in [&[0][..], &[1], &[0, 1]] {
+            let mut fake = FakeModel::new(vec![project.clone()]);
+            fake.on_line = true;
+            for &i in writers {
+                fake = fake.plan(i, plans[i].clone());
+            }
+            let out = run(&fake, &files, 1).await.expect("a pass");
+            for (i, row) in rows(&out, 0).iter().enumerate() {
+                let held = &fake_digest(["A", "B"][i])[..19];
+                let kept = format!("stale pin {held} kept: no safe place for comment");
+                let want = match writers.contains(&i) {
+                    true => (Status::Unresolved, kept.as_str()),
+                    false => (Status::Skipped, "no safe place for comment"),
+                };
+                let f = &row.finding;
+                let got = (f.status, f.reason.as_deref().unwrap_or_default());
+                assert_eq!((got, f.edits.len()), (want, 0), "{writers:?} {i}");
+            }
+        }
+    }
+
     /// The recorded tag of use `n` of `text`'s only model `p`.
     fn recorded(files: &MemFiles, p: &Project<FakeTarget>, n: usize) -> Option<String> {
-        recorded_tag(&p.uses[n], files, false).map(|(tag, _)| tag.to_string())
+        recorded_tag(&p.uses[n], files, None).map(|(tag, _)| tag.to_string())
     }
 
     /// Guard: a literal tail at the use's own site reads the use's comment.

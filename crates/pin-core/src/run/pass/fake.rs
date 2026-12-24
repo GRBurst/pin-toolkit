@@ -150,6 +150,8 @@ pub(crate) struct FakeModel {
     pub scopes: Mutex<Vec<Option<Vec<FileId>>>>,
     /// `external_ok` calls.
     pub checked: AtomicUsize,
+    /// `recorded_on_line` of every use.
+    pub on_line: bool,
 }
 
 impl FakeModel {
@@ -451,6 +453,10 @@ impl Plugin for FakeModel {
         let name = p.text.rsplit('/').next().unwrap_or(&p.text);
         let tag = name.rsplit_once(':').map_or("latest", |(_, t)| t);
         Some(tag.to_string())
+    }
+
+    fn recorded_on_line(&self, _p: &FakeParsed) -> bool {
+        self.on_line
     }
 
     /// The GitLab rule: a digest at the end, no literal tag before it.

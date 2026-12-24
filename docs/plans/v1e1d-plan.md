@@ -143,7 +143,7 @@ Acceptance:
   `slot_shared_by_two_jobs_counts_once`, `lines_index_linear` (2 000 services on one line: `steps::tick` ≤ 4 · 2 000).
   Stub: `recorded` = `None`. Planted: rank among readers instead of slots → `slot_of_a_failed_use_counts` red. Size ≈ 48.
   files: crates/pin-core/src/run/pass/line_record.rs, crates/pin-core/src/run/pass.rs (`mod`) · verify: TC line_record && OPT0 · check: `grep -q 'fn recorded_none_on_count_mismatch' crates/pin-core/src/run/pass/line_record.rs` · depends: T5
-- [ ] V1e1d.T7: Every reader reads by position (D624). `pass.rs` `over` builds `Lines` once, before `resolve`;
+- [x] V1e1d.T7: Every reader reads by position (D624). `pass.rs` `over` builds `Lines` once, before `resolve`;
   `recorded_tag(u, files, on_line)` takes the on-line record from it, so `resolve`, `stale::context_rows` and `stale::failed`
   share one rule. Lines with one tag read as before; a list was no record. Writing is unchanged (D439 still refuses), so no
   wrong byte is possible between T7 and T10. RED (`pass.rs`, `stale.rs` tests): `resolve_asks_with_the_slot_tag` (the fake's

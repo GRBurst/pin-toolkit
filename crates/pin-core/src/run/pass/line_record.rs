@@ -14,9 +14,13 @@ use crate::text::LineIndex;
 /// The lines holding a use's token, as they were before the run.
 pub(super) struct Lines<'f> {
     /// By file and 0-based line of the token's end.
-    lines: BTreeMap<(FileId, usize), Line<'f>>,
+    lines: BTreeMap<LinePlace, Line<'f>>,
     index: BTreeMap<FileId, LineIndex>,
+    files: &'f dyn ProjectFiles,
 }
+
+/// A line: its file and 0-based number.
+pub(super) type LinePlace = (FileId, usize);
 
 /// One line: its slots and what its comment says for them.
 pub(super) struct Line<'f> {
@@ -34,6 +38,7 @@ pub(super) enum Said<'f> {
     /// One tag for every slot, or one per slot in line order.
     Record {
         /// The items' range in the file, first to last.
+        #[allow(dead_code)] // build-up: V1e1d.T7 (read at T10)
         body: Range<usize>,
         items: Vec<&'f str>,
     },
@@ -52,19 +57,14 @@ impl<'f> Lines<'f> {
     ) -> Self {
         let mut index: BTreeMap<FileId, LineIndex> = BTreeMap::new();
         // Per line: the end of its last token, and its slots.
-        let mut found: BTreeMap<(FileId, usize), (usize, Vec<usize>)> = BTreeMap::new();
+        let mut found: BTreeMap<LinePlace, (usize, Vec<usize>)> = BTreeMap::new();
         for u in &project.uses {
             #[cfg(test)]
             super::steps::tick();
             let (file, span) = (u.at.file, &u.at.span);
-            let Some(text) = text_of(files, file) else {
+            let Some((text, token)) = text_of(files, file).zip(token(files, &u.at)) else {
                 continue;
             };
-            // A block scalar's comment precedes its content: no record.
-            let token = text.get(span.clone()).unwrap_or_default();
-            if token.is_empty() || token.starts_with(['|', '>']) {
-                continue;
-            }
             let index = index.entry(file).or_insert_with(|| LineIndex::new(text));
             let (end, slots) = found.entry((file, index.line_of(span.end))).or_default();
             *end = span.end.max(*end);
@@ -72,7 +72,7 @@ impl<'f> Lines<'f> {
                 slots.push(span.start);
             }
         }
-        let line = |((file, line), (end, mut slots)): ((FileId, usize), (usize, Vec<usize>))| {
+        let line = |((file, line), (end, mut slots)): (LinePlace, (usize, Vec<usize>))| {
             slots.sort_unstable();
             slots.dedup();
             let rest = text_of(files, file).zip(index[&file].line_end(line));
@@ -83,7 +83,11 @@ impl<'f> Lines<'f> {
             ((file, line), Line { slots, said })
         };
         let lines = found.into_iter().map(line).collect();
-        Self { lines, index }
+        Self {
+            lines,
+            index,
+            files,
+        }
     }
 
     /// The tag recorded for the token at `at` (D624): the one item, or the
@@ -103,11 +107,29 @@ impl<'f> Lines<'f> {
         items.get(rank).copied()
     }
 
-    /// The line on which the token at `at` ends.
-    pub(super) fn line(&self, at: &Site) -> Option<&Line<'f>> {
+    /// The line whose comment follows the token at `at`: where it ends.
+    pub(super) fn place(&self, at: &Site) -> Option<LinePlace> {
+        token(self.files, at)?;
         let line = self.index.get(&at.file)?.line_of(at.span.end);
-        self.lines.get(&(at.file, line))
+        Some((at.file, line))
     }
+
+    fn line(&self, at: &Site) -> Option<&Line<'f>> {
+        self.lines.get(&self.place(at)?)
+    }
+
+    /// The record of the line at `place` is a list, one tag per slot.
+    pub(super) fn is_list(&self, place: &LinePlace) -> bool {
+        let said = self.lines.get(place).map(|line| &line.said);
+        matches!(said, Some(Said::Record { items, .. }) if items.len() > 1)
+    }
+}
+
+/// The token at `at` as written; `None` for a block scalar, whose comment
+/// precedes its content (D355).
+fn token<'t>(files: &'t dyn ProjectFiles, at: &Site) -> Option<&'t str> {
+    let token = text_of(files, at.file)?.get(at.span.clone())?;
+    (!token.is_empty() && !token.starts_with(['|', '>'])).then_some(token)
 }
 
 /// What `rest`, the bytes from offset `at` (after the last token) to the
@@ -247,6 +269,29 @@ mod tests {
         let files = flow(&[A, B], "  # 1, 2");
         let project = uses(&files, &[B, A, B]);
         assert_eq!(read(&files, &project).0, [Some("2"), Some("1"), Some("2")]);
+    }
+
+    /// D355: a block scalar's comment precedes its content, and its end is
+    /// the start of the next line: it reads no neighbour's tag.
+    #[test]
+    fn block_scalar_reads_no_neighbour() {
+        let token = B.replace("{D}", D);
+        let block = format!("|\n    $R/a:$A@{D}\n");
+        let text = format!("j:\n  image: {block}{token}  # 1\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        let start = text.find('|').expect("the block");
+        let value = format!("$R/a:$A@{D}\n");
+        let span = start..start + block.len();
+        for at in [
+            Site::new(FileId(0), &text, 1, span, &value, false),
+            m.site("ci.yml", &token),
+        ] {
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "j", vec![lit]);
+        }
+        let project = m.build();
+        assert_eq!(read(&files, &project).0, [None, Some("1")]);
     }
 
     /// R6: 2 000 services on one line cost a bounded number of steps each.
