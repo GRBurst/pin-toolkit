@@ -243,6 +243,36 @@ fn lib_is_foreign(path: &Path) -> Owner {
     }
 }
 
+/// Checkpoint 1, L2 (D640): the listed folders are looked through only for a
+/// project that follows includes.
+#[tokio::test]
+async fn group_folder_not_scanned_without_follow() {
+    let s = Scene::new("no-scan");
+    s.project("g/app", "teama/app", &[(".gitlab-ci.yml", APP)]);
+    let chart = [
+        ("Chart.yaml", "apiVersion: v2\nname: c\n"),
+        ("values.yaml", "a: 1\n"),
+    ];
+    s.project("g/chart", "teama/chart", &chart);
+    for n in 0..2048 {
+        std::fs::write(s.home.join(format!("g/f{n}")), "").unwrap();
+    }
+    s.trust_group("");
+    for (cwd, flags, scanned) in [
+        ("g/app", &[][..], true),
+        ("g/app", &["--no-follow"], false),
+        ("g/chart", &[], false),
+    ] {
+        let run = s.run(cwd, flags).await;
+        let stderr = &run.out.stderr;
+        assert_eq!(
+            stderr.contains("has more than 2048 entries"),
+            scanned,
+            "{cwd} {flags:?} {stderr}"
+        );
+    }
+}
+
 /// D648, D606: another user's checkout is read as a direct child of a listed
 /// `trusted-groups` folder; as a repository of the run it is not, a warning.
 #[tokio::test]

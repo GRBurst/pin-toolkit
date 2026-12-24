@@ -21,6 +21,7 @@ mod stderr;
 pub mod terminal;
 pub mod walk;
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::Write;
@@ -28,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, settle};
+use pin_core::follow::LocalCopies;
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::ProjectEnv;
@@ -489,9 +491,10 @@ async fn run_mode(
         .count()
         > 1;
     // D647: the run's repositories and each listed group folder are looked
-    // at once, whatever number of projects may read from them.
+    // at once, whatever number of projects may read from them, and only if
+    // one follows includes.
     let roots: Vec<PathBuf> = prepared.iter().map(|pr| pr.project.root.clone()).collect();
-    let run_copies = local::run_candidates(p, &roots);
+    let run_copies = LazyCell::new(|| local::run_candidates(p, &roots));
     let group_scan = local::GroupScan::new(diag);
     for pr in prepared {
         let name = several.then(|| pr.project.display.clone());
@@ -507,12 +510,7 @@ async fn run_mode(
             .loaded
             .as_ref()
             .map_or(&[][..], |l| l.group_dirs.as_slice());
-        let env = project_env::build(
-            &pr.project.root,
-            &gitlab,
-            eff,
-            pr.project.origin.clone(),
-            group_dirs,
+        let copies = if eff.follow && routes.iter().any(|r| r.plugin.id() == "gitlab-ci") {
             local::copies(
                 p,
                 &run_copies,
@@ -521,7 +519,17 @@ async fn run_mode(
                 run_cfg.listed_groups(),
                 &eff.sources,
                 run_cfg.home.as_deref(),
-            ),
+            )
+        } else {
+            LocalCopies::default()
+        };
+        let env = project_env::build(
+            &pr.project.root,
+            &gitlab,
+            eff,
+            pr.project.origin.clone(),
+            group_dirs,
+            copies,
         );
         let (r, unread) = run_one(&routes, &ctx, options, &pr.project.root, env).await;
         // D405: the ignore files the pass's listing did not read; the walk's
