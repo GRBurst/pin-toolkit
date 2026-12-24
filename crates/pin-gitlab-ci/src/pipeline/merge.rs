@@ -103,8 +103,9 @@ impl Walk<'_, '_> {
     /// Why an external include is not read (D457, D467, D513; §F.5 "plugin
     /// side"): `follow = false` first, `remote:`/`template:` never followed,
     /// else the tail the phase stored for the last alternative it tried; with
-    /// nothing stored, row 82's text when both `api-includes` and
-    /// `api-sources` are off, else the include limit (D483).
+    /// nothing stored, the include limit if the phase reached it (D695) or
+    /// one of `api-includes` and `api-sources` is on (D483), else row 82's
+    /// text.
     fn external_cause(&self, target: &IncTarget, alts: &[External], nested: bool) -> Cause {
         if !self.loader.follows() {
             return Cause::FollowOff;
@@ -112,12 +113,13 @@ impl Walk<'_, '_> {
         if matches!(target, IncTarget::Remote(_) | IncTarget::Template(_)) {
             return Cause::NotFollowed;
         }
-        match self.loader.unread_tail(alts, nested) {
+        let l = &self.loader;
+        match l.unread_tail(alts, nested) {
             Some(tail) => Cause::Phase(tail),
-            None if !(self.loader.api_includes() || self.loader.api_sources()) => {
-                Cause::Phase(format!("is not read ({NOT_READ_OFF})"))
+            None if l.limit_reached() || l.api_includes() || l.api_sources() => {
+                Cause::Phase(format!("could not be read ({LIMIT})"))
             }
-            None => Cause::Phase(format!("could not be read ({LIMIT})")),
+            None => Cause::Phase(format!("is not read ({NOT_READ_OFF})")),
         }
     }
 

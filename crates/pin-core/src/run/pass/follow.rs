@@ -235,6 +235,7 @@ pub(super) async fn phase<'a, P: Plugin>(
         fresh = Some(next);
     }
     if let Some(first) = &limited.first {
+        f.set_limit_reached();
         ctx.warn_follow(limit_summary(limited.count, first));
     }
     ctx.flush_follow_overflow();
@@ -2098,6 +2099,33 @@ mod tests {
             assert_eq!(paths(&server).await.len(), 50);
             let limit = vec![limit_summary(50, "project:c/d:f050.yml")];
             assert_eq!(notes_warnings(&diag).1, limit);
+        }
+
+        /// D695 (D546): with every switch off, local reads alone reach the
+        /// limit, and the files say so: the includes past it have no record,
+        /// nor have a followed file's includes past its 151st.
+        #[tokio::test]
+        async fn phase_local_limit_told() {
+            let names: Vec<_> = (0..151).map(|i| format!("f{i:03}.yml")).collect();
+            let mut tree: Vec<_> = names.iter().map(|n| (n.as_str(), "l: 1\n")).collect();
+            let gone = |n: usize| (0..n).map(|i| format!("include: gone{i}.yml\n"));
+            let (most, over): (String, String) = (gone(151).collect(), gone(152).collect());
+            tree.extend([("most.yml", most.as_str()), ("over.yml", over.as_str())]);
+            let lib = Checkout::new("told", &tree);
+            for (wants, count, told) in [
+                (many(150), 150, false),
+                (many(151), 150, true),
+                (vec![want("most.yml", 0)], 1 + 151, false),
+                (vec![want("over.yml", 0)], 1 + 151, true),
+            ] {
+                let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+                let env = with_copies(offline(), vec![lib.copy("lib", HOST, "a/b")]);
+                let fake = FakeModel::new(vec![]).wants(wants);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                assert_eq!((f.count(), f.limit_reached()), (count, told));
+                assert_eq!(warnings(&diag).len(), usize::from(told));
+            }
         }
 
         /// D652, D478: one address read from a copy and through the API is

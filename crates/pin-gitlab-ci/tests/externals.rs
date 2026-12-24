@@ -272,6 +272,28 @@ fn unrecorded_both_off_is_not_read_off() {
     }
 }
 
+#[test]
+fn unrecorded_past_limit_is_limit_whatever_the_switches() {
+    // D695: reads of local copies need no switch and take slots, so with
+    // both switches off nothing recorded is the include limit once the
+    // follow phase reached it, never row 82's text.
+    for (entry, label, line) in [
+        (PROJECT, "teama/ci-lib:build.yml", 7),
+        (COMPONENT, "gitlab.example.com/g/p/c@1.0.0", 6),
+    ] {
+        let base = app(entry);
+        let mut files = Followed::new(&base);
+        files.set_limit_reached();
+        assert_eq!(
+            rows(&files, &inputs()),
+            [skipped(
+                line,
+                &format!("include {label} could not be read (include limit 150 reached)")
+            )]
+        );
+    }
+}
+
 // --- wants (T16: Scope::Run) ---
 
 /// The run's env: the primary is the §6.5 server (`SERVER`).

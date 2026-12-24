@@ -403,6 +403,15 @@ A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 o
   `phase_nested_local_same_copy`, `phase_nested_project_other_copy_by_origin`. Size ≈ 20.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_nested && TT '' && OPT0 · check: `grep -q 'fn phase_nested_local_same_copy' crates/pin-core/src/run/pass/follow.rs` · depends: T20b
 
+- [x] V1e2a.T21b: The include limit without a switch (D695; found by leg F2). Local reads take slots, so a default run can
+  reach the limit; the model then said `is not read (no local copy; api-includes = false)` of an include past it, which
+  has no record (D546). `ProjectFiles::limit_reached` (default `false`; `Followed` holds it, `Overlay` answers its
+  base's), set by the phase with its limit warning; the plugin's `external_cause` asks it before the switches. RED:
+  `limit_reached_by_local_reads_is_the_reason` (a whole run; new `tests/local_sources.rs` with T22's scene helper),
+  `unrecorded_past_limit_is_limit_whatever_the_switches`, `phase_local_limit_told`, `limit_reached_through_overlay`.
+  Planted: `Overlay` keeps the default; the per-file cap (D546) not told. Size ≈ 25.
+  files: crates/pin-core/src/{files.rs,run/pass/follow.rs}, crates/pin-gitlab-ci/src/pipeline/{load.rs,merge.rs}, crates/pin-gitlab-ci/tests/externals.rs, crates/pin-toolkit/tests/local_sources.rs · verify: TC limit_ && TG unrecorded_ && TT '' && OPT0 · check: `grep -q 'fn limit_reached' crates/pin-core/src/files.rs` · depends: T21
+
 GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it, with every changed test, D661).
 
 ### Serial — first end-to-end runs and reviews
@@ -696,7 +705,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
 
-### §C Decisions (D640–D659; overflow D660–D669)
+### §C Decisions (D640–D659; overflow D660–D669, D695)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
@@ -730,6 +739,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D667 | What `gix` reads before we can check its result is checked first, by its own rules: `config.worktree` and a worktree's `gitdir` as D663's files; the whole alternates chain, walked with `gix`'s parser (≤ 5 deep, ≤ 32 in all, else `Unusable(Open)`); `commondir` is trimmed at its end only, and the common dir `gix` opened must be the one `git_dirs` resolved | all three seen in T3 and G1: a FIFO as one of these files hangs `open`; with a leading blank in `commondir`, `owned` (D665) judged one folder and `gix` opened another | refuse any alternates (breaks `git clone --shared` checkouts); a parser of our own (a second differential) |
 | D668 | `packed-refs` has a cap of its own, 16 MiB (`PACKED_REFS_CAP`), still only as a regular file; every other git file keeps D663's `GIT_FILE_CAP` | 1 MiB is about 18 000 tags: a real, large repository was passed over as `cannot be opened` (leg G2); with the cap planted away, the test that opens 300 000 refs (17 MiB) took under 1 s in a debug build | one larger cap for every git file (no other grows with the repository); no cap (`gix` reads the file whole) |
 | D669 | The ref and the file in `<local>` are escaped (`term::escape`) and clipped (`TEXT_MAX`) each, as `<dir>` is. `<local>` is printed only behind `include <label>`; the D650, D648 and D662 texts, which stand alone, name neither. A nested want still gets no note for its reason (D563) | for a nested want both are text of a followed file (VD62); its VD42 label already names project, ref and file, so `<local>` adds no text, but a reason must not carry a control character or an unbounded ref | a text without them for nested wants (a form outside §F.6; the label names them anyway); escaping only in the sinks (JSON and the stored record would hold the raw text, `<dir>` not) |
+| D695 | The pass's files say whether the include limit was reached (`ProjectFiles::limit_reached`), and an include without a record then reads `could not be read (include limit 150 reached)` whatever the switches; amends D483, whose row-82 text for both switches off stays when the limit was not reached | local reads take slots (D653) and need no switch, so a default run can reach the limit; seen in a whole run: `is not read (no local copy; api-includes = false)` for a file that the copy has. The per-file cap (D546) counts as the limit, as in the warning | a record per include past the limit when both switches are off (undoes D546's bound); dropping row 82's text for an unrecorded want (a model built without the phase needs it, `unrecorded_both_off_is_not_read_off`) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 

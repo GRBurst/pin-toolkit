@@ -57,6 +57,11 @@ pub trait ProjectFiles {
     fn followed_ids(&self) -> Vec<FileId> {
         vec![]
     }
+    /// Whether includes were left unread at the include limit: they have no
+    /// record of their own (D546), so `external` finds nothing (D695).
+    fn limit_reached(&self) -> bool {
+        false
+    }
     /// The first id after the table's run files (every plugin's): the files
     /// read on demand hold it and the later ids. A scoped [`Overlay`]
     /// answers its base's (security review 2b L3).
@@ -253,6 +258,7 @@ pub struct Followed<'a> {
     /// Each address read's index in `files` (D476, D478): one file per
     /// address, however many written keys route to it.
     read: BTreeMap<External, usize>,
+    limit_reached: bool,
 }
 
 impl<'a> Followed<'a> {
@@ -263,6 +269,7 @@ impl<'a> Followed<'a> {
             files: Vec::new(),
             keys: Default::default(),
             read: BTreeMap::new(),
+            limit_reached: false,
         }
     }
 
@@ -330,6 +337,11 @@ impl<'a> Followed<'a> {
         k
     }
 
+    /// Includes were left unread at the limit (D695).
+    pub fn set_limit_reached(&mut self) {
+        self.limit_reached = true;
+    }
+
     /// How many followed files (read or not) were inserted.
     pub fn count(&self) -> usize {
         self.files.len()
@@ -367,6 +379,10 @@ impl ProjectFiles for Followed<'_> {
 
     fn followed_ids(&self) -> Vec<FileId> {
         self.files.iter().map(|f| f.id).collect()
+    }
+
+    fn limit_reached(&self) -> bool {
+        self.limit_reached
     }
 }
 
@@ -480,6 +496,10 @@ impl ProjectFiles for Overlay<'_> {
 
     fn followed_ids(&self) -> Vec<FileId> {
         self.base.followed_ids()
+    }
+
+    fn limit_reached(&self) -> bool {
+        self.base.limit_reached()
     }
 }
 
@@ -1105,6 +1125,19 @@ mod tests {
             let distinct: BTreeSet<&External> = first.values().map(|(r, _)| *r).collect();
             assert_eq!(f.count(), distinct.len(), "{seq:?}");
         }
+    }
+
+    /// D695: the pass's files say that the include limit was reached, and
+    /// step 7's model reads the same (else its reasons would differ).
+    #[test]
+    fn limit_reached_through_overlay() {
+        let base = MemFiles::new().run("a.yml", "x");
+        let mut f = Followed::new(&base);
+        assert!(!base.limit_reached() && !f.limit_reached());
+        assert!(!Overlay::new(&f, &[]).limit_reached());
+        f.set_limit_reached();
+        assert!(f.limit_reached());
+        assert!(Overlay::new(&f, &[]).limit_reached());
     }
 
     /// An `Overlay` over `Followed` (step 7's model) sees the followed
