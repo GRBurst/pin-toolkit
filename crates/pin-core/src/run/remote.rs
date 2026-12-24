@@ -1,13 +1,24 @@
-//! Reads of followed files through the GitLab Files API (§F.4, D447,
-//! D507): only an [`Admitted`] value reaches a request; one read per file
-//! and run.
+//! Reads of followed files: through the GitLab Files API (§F.4, D447,
+//! D507), where only an [`Admitted`] value reaches a request, and from the
+//! git objects of local copies (D653). One read per file and run.
 
+#[cfg(feature = "local")]
+use std::cell::RefCell;
+#[cfg(feature = "local")]
+use std::collections::HashMap;
+#[cfg(feature = "local")]
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(feature = "gitlab")]
 use std::sync::PoisonError;
 
 use super::{Ctx, FileKey};
-use crate::follow::{Admitted, NotRead};
+use crate::follow::{Admitted, LocalCopy, Locate, NotRead, unread};
+#[cfg(not(feature = "local"))]
+use crate::git::read_at::Miss;
+#[cfg(feature = "local")]
+use crate::git::read_at::{self, Repo};
+use crate::git::read_at::{GitReadError, Located};
 
 /// The read of `a`: host, project, ref as sent (`HEAD` for none), file
 /// (§F.4); the follow phase's request slot (D504).
@@ -86,6 +97,84 @@ impl Ctx {
     pub(crate) async fn gitlab_file(&self, _a: &Admitted) -> Result<Arc<str>, NotRead> {
         let why = "api-includes: not built without the gitlab-ci plugin";
         Err(NotRead::Unreadable(why.into()))
+    }
+
+    /// The text of the file that [`Locate::locate`] found in `c`, or why it
+    /// is not read.
+    #[cfg(feature = "local")]
+    #[allow(dead_code)] // build-up: V1e2a.T16
+    pub(crate) fn local_file(&self, c: &LocalCopy, l: &Located) -> Result<Arc<str>, NotRead> {
+        let key = (c.dir.clone(), l.blob.clone());
+        let mut texts = self.local.texts.borrow_mut();
+        let text = texts.entry(key).or_insert_with(|| {
+            let text = self.local.with(&c.dir, |repo| read_at::blob(repo, l));
+            text.map_err(unread)
+        });
+        text.clone()
+    }
+
+    /// Without the `local` feature nothing is found, so nothing is read.
+    #[cfg(not(feature = "local"))]
+    #[allow(dead_code)] // build-up: V1e2a.T16
+    pub(crate) fn local_file(&self, _c: &LocalCopy, _l: &Located) -> Result<Arc<str>, NotRead> {
+        Err(unread(GitReadError::NotFound(Miss::NoCheckout)))
+    }
+}
+
+/// A question to a folder and its answer.
+#[cfg(feature = "local")]
+type Answers<Q, T, E> = RefCell<HashMap<(PathBuf, Q), Result<T, E>>>;
+
+/// What the run read from local copies, by their canonical folder (D653):
+/// each question to a checkout is asked once, so a run has one answer
+/// whatever changes meanwhile (VD43).
+#[cfg(feature = "local")]
+#[derive(Default)]
+pub(super) struct LocalReads {
+    repos: RefCell<HashMap<PathBuf, Result<Repo, GitReadError>>>,
+    /// By ref as written and file.
+    located: Answers<(Option<String>, String), Located, GitReadError>,
+    /// By blob id.
+    texts: Answers<String, Arc<str>, NotRead>,
+}
+
+#[cfg(feature = "local")]
+impl LocalReads {
+    /// `read` of the repository at `dir`, opened on first use.
+    fn with<T>(
+        &self,
+        dir: &Path,
+        read: impl FnOnce(&Repo) -> Result<T, GitReadError>,
+    ) -> Result<T, GitReadError> {
+        let mut repos = self.repos.borrow_mut();
+        let repo = repos
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| read_at::open(dir));
+        repo.as_ref().map_err(|e| *e).and_then(read)
+    }
+}
+
+impl Locate for Ctx {
+    #[cfg(feature = "local")]
+    fn locate(
+        &self,
+        c: &LocalCopy,
+        git_ref: Option<&str>,
+        file: &str,
+    ) -> Result<Located, GitReadError> {
+        let key = (c.dir.clone(), (git_ref.map(Into::into), file.into()));
+        let mut located = self.local.located.borrow_mut();
+        let found = located.entry(key).or_insert_with(|| {
+            let locate = |repo: &Repo| read_at::locate(repo, git_ref, file);
+            self.local.with(&c.dir, locate)
+        });
+        found.clone()
+    }
+
+    /// Without the `local` feature no checkout is looked at.
+    #[cfg(not(feature = "local"))]
+    fn locate(&self, _: &LocalCopy, _: Option<&str>, _: &str) -> Result<Located, GitReadError> {
+        Err(GitReadError::NotFound(Miss::NoCheckout))
     }
 }
 
@@ -348,5 +437,151 @@ mod tests {
             assert_eq!(ctx.gitlab_file(&file(h)).await.as_deref(), Ok("a: 1\n"));
         }
         assert_eq!(tokens(&s[0]).await, vec![private("pt")]);
+    }
+}
+
+#[cfg(all(test, feature = "local", feature = "test-support", feature = "yaml"))]
+mod local_tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::follow::{BAD_OBJECT, LocalKind, NOT_UTF8, TOO_LARGE};
+    use crate::git::read_at::{BLOB_CAP, Miss, Unusable};
+    use crate::policy::ProjectPath;
+    use crate::run::{ResolverEnv, UpdatePolicy};
+    use crate::test_support::repo::Repo;
+
+    const NO_REF: GitReadError = GitReadError::NotFound(Miss::NoRef);
+    const NO_FILE: GitReadError = GitReadError::NotFound(Miss::NoFile);
+
+    /// A repository in a fresh scratch dir under `$CARGO_MANIFEST_DIR/.tmp/`.
+    fn repo(tag: &str) -> Repo {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".tmp")
+            .join(format!("ctx-local-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Repo::init(&dir)
+    }
+
+    fn cleanup(repos: &[&Repo]) {
+        for r in repos {
+            let _ = std::fs::remove_dir_all(r.root());
+        }
+    }
+
+    fn copy(r: &Repo, kind: LocalKind) -> LocalCopy {
+        LocalCopy {
+            dir: r.root().into(),
+            shown: "lib".into(),
+            host: "gitlab.example.com".into(),
+            project: ProjectPath::parse("teama/ci-lib").expect("path"),
+            kind,
+            foreign: false,
+        }
+    }
+
+    /// A run's context.
+    fn ctx() -> Ctx {
+        Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+    }
+
+    /// D653: a checkout is opened once per run, whichever copy names it: a
+    /// config that makes it unusable is not seen later, nor one that makes it
+    /// usable again.
+    #[test]
+    fn ctx_repo_opened_once() {
+        let r = repo("once");
+        r.tag("v1", &r.commit(&[("a.yml", "a: 1\n"), ("b.yml", "b: 1\n")]));
+        let (run, group) = (copy(&r, LocalKind::Run), copy(&r, LocalKind::Group));
+        let config = r.git_dir().join("config");
+        let good = std::fs::read(&config).unwrap();
+        let (first, second) = (ctx(), ctx());
+        assert!(first.locate(&run, Some("v1"), "a.yml").is_ok());
+        r.config("extensions.refStorage", "reftable");
+        assert!(first.locate(&group, Some("v1"), "b.yml").is_ok());
+        let reftable = Err(GitReadError::Unusable(Unusable::Reftable));
+        assert_eq!(second.locate(&run, Some("v1"), "a.yml"), reftable);
+        std::fs::write(&config, good).unwrap();
+        assert_eq!(second.locate(&group, Some("v1"), "b.yml"), reftable);
+        assert!(ctx().locate(&run, Some("v1"), "a.yml").is_ok());
+        cleanup(&[&r]);
+    }
+
+    /// D653, VD43: one answer per folder, ref as written and file in a run,
+    /// though a ref moves or appears meanwhile.
+    #[test]
+    fn ctx_locate_memo() {
+        let (r, other) = (repo("memo"), repo("memo-other"));
+        let [c1, c2] = ["a: 1\n", "a: 2\n"].map(|text| r.commit(&[("a.yml", text)]));
+        let theirs = other.commit(&[("a.yml", "a: 3\n")]);
+        r.tag("v1", &c1);
+        other.tag("v1", &theirs);
+        let ctx = ctx();
+        let at = |r: &Repo, git_ref: Option<&str>, file: &str| {
+            let found = ctx.locate(&copy(r, LocalKind::Run), git_ref, file);
+            found.map(|l| (l.refname, l.commit))
+        };
+        let v1 = |commit: &str| Ok(("refs/tags/v1".to_owned(), commit.to_owned()));
+        for _ in 0..2 {
+            assert_eq!(at(&r, Some("v1"), "a.yml"), v1(&c1));
+            assert_eq!(at(&r, Some("v1"), "b.yml"), Err(NO_FILE));
+            assert_eq!(at(&r, None, "a.yml"), Err(NO_REF));
+            assert_eq!(at(&other, Some("v1"), "a.yml"), v1(&theirs));
+            // What the second round must not see.
+            let c3 = r.commit(&[("b.yml", "")]);
+            r.tag("v1", &c3);
+            r.remote_ref("main", &c2);
+            r.origin_head("refs/remotes/origin/main");
+        }
+        let sha = Ok((c2.clone(), c2.clone()));
+        assert_eq!(at(&r, Some(&c2), "a.yml"), sha, "its own key");
+        cleanup(&[&r, &other]);
+    }
+
+    /// `l`'s blob is `blob`; `local_file` reads nothing else of it.
+    fn located(blob: &str) -> Located {
+        Located {
+            refname: "refs/tags/v1".into(),
+            commit: "0".repeat(40),
+            blob: blob.into(),
+            size: 0,
+        }
+    }
+
+    /// D645: what is found but not readable ends as on the API path; an
+    /// object broken or gone since it was located, too.
+    #[test]
+    fn ctx_local_file_too_large() {
+        let r = repo("outcomes");
+        let large = r.blob("x".repeat(BLOB_CAP as usize + 1));
+        let full = "x".repeat(BLOB_CAP as usize);
+        let gone = r.blob("gone");
+        r.remove_object(&gone);
+        let (ctx, c) = (ctx(), copy(&r, LocalKind::Run));
+        let unreadable = |why: &str| Err(NotRead::Unreadable(why.into()));
+        for (blob, want) in [
+            (large, unreadable(TOO_LARGE)),
+            (r.blob(&full), Ok(full.into())),
+            (r.blob([0xff]), unreadable(NOT_UTF8)),
+            (gone, unreadable(BAD_OBJECT)),
+        ] {
+            assert_eq!(ctx.local_file(&c, &located(&blob)), want, "{blob}");
+        }
+        cleanup(&[&r]);
+    }
+
+    /// D653: one read per folder and blob in a run.
+    #[test]
+    fn ctx_local_file_memo() {
+        let (r, other) = (repo("text"), repo("text-other"));
+        let (a, b) = (r.blob("a: 1\n"), r.blob("b: 1\n"));
+        let (ctx, c) = (ctx(), copy(&r, LocalKind::Run));
+        let read = |c: &LocalCopy, blob: &str| ctx.local_file(c, &located(blob)).ok();
+        assert_eq!(read(&c, &a), Some("a: 1\n".into()));
+        r.remove_object(&a);
+        assert_eq!(read(&c, &a), Some("a: 1\n".into()), "not read again");
+        assert_eq!(read(&c, &b), Some("b: 1\n".into()));
+        assert_eq!(read(&copy(&other, LocalKind::Run), &a), None);
+        cleanup(&[&r, &other]);
     }
 }

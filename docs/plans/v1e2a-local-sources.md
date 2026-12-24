@@ -299,7 +299,7 @@ branches and targets; rebuild the serial target.
 Serial F has seven tasks: it runs on the base worktree, not as a parallel lane (the ≤ 6 rule is for lanes G, O,
 A1–A4); each leg has ≤ 3. Every F task's verify runs `TT ''` too: from T17 on the toolkit's tests see the route (D661).
 
-- [ ] V1e2a.T16: `Ctx` reads local copies (D653; VD43). `Ctx` implements `Locate`: one `git::read_at::Repo` per
+- [x] V1e2a.T16: `Ctx` reads local copies (D653; VD43). `Ctx` implements `Locate`: one `git::read_at::Repo` per
   canonical directory per run (memo), `locate` memoised by (dir, ref as written, file); `Ctx::local_file(copy, located)`
   memoised by (dir, blob id): `blob`'s text or `NotRead::Unreadable(TOO_LARGE | NOT_UTF8)`. Without feature `local`:
   `Locate` answers `NotFound(NoCheckout)`. `gix` I/O blocks inside the async phase (current-thread runtime,
@@ -1027,7 +1027,9 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - R3 existing tests change because a run repository or group child now serves an include — T0's inventory; SNAP0's list.
 - R4 TOCTOU between `owned` and `open` (a checkout swapped after the check), and between `git_file_ok` and `gix`'s read
   (a regular file replaced by a FIFO) — the same residual class as M-G's N3 (a); needs write access to the checkout or
-  a listed folder; recorded for the security review and the README (D663).
+  a listed folder; recorded for the security review and the README (D663). The checks run when a checkout is opened,
+  and the follow phase opens it once per run (T16, D653), while `gix` reads `packed-refs` and the alternates again
+  later: for these the window is the whole run, not one call. Loose refs are checked at each `locate`.
 - R5 run repositories are as trusted as the run: an unpacked archive inside the run folder with a `.git` naming
   `teama/ci-lib` serves that project's includes — its text is followed text (guarded); documented (README Security).
 - R6 V1e-1c rebase: 1c's `local_reason_is_no_local_copy` and texts in `follow.rs` — §N; T0 re-inventories; T17 owns

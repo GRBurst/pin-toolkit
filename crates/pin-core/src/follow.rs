@@ -345,6 +345,17 @@ pub enum NotRead {
     Transport { text: String, class: String },
 }
 
+/// Why a file found in a local copy is not read: size and encoding as on
+/// the API path (D645).
+pub(crate) fn unread(e: GitReadError) -> NotRead {
+    let why = match e {
+        GitReadError::TooLarge => TOO_LARGE,
+        GitReadError::NotUtf8 => NOT_UTF8,
+        GitReadError::NotFound(_) | GitReadError::Unusable(_) => BAD_OBJECT,
+    };
+    NotRead::Unreadable(why.into())
+}
+
 /// Admission (§F.3, D444): the only way to an [`Admitted`].
 /// Order (D444): `NotFollowed`, the switch, the plugin's own refusal, the
 /// resolve set, the allowed host, the parsed path (VD75), the path prefix.
@@ -512,6 +523,8 @@ pub const PATTERN: &str = "its path uses a wildcard or a variable";
 pub const TOO_LARGE: &str = "too large";
 /// D452.
 pub const NOT_UTF8: &str = "not UTF-8";
+/// D653: a file located in a local copy whose object is broken or gone.
+pub const BAD_OBJECT: &str = "its git object in the local copy cannot be read";
 /// D453, rendered `bind it in <global config path>`.
 pub const HINT_BIND: &str = "bind it in";
 /// D453.

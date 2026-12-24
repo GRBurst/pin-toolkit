@@ -865,6 +865,9 @@ pub struct Ctx {
     /// One read per `(host, project, ref as sent, file)` and run (§F.4).
     #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // no reads without GitLab
     files: Mutex<HashMap<FileKey, FileSlot>>,
+    /// The local copies read (D653).
+    #[cfg(feature = "local")]
+    local: remote::LocalReads,
 }
 
 /// Distinct `follow` warnings shown per pass (D505).
@@ -912,6 +915,8 @@ impl Ctx {
             in_pass: AtomicUsize::new(0),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
+            #[cfg(feature = "local")]
+            local: remote::LocalReads::default(),
         }
     }
 

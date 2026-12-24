@@ -105,10 +105,7 @@ const ALTERNATES_MAX: usize = 32;
 #[cfg(feature = "local")]
 pub struct Repo {
     repo: gix::ThreadSafeRepository,
-    /// The git dir opened: `.git`, or the one a `.git` file names.
-    #[cfg_attr(not(test), allow(dead_code))] // build-up: V1e2a.T3
-    git_dir: PathBuf,
-    /// Where its shared refs are: `git_dir`, or a worktree's common dir.
+    /// Where its shared refs are: its git dir, or a worktree's common dir.
     common: PathBuf,
     /// A partial clone: objects may be missing (D643).
     promisor: bool,
@@ -157,8 +154,7 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
     let promisor = has_promisor(opened.config_snapshot().plumbing());
     Ok(Repo {
         repo,
-        common: dirs.common.unwrap_or_else(|| dirs.git_dir.clone()),
-        git_dir: dirs.git_dir,
+        common: dirs.common.unwrap_or(dirs.git_dir),
         promisor,
     })
 }
@@ -468,7 +464,6 @@ mod tests {
         let root = checkout("exact", "");
         std::fs::create_dir_all(root.join("sub/deep")).unwrap();
         let repo = open(&root).unwrap();
-        assert_eq!(repo.git_dir, root.join(".git"));
         assert_eq!(repo.repo.refs.git_dir(), root.join(".git"));
         for folder in ["sub", "sub/deep", ".git"] {
             assert_eq!(open(&root.join(folder)).err(), NO_CHECKOUT, "{folder}");
