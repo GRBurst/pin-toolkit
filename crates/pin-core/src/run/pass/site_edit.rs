@@ -12,12 +12,16 @@ use crate::report::{ReasonClass, Skip, Status};
 
 use super::{GroupPlan, Merged, Routed, line_end, route};
 
-/// Step 6 for a site group (§F.6, C3; D417, D78): the splices of its one
-/// site (the pin, then the comment) or why it is not written. A writing
+/// The pin of a site group and the tag its line's comment gets.
+type Pin = ((FileId, Splice), String);
+
+/// Step 6 for a site group (§F.6, C3; D417, D78): the pin of its one site
+/// and its tag (`route::per_line` writes the line's comment, [`comment`]) or
+/// why it is not written. A writing
 /// plan must append one digest to the representative's value; the pin is
 /// that digest at the end of the use's own scalar (`Use::splice_end`,
 /// never `Composed::splice`, which writes the tail leaf: a definition).
-/// A plan that writes nothing passes through with no splice. D432
+/// A plan that writes nothing passes through (`None`). D432
 /// (security review 3 L1): on a `foreign` line (a per-file target's,
 /// `pass::foreign_lines`) the line comment is that target's, so the site
 /// is refused (`skipped (no safe place for comment)`; D418: no pin
@@ -28,9 +32,9 @@ pub(crate) fn route<T>(
     plan: &Plan,
     files: &dyn ProjectFiles,
     foreign: &BTreeSet<(FileId, usize)>,
-) -> Result<Vec<(FileId, Splice)>, Skip> {
+) -> Result<Option<Pin>, Skip> {
     if !matches!(plan.status, Status::Pinned | Status::Updated) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let rep = gp.rep.map(|i| &project.uses[i]);
     let len = rep
@@ -54,9 +58,8 @@ pub(crate) fn route<T>(
         return Err(Skip::new(ReasonClass::Policy, route::ESCAPES));
     }
     let pin = u.splice_end(text, digest);
-    let mut out = vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?];
-    out.extend(comment(&u.at, text, tag)?.map(|c| (u.at.file, c)));
-    Ok(out)
+    let pin = pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?;
+    Ok(Some((pin, tag.clone())))
 }
 
 /// The row of a site group whose comment has no safe place (D418).
@@ -332,6 +335,24 @@ pub(super) mod tests {
     /// The composed text of the site group's representative.
     fn composed(p: &Project<FakeTarget>) -> String {
         p.uses[0].value.as_ref().unwrap().text()
+    }
+
+    /// What step 6 writes for a site group alone on its line: its pin,
+    /// then its comment, or neither.
+    fn route(
+        p: &Project<FakeTarget>,
+        gp: &GroupPlan,
+        plan: &Plan,
+        files: &MemFiles,
+        foreign: &BTreeSet<(FileId, usize)>,
+    ) -> Out {
+        let Some((pin, tag)) = super::route(p, gp, plan, files, foreign)? else {
+            return Ok(Vec::new());
+        };
+        let site = &gp.group.site;
+        let text = files.file(site.file).unwrap().text.as_deref().unwrap();
+        let comment = comment(site, text, &tag)?.map(|c| (site.file, c));
+        Ok([pin].into_iter().chain(comment).collect())
     }
 
     /// A T11 shape: `(file, definitions as (name, token), use token)`.

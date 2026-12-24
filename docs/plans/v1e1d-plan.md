@@ -160,7 +160,7 @@ Acceptance:
   all are equal). Stub: `None`. Planted: drop the `single` test → the `# latest` row of `after_table` red; test `composed` only
   when it is known → the `cache / none` row red. Size ≈ 35.
   files: crates/pin-core/src/run/pass/line_record.rs · verify: TC line_record && OPT0 · check: `grep -q 'fn after_changes_only_written_slots' crates/pin-core/src/run/pass/line_record.rs` · depends: T7
-- [ ] V1e1d.T9: Refactor: a group's comment is `Own(Splice)` or `Tag(String)` (§F.6). `route.rs` `Written`/`Commented` carry
+- [x] V1e1d.T9: Refactor: a group's comment is `Own(Splice)` or `Tag(String)` (§F.6). `route.rs` `Written`/`Commented` carry
   `Comment`; components and includes give `Own`; site groups and digest re-pins on a readable record give `Tag`, turned into
   today's splice in `per_line`. No behaviour change: no test changes; evidence: TC route, TC site_edit, TA
   before and after in the commit body. Size ≈ 45.

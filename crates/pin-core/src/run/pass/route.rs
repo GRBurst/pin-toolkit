@@ -31,12 +31,12 @@ pub(crate) fn edits<T>(
         let gp = &groups[group];
         let routed = match gp.anyway.is_empty() {
             true => route(project, gp, &plan, files, &mut lines),
-            // A site group (C1, C3): the pin, then the comment; an `Error`
-            // refusal is internal.
+            // A site group (C1, C3): the pin and its tag; an `Error` refusal
+            // is internal.
             false => (site_edit::route(project, gp, &plan, files, foreign))
-                .map(|s| {
-                    let c = s.get(1).map(|(_, c)| c.clone());
-                    (s, c)
+                .map(|s| match s {
+                    Some((pin, tag)) => (vec![pin], Some(Comment::Tag(tag))),
+                    None => (Vec::new(), None),
                 })
                 .map_err(|s| match s.class {
                     ReasonClass::Error => Refusal::Internal(s),
@@ -60,16 +60,64 @@ pub(crate) fn edits<T>(
         };
         (r, comment)
     };
-    let mut out: Vec<(Routed, Option<Splice>)> = plans.into_iter().map(one).collect();
+    let out = plans.into_iter().map(one).collect();
+    let mut out = in_place(project, groups, files, out);
     per_line(project, groups, &mut out);
     out.into_iter().map(|(r, _)| r).collect()
+}
+
+/// What a group writes at the end of its line (§F.6): a comment of its own
+/// (a component, an include, a re-pin without a record on its line), or its
+/// tag in the line's record.
+enum Comment {
+    Own(Splice),
+    Tag(String),
 }
 
 /// A routed group with the comment splice it writes, if any.
 type Commented = (Routed, Option<Splice>);
 
-/// A group's splices with the comment splice among them, if any.
-type Written = (Vec<(FileId, Splice)>, Option<Splice>);
+/// A group's splices, an own comment among them, and what it writes at the
+/// end of its line.
+type Written = (Vec<(FileId, Splice)>, Option<Comment>);
+
+/// Each tag of `out` as a comment splice of its group: a site group's by
+/// `site_edit::comment`'s rules (a refusal is the group's), a re-pin's in
+/// place of its record, none when the record names it already.
+fn in_place<T>(
+    project: &Project<T>,
+    groups: &[GroupPlan],
+    files: &dyn ProjectFiles,
+    out: Vec<(Routed, Option<Comment>)>,
+) -> Vec<Commented> {
+    let one = |(mut r, c): (Routed, Option<Comment>)| {
+        let gp = &groups[r.group];
+        let site = &gp.group.site;
+        let tag = match c {
+            None => return (r, None),
+            Some(Comment::Own(s)) => return (r, Some(s)),
+            Some(Comment::Tag(tag)) => tag,
+        };
+        let text = text_of(files, site.file).unwrap_or_default();
+        let splice = match gp.anyway.is_empty() {
+            true => Ok((site.line_tag(text))
+                .filter(|at| text[at.clone()] != tag)
+                .map(|at| Splice::replace(at.start, at.end, tag))),
+            false => site_edit::comment(site, text, &tag),
+        };
+        match splice {
+            Ok(splice) => {
+                r.splices.extend(splice.clone().map(|s| (site.file, s)));
+                (r, splice)
+            }
+            Err(why) => {
+                let r = refused(project, groups, r.group, &r.plan, Refusal::Skip(why));
+                (r, None)
+            }
+        }
+    };
+    out.into_iter().map(one).collect()
+}
 
 /// The comments of one line (D418; S55 H1, §L L13), keyed by the edit
 /// site's line: the site groups of a line write one `  # <tag>` when their
@@ -166,8 +214,8 @@ fn internal(text: &str) -> Refusal {
 }
 
 /// The splices of `plan` for group `g`: the same for every use, else
-/// `internal: uses route differently` (V §5.4 step 6); with the comment
-/// splice among them.
+/// `internal: uses route differently` (V §5.4 step 6); with its own comment
+/// splice among them, or the tag it writes in the line's record.
 fn route<T>(
     project: &Project<T>,
     g: &GroupPlan,
@@ -197,7 +245,7 @@ fn route<T>(
     }
     let (mut splices, mut written) = (first.unwrap_or_default(), None);
     if let Some(t) = &plan.comment {
-        let recorded = recorded(project, g, &plan.edits);
+        let old = recorded(project, g, &plan.edits);
         let shared = shares_line(project, site);
         let lines = text.map(|text| {
             (
@@ -207,8 +255,10 @@ fn route<T>(
                     .or_insert_with(|| LineIndex::new(text)),
             )
         });
-        written = comment(site, lines, t, recorded, shared)?;
-        splices.extend(written.clone().map(|c| (site.file, c)));
+        written = comment(site, lines, t, old, shared)?;
+        if let Some(Comment::Own(c)) = &written {
+            splices.push((site.file, c.clone()));
+        }
     }
     Ok((splices, written))
 }
@@ -219,51 +269,61 @@ fn shares_line<T>(project: &Project<T>, site: &Site) -> bool {
         .any(|at| at.file == site.file && at.line == site.line && at.span != site.span)
 }
 
+/// What a re-pin replaces whose tag the line's comment records.
+#[derive(Clone, Copy, PartialEq)]
+enum Old {
+    Commit,
+    Digest,
+}
+
 /// Whether the comment after the version part is the tag `edits` re-pin
 /// (gitlab-ci `policy.rs` `current`): they replace a commit, or a digest
 /// at the group's own site whose tail is the use's own scalar (an anyway
-/// pin, D420, S62); after any other token it is user text.
-fn recorded<T>(project: &Project<T>, g: &GroupPlan, edits: &[TextEdit]) -> bool {
-    let Some(u) = g.rep.map(|i| &project.uses[i]) else {
-        return false;
-    };
-    let Ok(c) = &u.value else { return false };
+/// pin, D420, S62); after any other token it is user text (`None`).
+fn recorded<T>(project: &Project<T>, g: &GroupPlan, edits: &[TextEdit]) -> Option<Old> {
+    let u = g.rep.map(|i| &project.uses[i])?;
+    let c = u.value.as_ref().ok()?;
     let text = c.text();
     let replaces = |is: &dyn Fn(&str) -> bool| {
         let old = |e: &TextEdit| text.get(e.range.clone());
         edits.iter().any(|e| old(e).is_some_and(is))
     };
+    if replaces(&is_commit_sha) {
+        return Some(Old::Commit);
+    }
     let digest = replaces(&|old| old.starts_with("sha256:"));
-    replaces(&is_commit_sha) || digest && u.own_tail() && u.at == g.group.site
+    (digest && u.own_tail() && u.at == g.group.site).then_some(Old::Digest)
 }
 
 /// The edit writing `t` on the line of the edit site, the composed tail
 /// leaf (the site the recorded tag is read at), by the per-file rule
 /// (gitlab-ci `policy.rs` `written`), so both paths write the same bytes:
-/// the version comment there is replaced when it is the `recorded` tag
-/// (`None` when it already reads `t`: no splice), else `  # t` is
-/// appended, also after a foreign comment of one word (user text is never
-/// dropped). A `recorded` shape without a comment on a line another
-/// use's token shares (`shared`) gets none (T26c). Not
-/// `trailing_comment`: it refuses every line that holds a `#`.
+/// the version comment there is replaced when it is the tag of what is
+/// re-pinned (`old`; `None` when it already reads `t`: no splice), a
+/// digest's as the line's record; else `  # t` is appended, also after a
+/// foreign comment of one word (user text is never dropped). An `old`
+/// without a comment on a line another use's token shares (`shared`) gets
+/// none (T26c). Not `trailing_comment`: it refuses every line that holds a
+/// `#`.
 fn comment(
     site: &Site,
     text: Option<(&str, &LineIndex)>,
     t: &str,
-    recorded: bool,
+    old: Option<Old>,
     shared: bool,
-) -> Result<Option<Splice>, Refusal> {
+) -> Result<Option<Comment>, Refusal> {
     let (line, end) = (site.line, site.span.end);
     let no_place = || Refusal::Skip(no_place());
     let (text, lines) = text.filter(|_| site.comment_ok).ok_or_else(no_place)?;
     match version_comment(text, lines, line, end) {
-        Some(r) if recorded && text[r.clone()] == *t => Ok(None),
-        Some(r) if recorded => Ok(Some(Splice::replace(r.start, r.end, t))),
+        Some(_) if old == Some(Old::Digest) => Ok(Some(Comment::Tag(t.to_string()))),
+        Some(r) if old.is_some() && text[r.clone()] == *t => Ok(None),
+        Some(r) if old.is_some() => Ok(Some(Comment::Own(Splice::replace(r.start, r.end, t)))),
         // T26c (checkpoint 3 L1): an anyway pin's first comment would
         // become the other token's recorded tag too.
-        None if recorded && shared => Ok(None),
+        None if old.is_some() && shared => Ok(None),
         _ => comment_insert(lines, line, end, t)
-            .map(Some)
+            .map(|c| Some(Comment::Own(c)))
             .ok_or_else(no_place),
     }
 }
