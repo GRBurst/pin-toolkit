@@ -933,9 +933,18 @@ const TIMES: usize = 100;
 /// The peak heap, in texts of [`TEXT`] bytes, of one model whose run file
 /// includes a followed `build.yml`; `more`: files that one includes.
 fn followed_texts(build: &str, more: &[(&str, &str)]) -> usize {
-    let run = "include:\n  - project: g/lib\n    file: build.yml\nvariables:\n  TAG: \"1\"\n\
-               app:\n  image: app:$TAG\n";
-    let base = MemFiles::new().run(MAIN, run);
+    followed_peak(("build.yml", build), more, DEFAULT).0 / TEXT
+}
+
+/// The peak heap in bytes of one model within `cap` whose run file includes
+/// the followed file `(name, text)`, and whether it exceeds the cap; `more`:
+/// files that one includes.
+fn followed_peak((name, text): (&str, &str), more: &[(&str, &str)], cap: usize) -> (usize, bool) {
+    let run = format!(
+        "include:\n  - project: g/lib\n    file: {name}\nvariables:\n  TAG: \"1\"\n\
+         app:\n  image: app:$TAG\n"
+    );
+    let base = MemFiles::new().run(MAIN, &run);
     let mut files = Followed::new(&base);
     let mut add = |file: &str, nested: bool, text: &str| {
         let at = External::Project {
@@ -946,14 +955,12 @@ fn followed_texts(build: &str, more: &[(&str, &str)]) -> usize {
         };
         files.insert(at, nested, &format!("g/lib:{file}"), Ok(text.into()));
     };
-    add("build.yml", false, build);
+    add(name, false, text);
     more.iter().for_each(|(file, text)| add(file, true, text));
     let live = A.live();
     A.reset_peak();
-    let model = project(&files, DEFAULT);
-    let peak = A.peak() - live;
-    drop(model);
-    peak / TEXT
+    let model = project(&files, cap);
+    (A.peak() - live, model.exceeded.is_some())
 }
 
 /// A model may hold a text this often (its file, tree and value among them),
@@ -1060,6 +1067,117 @@ fn long_name_is_shared_by_the_lists_that_read_it() {
     let (name, lists) = ("v".repeat(TEXT), "[*f],".repeat(TIMES));
     let text = format!(".f: &f \"${name}\"\nj: {{script: [{lists}]}}\n");
     assert_eq!(copied(&[("lists", text)]), []);
+}
+
+/// D706: the bindings that a job's scope copies, with the reason why a value
+/// is not readable, are paid for: jobs may share them through `extends`, and a
+/// reason names a followed file by a label of up to 1.5 KB.
+#[test]
+fn bindings_of_shared_variables_cost_at_most_55_bytes_per_unit() {
+    let _lock = serial();
+    let file = format!("{}.yml", "l".repeat(1000));
+    let vars = |value: &str| {
+        (0..500)
+            .map(|i| format!("V{i}: {value},"))
+            .collect::<String>()
+    };
+    let jobs = |body: &str| {
+        (0..500)
+            .map(|j| format!("j{j}: {{{body}}}\n"))
+            .collect::<String>()
+    };
+    let shared = |key: &str, value: String| {
+        let jobs = jobs("extends: .t");
+        format!(".t: {{script: [x], {key}: {value}}}\n{jobs}")
+    };
+    let long = format!(".v: &v {{? \"{}\" : [x]}}\n", "v".repeat(16 << 10));
+    let rows = [
+        ("null", shared("variables", format!("{{{}}}", vars("")))),
+        (
+            "typed",
+            shared("variables", format!("{{{}}}", vars("1.20"))),
+        ),
+        (
+            "!reference",
+            shared("variables", format!("{{{}}}", vars("!reference [no]"))),
+        ),
+        (
+            "rules",
+            shared("rules", format!("[{{variables: {{{}}}}}]", vars("x"))),
+        ),
+        (
+            "matrix",
+            shared("parallel", format!("{{matrix: [{{{}}}]}}", vars("x"))),
+        ),
+        (
+            "a list per job",
+            long.clone() + &jobs("rules: [{variables: *v}], script: [x]"),
+        ),
+        (
+            "a matrix per job",
+            long + &jobs("parallel: {matrix: [*v]}, script: [x]"),
+        ),
+    ];
+    let rows = rows.map(|(what, text)| {
+        let (peak, over) = followed_peak((&file, &text), &[], LOW_CAP);
+        assert!(over, "{what}: fits the cap");
+        (what, peak / LOW_CAP)
+    });
+    let dear: Vec<_> = (rows.iter())
+        .filter(|(_, bytes)| *bytes > MAX_BYTES_PER_UNIT)
+        .collect();
+    assert!(dear.is_empty(), "{dear:?} of {rows:?}");
+}
+
+/// D706: a definition keeps where it is written, cut as a printer cuts it.
+#[test]
+fn definitions_do_not_copy_their_job_name() {
+    let _lock = serial();
+    let vars: String = (0..TIMES).map(|i| format!("V{i}: *f,")).collect();
+    let text = format!(
+        "? \"{}\"\n: {{variables: {{X: &f x}}}}\nj: {{script: [x], variables: {{{vars}}}}}\n",
+        "k".repeat(TEXT)
+    );
+    assert_eq!(copied(&[("scope", text)]), []);
+}
+
+/// D706: a run file's `!reference` and value are in a reason, which is cut
+/// where it is made, not copied per job or alias.
+#[test]
+fn reasons_of_a_run_file_are_cut() {
+    let _lock = serial();
+    let name = "f".repeat(TEXT);
+    let jobs: String = (0..TIMES)
+        .map(|j| format!("j{j}: {{script: [x]}}\n"))
+        .collect();
+    let (list, vars): (String, String) = (0..TIMES).map(|i| ("*r,", format!("V{i}: *n,"))).unzip();
+    let rows = [
+        (
+            "variables: !reference",
+            format!("variables: !reference [\"{name}\"]\n{jobs}"),
+        ),
+        (
+            "aliases of a !reference",
+            format!(".r: &r !reference [\"{name}\"]\nj: {{script: [{list}]}}\n"),
+        ),
+        (
+            "an unquoted number",
+            format!(
+                ".n: &n 0{}\nj: {{script: [x], variables: {{{vars}}}}}\n",
+                "1".repeat(TEXT)
+            ),
+        ),
+    ];
+    let texts = |text: &str| {
+        let files = MemFiles::new().run(MAIN, text);
+        let live = A.live();
+        A.reset_peak();
+        drop(project(&files, DEFAULT));
+        (A.peak() - live) / TEXT
+    };
+    let rows = rows.map(|(what, text)| (what, texts(&text)));
+    let copied: Vec<_> = rows.iter().filter(|(_, n)| *n > MAX_TEXTS).collect();
+    assert!(copied.is_empty(), "{copied:?} of {rows:?}");
 }
 
 /// D703: a value that reads many names is read outside a use: one occurrence

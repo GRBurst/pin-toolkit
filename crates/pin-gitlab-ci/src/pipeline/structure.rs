@@ -401,17 +401,18 @@ impl<'a> Refs<'a> {
         if self.over_budget() {
             return self.too_large();
         }
-        let text = match at {
-            Some(at) => format!(" at {at}"),
-            None => format!(": [{}]", p.join(", ")),
+        // Aliases repeat a reference, so its failure is cut as printed (D706).
+        let shown = || match at {
+            Some(at) => format!(" at {}", shown(at)),
+            None => format!(": [{}]", shown(&p.join(", "))),
         };
         if p.is_empty() {
-            return self.broken(&text, "is not valid");
+            return self.broken(&shown(), "is not valid");
         }
         let next = self.paths.len();
         let path = *self.paths.entry(p).or_insert(next);
         if self.chain.contains(&path) {
-            return self.broken(&text, "is part of a circular chain");
+            return self.broken(&shown(), "is part of a circular chain");
         }
         let ext = self.ext;
         let target = match dig(ext, p) {
@@ -419,14 +420,14 @@ impl<'a> Refs<'a> {
             t => t,
         };
         let Some(target) = target else {
-            return self.broken(&text, "not found");
+            return self.broken(&shown(), "not found");
         };
         let c = self.chain.len();
         // D557: the limit is checked before descending, so the walk nests at
         // most `REFERENCE_MAX` references whatever the chain's length; a
         // reference this deep would end past the limit whatever its target.
         if c >= REFERENCE_MAX {
-            return self.broken(&text, "nests more than 10 levels");
+            return self.broken(&shown(), "nests more than 10 levels");
         }
         self.chain.push(path);
         let before = std::mem::replace(&mut self.broke, false);
@@ -440,7 +441,7 @@ impl<'a> Refs<'a> {
         }
         let d = dt + 1;
         if c + d > REFERENCE_MAX {
-            return self.broken(&text, "nests more than 10 levels");
+            return self.broken(&shown(), "nests more than 10 levels");
         }
         (val, d, h)
     }
