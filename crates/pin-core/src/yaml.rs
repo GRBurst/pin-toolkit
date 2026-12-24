@@ -387,6 +387,9 @@ struct Walker<'a> {
     /// was a mapping key)`.
     skip: Option<(usize, bool)>,
     nodes: Vec<Node>,
+    /// The scalar tokens holding a line break that are no node: keys, and all
+    /// below a local tag or a complex key (D639).
+    breaks: Vec<Range<usize>>,
     /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
     depth: usize,
     /// The bytes the paths of `nodes` hold: at most `path_max`.
@@ -622,6 +625,7 @@ impl Walker<'_> {
         span: &Span,
     ) -> Result<(), ScanError> {
         if self.at_key() {
+            self.no_node(&value, style, anchor > 0 || tag.is_some(), span);
             if let Some(Frame::Map { key, want_key, .. }) = self.stack.last_mut() {
                 *key = Some(PathSeg::Key(value.into_owned()));
                 *want_key = false;
@@ -629,6 +633,7 @@ impl Walker<'_> {
             return Ok(());
         }
         if let Some(tag) = opaque_tag(tag) {
+            self.no_node(&value, style, true, span);
             let path = self.path(span)?;
             self.nodes.push(Node::Tagged {
                 path,
@@ -639,12 +644,7 @@ impl Walker<'_> {
             return Ok(());
         }
         let (s, e) = self.bytes(span)?;
-        let style = match style {
-            ScalarStyle::Plain => Style::Plain,
-            ScalarStyle::SingleQuoted => Style::Single,
-            ScalarStyle::DoubleQuoted => Style::Double,
-            ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
-        };
+        let style = style_of(style);
         let range = if style == Style::Plain && value.is_empty() {
             s..s
         } else {
@@ -684,6 +684,21 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// Keeps the token of a scalar that is no node when it spans lines
+    /// (`breaks`); `props`: it has an anchor or a tag.
+    fn no_node(&mut self, value: &str, style: ScalarStyle, props: bool, span: &Span) {
+        let style = style_of(style);
+        let Ok((s, e)) = self.bytes(span) else { return };
+        // The parser's span of an empty plain scalar is the next token.
+        if style == Style::Plain && value.is_empty() || !self.src[s..e].contains(&b'\n') {
+            return;
+        }
+        let token = token_span(self.src, s, e, style, props).unwrap_or(s..e);
+        if self.src[token.clone()].contains(&b'\n') {
+            self.breaks.push(token);
+        }
+    }
+
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
         match ev {
             Event::MappingStart(..) | Event::SequenceStart(..) if self.depth == MAX_DEPTH => {
@@ -698,6 +713,9 @@ impl Walker<'_> {
         }
         if let Some((depth, was_key)) = self.skip {
             match ev {
+                Event::Scalar(value, style, anchor, tag) => {
+                    self.no_node(&value, style, anchor > 0 || tag.is_some(), span);
+                }
                 Event::MappingStart(..) | Event::SequenceStart(..) => {
                     self.skip = Some((depth + 1, was_key));
                 }
@@ -749,11 +767,20 @@ impl Walker<'_> {
     }
 }
 
+fn style_of(style: ScalarStyle) -> Style {
+    match style {
+        ScalarStyle::Plain => Style::Plain,
+        ScalarStyle::SingleQuoted => Style::Single,
+        ScalarStyle::DoubleQuoted => Style::Double,
+        ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
+    }
+}
+
 /// Whether the byte `at` lies strictly inside the token of a scalar or alias
 /// in `nodes`: a line break there is part of a multi-line scalar (or of a
 /// quoted one's escape), so nothing — a comment — may be inserted at it
 /// (review M2). Keys and the subtrees of [`Node::Tagged`] are not nodes
-/// and not covered.
+/// and not covered ([`scan_breaks`] has them).
 pub fn inside_token(nodes: &[Node], at: usize) -> bool {
     nodes.iter().any(|n| match n {
         Node::Scalar(ScalarRef { span, .. }) | Node::Alias { span, .. } => {
@@ -772,6 +799,10 @@ const TAB_AFTER_COLON: &str = "':' must be followed by a valid YAML whitespace";
 /// the walk built before it (D574).
 type Failure = (ScanError, Option<usize>, usize);
 
+/// The nodes of a text, and the tokens holding a line break that are none
+/// (`Walker::breaks`).
+type Walked = (Vec<Node>, Vec<Range<usize>>);
+
 /// One pass over the events of `src` (the text the parser sees; same bytes
 /// and chars as `text` except for masking and blanked tabs).
 fn walk(
@@ -781,7 +812,7 @@ fn walk(
     lines: &LineIndex,
     mask: &[Range<usize>],
     path_max: usize,
-) -> Result<Vec<Node>, Failure> {
+) -> Result<Walked, Failure> {
     let mut walker = Walker {
         text,
         src: src.as_bytes(),
@@ -793,6 +824,7 @@ fn walk(
         docs_seen: 0,
         skip: None,
         nodes: Vec::new(),
+        breaks: Vec::new(),
         depth: 0,
         path_bytes: 0,
         path_max,
@@ -811,7 +843,7 @@ fn walk(
             .event(ev, &span)
             .map_err(|e| (e, None, walker.path_bytes))?;
     }
-    Ok(walker.nodes)
+    Ok((walker.nodes, walker.breaks))
 }
 
 /// `src` with the tab run that ends at char `marker` blanked (tab → space:
@@ -1018,6 +1050,22 @@ pub fn scan(text: &str, opts: ScanOpts) -> Result<Vec<Node>, ScanError> {
     scan_within(text, opts, RETRY_BUDGET)
 }
 
+/// [`scan`] without masking, and the spans of the tokens holding a line break
+/// that are no node: mapping keys, and every scalar below a local tag or in a
+/// complex key. Nothing may be inserted at those breaks either (D639).
+pub fn scan_breaks(text: &str) -> Result<(Vec<Node>, Vec<Range<usize>>), ScanError> {
+    if let Some(err) = bare_cr(text) {
+        return Err(err);
+    }
+    scan_plain(text, &LineIndex::new(text), &mut { RETRY_BUDGET })
+}
+
+fn scan_plain(text: &str, lines: &LineIndex, budget: &mut usize) -> Result<Walked, ScanError> {
+    let src = text.to_string();
+    let plain = parse(text, src, lines, &[], budget, MAX_PATH_BYTES, None);
+    plain.map(|(walked, _)| walked)
+}
+
 /// Bytes of text the tab retries may re-parse in all (each retry parses
 /// the file again, up to the next flagged tab): bounds a file full of tab
 /// separators to seconds. Beyond it the parser's error is returned.
@@ -1029,16 +1077,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
     }
     let lines = LineIndex::new(text);
     if !opts.mask_templates {
-        let plain = parse(
-            text,
-            text.to_string(),
-            &lines,
-            &[],
-            &mut budget,
-            MAX_PATH_BYTES,
-            None,
-        );
-        return plain.map(|(nodes, _)| nodes);
+        return scan_plain(text, &lines, &mut budget).map(|(nodes, _)| nodes);
     }
     let (masked, mask) = mask_templates(text);
     match parse(
@@ -1050,7 +1089,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
         MAX_PATH_BYTES,
         None,
     ) {
-        Ok((nodes, src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
+        Ok(((nodes, _), src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
             Some(err) => Err(err),
             None => Ok(nodes),
         },
@@ -1059,7 +1098,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
     }
 }
 
-/// The nodes of `src` (the text the parser sees) and the final scan copy,
+/// What [`walk`] finds in `src` (the text the parser sees) and the final scan copy,
 /// with the tab retries of [`scan`] within `budget`. `path_max` bounds
 /// each walk; with `spent` (D574: a shared budget) it bounds them in
 /// total: each failed walk adds the path bytes it built to `spent`, and
@@ -1073,7 +1112,7 @@ fn parse(
     budget: &mut usize,
     path_max: usize,
     mut spent: Option<&mut usize>,
-) -> Result<(Vec<Node>, String), ScanError> {
+) -> Result<(Walked, String), ScanError> {
     // the parser counts the chars of the text it sees; a blanked tab is
     // one char for one char, so the table serves every retry
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
@@ -1081,7 +1120,7 @@ fn parse(
     loop {
         let max = path_max.saturating_sub(spent.as_deref().map_or(0, |s| *s));
         let (err, marker) = match walk(text, &src, &c2b, lines, mask, max) {
-            Ok(nodes) => return Ok((nodes, src)),
+            Ok(walked) => return Ok((walked, src)),
             Err((err, marker, built)) => {
                 // D498: a failed walk pays the text it parsed (chars to
                 // bytes) when that is more than the paths it built; clamped
@@ -1120,7 +1159,7 @@ fn unmasked(
     mask: &[Range<usize>],
     budget: &mut usize,
 ) -> Option<Vec<Node>> {
-    let (nodes, _) = parse(
+    let ((nodes, _), _) = parse(
         text,
         text.to_string(),
         lines,

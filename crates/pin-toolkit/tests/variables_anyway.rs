@@ -774,6 +774,31 @@ fn t26h_alias_comment_on_a_current_pin_is_ok() {
     }
 }
 
+/// D639 (V1e1d security review 1 M2): the end of a right pin's line lies in a
+/// key, or in a string below a tag: its `# 0.9` is text of the YAML, not a
+/// wrong version of the comment. Nothing is written, and the pin is `ok`.
+#[test]
+fn relabel_never_writes_into_a_key() {
+    let held = digest_of(&format!("{H}/app:1.0"));
+    for end in [
+        "variables: {? \"K # 0.9\n  X\" : v}",
+        "variables: {X: !foo \"K # 0.9\n  Y\"}",
+        "script: !foo [{a: \"K # 0.9\n  Y\"}]",
+    ] {
+        let text =
+            format!("variables: {{A: \"1.0\"}}\na: {{services: [\"{H}/app:$A@{held}\"], {end}}}\n");
+        let (out, after) = run(&[(CI, text.clone())], &["--check", "--json"]);
+        assert_eq!(out.code, 0, "{end}: {}{}", out.stdout, out.stderr);
+        let status: Vec<_> = rows(&out.stdout)
+            .iter()
+            .map(|r| r["status"].clone())
+            .collect();
+        assert_eq!(status, ["ok"], "{end}: {}", out.stdout);
+        let (_, written) = run(&[(CI, text.clone())], &[]);
+        assert_eq!((&after[CI], &written[CI]), (&text, &text), "{end}");
+    }
+}
+
 /// T26g (spot check M-A, S2; D427, recorded residual risk, §G.2 E3 "hand-written
 /// alias comment"): `TAG` `3.20.3` re-pointed, the pin holds `3.20`'s digest and
 /// the hand-written comment names `3.20`, which still serves it. The check

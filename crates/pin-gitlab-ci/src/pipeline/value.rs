@@ -599,7 +599,8 @@ pub(crate) fn file_scalars<T>(
 }
 
 /// Per line of the file: its end lies inside a scalar or alias token of any
-/// document (discover's `comment_ok` rule, D297), found in one pass (T43 M2).
+/// document, a key or a token below a tag included (discover's `comment_ok`
+/// rule, D297, D639), found in one pass (T43 M2).
 fn ends_inside(lines: &LineIndex, docs: &[Doc]) -> Vec<bool> {
     let mut tokens = Vec::new();
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
@@ -608,6 +609,7 @@ fn ends_inside(lines: &LineIndex, docs: &[Doc]) -> Vec<bool> {
     }
     #[cfg(test)]
     tokens.iter().for_each(|_| steps::probe());
+    tokens.extend(docs.iter().flat_map(|d| d.breaks.iter().cloned()));
     lines.ends_inside(tokens)
 }
 
@@ -1162,5 +1164,39 @@ mod tests {
         let m = parse_map("a: \"x\n  y\"\nb: 1\n");
         assert!(!scalar_at(&m, &["a"]).site.comment_ok);
         assert!(scalar_at(&m, &["b"]).site.comment_ok);
+    }
+
+    /// D639: a line that ends inside a key, or anywhere in a node with a
+    /// local tag or in a complex key, holds no comment either; a line break
+    /// between their tokens is none.
+    #[test]
+    fn comment_ok_false_inside_multiline_key_and_tag() {
+        let ok = |rest: &str| {
+            let m = parse_map(&format!("j: {{image: a, {rest}}}\nb: 1\n"));
+            assert!(scalar_at(&m, &["b"]).site.comment_ok, "{rest}");
+            scalar_at(&m, &["j", "image"]).site.comment_ok
+        };
+        for inside in [
+            "? \"K # 0.9\n  X\" : v",
+            "? K\n  X\n  : v",
+            "x: {? 'K # 0.9\n  X' : v}",
+            "x: !foo \"K # 0.9\n  Y\"",
+            "x: !foo K\n  Y",
+            "x: !reference [\"K # 0.9\n  Y\", z]",
+            "x: !foo {a: [{b: \"K # 0.9\n  Y\"}]}",
+            "x: !foo {? \"K # 0.9\n  Y\" : v}",
+            "? [a, \"K # 0.9\n  Y\"] : v",
+        ] {
+            assert!(!ok(inside), "{inside}");
+        }
+        for between in [
+            "? K\n  : v",
+            "x: !foo\n  Y",
+            "x: !reference [.a,\n  b]",
+            "x: !foo {a: 1,\n  b: 2}",
+            "? [a,\n  b] : v",
+        ] {
+            assert!(ok(between), "{between}");
+        }
     }
 }
