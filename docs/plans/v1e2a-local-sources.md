@@ -416,13 +416,15 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
 
 ### Serial — first end-to-end runs and reviews
 
-- [ ] V1e2a.T22: S21 end to end (VD39 (2), D651). New `tests/local_sources.rs` with a scene helper (builder repos
+- [x] V1e2a.T22: S21 end to end (VD39 (2), D651). New `tests/local_sources.rs` with a scene helper (builder repos
   under `.tmp`, `support::run_group`): group folder with `app` and `lib` (origin `https://gitlab.example.com/teama/ci-lib.git`),
   `app` includes `{project: teama/ci-lib, file: build.yml}`; run over the folder: `lib` read at `refs/remotes/origin/HEAD`;
   the `TAG` row `skipped ($TAG is also used at teama/ci-lib:build.yml:7 (script))`; GitLab log empty; `-v` note
   `include teama/ci-lib:build.yml is read from the local copy lib at refs/remotes/origin/HEAD (<c>)` (c from the
   builder). `s21_with_api_includes_still_local`. Test-only. Planted: API before run repositories (route order) →
-  `s21_group_follow` red (a request).
+  `s21_group_follow` red (a request). Also (reports O2, F2): `sources_paths_from_home_and_config_folder` (D649: a `~/` and a
+  relative entry), `foreign_child_of_listed_folder_read` (D648), `nested_includes_read_and_noted` (D652, D655; the label
+  of a nested include is escaped).
   files: crates/pin-toolkit/tests/local_sources.rs · verify: `cargo test -p pin-toolkit --test local_sources` && OPT0 · check: `grep -q 'fn s21_group_follow' crates/pin-toolkit/tests/local_sources.rs` · depends: T21
 - [ ] V1e2a.T23: Properties (V §10). In `tests/local_sources.rs`: `local_default_no_request` (∀ local fixture of this
   file, default variant: no GitLab request; S63 extended), `local_checkouts_bytes_unchanged` (∀ run: every file of every
