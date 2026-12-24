@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::edit::{Splice, tag_token};
+use crate::edit::{Splice, record_in, tag_token};
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
@@ -188,10 +188,11 @@ fn refuse(r: &mut Routed, plan: Plan, why: Skip) {
 
 /// A splice of site group `gp` in file `f` is its own (D417, D418): an
 /// insertion of its digest pin at its representative's `splice_end`
-/// offset (D436, security review 3 N2: nowhere else in the token), or of
-/// its `  # <tag>` after the token on its line
-/// (`comment` puts it at the end of the line's content; T26f: no line
-/// break in the file text between the token and the comment).
+/// offset (D436, security review 3 N2: nowhere else in the token), or the
+/// tags of its line's comment ([`own_tags`]) after the token on its line:
+/// inserted as `  # <tags>` (`comment` puts it at the end of the line's
+/// content), or in place of exactly the record there (D628). T26f: no line
+/// break in the file text between the token and the comment.
 fn own_splice<T>(
     project: &Project<T>,
     gp: &GroupPlan,
@@ -200,23 +201,35 @@ fn own_splice<T>(
     files: &dyn ProjectFiles,
 ) -> bool {
     let site = &gp.group.site;
-    let tag = gp.tag.as_deref().map(|t| format!("  # {t}"));
-    let text = files.file(f).and_then(|x| x.text.as_deref().ok());
+    let Some(text) = files.file(f).and_then(|x| x.text.as_deref().ok()) else {
+        return false;
+    };
     let rep = gp.rep.map(|i| &project.uses[i]);
-    let end = || {
-        rep.zip(text)
-            .and_then(|(u, t)| u.splice_end(t, &s.text).ok())
-    };
+    let end = || rep.and_then(|u| u.splice_end(text, &s.text).ok());
     let pin = || digest_pin(&s.text) && end().is_some_and(|(_, e)| e.start == s.start);
-    let comment = || {
-        s.start >= site.span.end
-            && tag.as_deref() == Some(&s.text[..])
-            && on_line(project, site, s.start)
-            && text
-                .and_then(|t| t.get(site.span.end..s.start))
-                .is_some_and(|gap| !gap.contains(['\n', '\r']))
+    let rest = text.get(site.span.end..).unwrap_or_default();
+    let rest = rest.split(['\n', '\r']).next().unwrap_or_default();
+    let on = |at: usize| {
+        (site.span.end..=site.span.end + rest.len()).contains(&at) && on_line(project, site, at)
     };
-    f == site.file && s.start == s.end && (pin() || comment())
+    let inserted = || s.text.strip_prefix("  # ").is_some_and(|t| own_tags(gp, t));
+    let replaced = || {
+        let body = record_in(rest).map(|r| r.body);
+        let own = body.map(|b| site.span.end + b.start..site.span.end + b.end);
+        own == Some(s.start..s.end) && own_tags(gp, &s.text)
+    };
+    f == site.file
+        && match s.start == s.end {
+            true => pin() || on(s.start) && inserted(),
+            false => on(s.start) && replaced(),
+        }
+}
+
+/// `tags`, a line comment as this run writes it, holds tag tokens only
+/// (D78), the site group's own among them (D628).
+fn own_tags(gp: &GroupPlan, tags: &str) -> bool {
+    let own = |t: &str| gp.tag.as_deref() == Some(t);
+    tags.split(", ").all(tag_token) && tags.split(", ").any(own)
 }
 
 /// Offset `at` past `site` is still on its line as far as the model sees:
@@ -883,6 +896,86 @@ pub(super) mod tests {
             vec![pin, Splice::insert(end_of(text, "[x]"), "  # 2.4.1")],
         );
         assert_changed(&guarded(&files, &p, &gp, vec![bad])[0]);
+    }
+
+    /// The guard's verdict on site group 0 (tag `2.4.1`) of `svc:
+    /// [reg/api:$V, reg/worker:$W]<comment>` writing its pin and `edit`'s
+    /// splice, given the offset of the line's end and of its comment body.
+    fn guarded_list(comment: &str, edit: &dyn Fn(usize, usize) -> Splice) -> Vec<Routed> {
+        let line = format!("svc: [reg/api:$V, reg/worker:$W]{comment}\n");
+        let text = format!("variables:\n  V: \"2.4.1\"\n  W: \"3.0.0\"\n{line}b: 1  # 1.0\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let defs = [("V", "\"2.4.1\""), ("W", "\"3.0.0\"")];
+        let p = uses_model(&files, &defs, &["reg/api:$V", "reg/worker:$W"]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let end = end_of(&text, line.trim_end());
+        let body = text.find("# ").map_or(end, |at| at + 2);
+        let splices = vec![pin_at(end_of(&text, "reg/api:$V")), edit(end, body)];
+        guarded(&files, &p, &[gp], vec![writes(0, splices)])
+    }
+
+    /// D628: a site group may write its line's whole list, at the line's
+    /// end or in place of exactly the record there.
+    #[test]
+    fn anyway_guard_accepts_own_list() {
+        let list = "2.4.1, 3.0.0";
+        let insert = |end: usize, _: usize| Splice::insert(end, format!("  # {list}"));
+        let replace = |end: usize, body: usize| Splice::replace(body, end, list);
+        for out in [
+            guarded_list("", &insert),
+            guarded_list("  # 1.0", &replace),
+            guarded_list("  # 1.0, 3.0.0", &replace),
+        ] {
+            assert_eq!((out[0].splices.len(), &out[0].row), (2, &None));
+        }
+    }
+
+    /// D628, D78: a list without the group's tag, or with an item that is
+    /// no tag token, is not its own.
+    #[test]
+    fn anyway_guard_refuses_list_without_own_tag() {
+        for list in [
+            "3.0.0, 4.0.0",
+            "3.0.0",
+            "2.4.1, a b",
+            "2.4.1,",
+            "2.4.1, 3.0.0\nx: 1",
+            "",
+        ] {
+            let insert = |end: usize, _: usize| Splice::insert(end, format!("  # {list}"));
+            assert_changed(&guarded_list("", &insert)[0]);
+            let replace = |end: usize, body: usize| Splice::replace(body, end, list);
+            assert_changed(&guarded_list("  # 1.0, 3.0.0", &replace)[0]);
+        }
+    }
+
+    /// D628: nothing but the record's bytes is replaced: no part of it, no
+    /// `#`, no user text, no other line's comment.
+    #[test]
+    fn anyway_guard_refuses_replacing_other_bytes() {
+        let list = "2.4.1, 3.0.0";
+        let at = |from: isize, to: isize| {
+            move |end: usize, body: usize| {
+                Splice::replace(
+                    body.strict_add_signed(from),
+                    end.strict_add_signed(to),
+                    list,
+                )
+            }
+        };
+        let record = "  # 1.0, 3.0.0";
+        for out in [
+            guarded_list(record, &at(5, 0)),
+            guarded_list(record, &at(0, -2)),
+            guarded_list(record, &at(-2, 0)),
+            guarded_list(record, &at(-5, 0)),
+            guarded_list(record, &at(0, 1)),
+            guarded_list("  # keep me", &at(0, 0)),
+            guarded_list("  # keep, me too", &at(0, 0)),
+            guarded_list("", &|end, _| Splice::replace(end + 9, end + 12, list)),
+        ] {
+            assert_changed(&out[0]);
+        }
     }
 
     /// S55's flow line (site groups 0, 1) and a block line (site group 2).

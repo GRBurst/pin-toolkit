@@ -182,7 +182,7 @@ Acceptance:
   exit 1 before and 0 after). Planted: write the bumped tag alone → the first red; take a mismatched list as a record →
   `repin_never_replaces_a_note` red. Size ≈ 50 (−75).
   files: crates/pin-core/src/run/pass.rs, crates/pin-core/src/run/pass/route.rs, crates/pin-toolkit/tests/{variables_anyway.rs,variables_anyway_families_scope.rs} · verify: TC pass && TA && OPT0 · check: `! grep -q 'fn one_line_tag' crates/pin-core/src/run/pass.rs` · depends: T9
-- [ ] V1e1d.T11: The site guard knows lists (D628; before T12 writes them). `site_edit.rs` `own_splice`: a comment splice of a
+- [x] V1e1d.T11: The site guard knows lists (D628; before T12 writes them). `site_edit.rs` `own_splice`: a comment splice of a
   site group is its own iff it is an insertion of `  # <record>` or replaces exactly the line's record body, every item is a
   tag token, the group's tag is among them, and today's line tests hold. RED (`site_edit.rs`): `anyway_guard_accepts_own_list`,
   `anyway_guard_refuses_list_without_own_tag`, `anyway_guard_refuses_replacing_other_bytes`. Planted: drop the range test →
