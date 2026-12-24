@@ -219,6 +219,12 @@ pub const SHAPES: &[Shape] = &[
         max: 1 << 18,
         build: deepchain,
     },
+    Shape {
+        name: "refalias",
+        from: 1,
+        max: 1 << 14,
+        build: refalias,
+    },
 ];
 
 /// 2000 jobs × 200 globals × 50 includes at `n` = 40 (`jobs` jobs over
@@ -483,6 +489,24 @@ fn deepchain(n: usize) -> MemFiles {
     t += &(0..n)
         .map(|j| format!("j{j}:\n  extends: .t49\n  script: [echo $A3]\n"))
         .collect::<String>();
+    MemFiles::new().run(MAIN, &t)
+}
+
+/// V1e-1d T1: `n` anchored `!reference` nodes, each aliased at the use
+/// positions of `occur::at_use` (`image`, `image.name`, `services[i]`,
+/// `services[i].name`), one job per alias.
+fn refalias(n: usize) -> MemFiles {
+    let mut t =
+        String::from("variables:\n  TAG: \"1.0\"\n.base:\n  image: reg/x:$TAG\n  script: [echo]\n");
+    for k in 0..n {
+        t += &format!(".r{k}: &r{k} !reference [.base, image]\n");
+    }
+    for j in 0..n {
+        t += &format!(
+            "j{j}:\n  image: *r{j}\n  services:\n    - *r{j}\n    - name: *r{j}\n  script: [echo]\n\
+             i{j}:\n  image:\n    name: *r{j}\n  script: [echo]\n"
+        );
+    }
     MemFiles::new().run(MAIN, &t)
 }
 

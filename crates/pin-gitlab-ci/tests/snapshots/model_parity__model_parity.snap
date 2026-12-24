@@ -1,0 +1,37 @@
+---
+source: crates/pin-gitlab-ci/tests/model_parity.rs
+expression: "lines.join(\"\\n\") + \"\\n\""
+---
+ci-anchors 0 0 0 0 0 None 676e992faa17ef51
+ci-bom 0 0 0 0 0 None 676e992faa17ef51
+ci-components 1 0 0 1 0 None 115f41638b3f127b
+ci-e2e 0 0 0 0 0 None 676e992faa17ef51
+ci-images-edge 1 0 0 1 0 None 2e44f9af6cabd9c0
+ci-include-components-flow 0 0 0 0 0 None 676e992faa17ef51
+ci-include-components 1 0 0 1 0 None b9e908ab2ab51c2a
+ci-include 0 0 0 0 0 None 676e992faa17ef51
+ci-multidoc 1 0 0 1 0 None 99445ea97e037537
+ci-pipeline 1 5 4 1 0 None cf2174f417fc6261
+ci-quoted-comment 0 0 0 0 0 None 676e992faa17ef51
+ci-r1-flow-include 0 0 0 0 0 None 676e992faa17ef51
+ci-r2-crlf 0 0 0 0 0 None 676e992faa17ef51
+ci-rich 0 0 0 0 0 None 676e992faa17ef51
+ci-simple 0 0 0 0 0 None 676e992faa17ef51
+ci-tags 0 0 0 0 0 None 676e992faa17ef51
+ci-unicode 0 1 0 0 0 None 5c8558a7eacbf59a
+ci-update-clean 0 0 0 0 0 None 676e992faa17ef51
+ci-update-components 0 0 0 0 0 None 676e992faa17ef51
+ci-update-helm-oci 0 1 1 0 0 None fca84da3d8b4e860
+ci-update 0 0 0 0 0 None 676e992faa17ef51
+spec_two_docs 1 1 0 1 0 None a267f34a8455e32d
+two_pipelines 3 1 0 3 0 None 65c93d996e8ab541
+unread_component 2 1 0 2 0 None da378cf696f14804
+image_paths 2 1 0 2 0 None a85b6ab6597e898c
+alias_dag12 1 1 0 1 0 None ccd96091cbbebc6a
+anchored_include 1 1 1 1 0 None d7b8baa4d2952caa
+reference_positions 2 1 1 1 0 None 6e5648756fa06989
+reference_conditional 1 1 0 1 0 None 6caae8b5cf201eb2
+three_runs 6 1 0 5 0 None 37a97526583815b9
+merge_9 1 1 0 1 0 None c35e263433cf7caa
+merge_8 1 1 0 1 0 None 56961ec75e2b4da6
+followed 0 0 0 0 0 None 676e992faa17ef51

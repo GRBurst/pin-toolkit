@@ -83,7 +83,7 @@ Acceptance:
   `timing_at_cap`. Probes (worktree `.tmp/`, output `$RD/probes.md`): P1 `image: $REG/app:$TAG@<d(1.1)>  # 1.0`, `TAG` = 1.1:
   row and `--check` code; P2 S55's two-tag line; P3 T45a's shape. No production code.
   files: docs/plans/v1e1d-plan.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e1d-plan.md` · depends: —
-- [ ] V1e1d.T1: Model parity capture (the before-evidence of lane M). New `tests/model_parity.rs` `model_parity`: ∀ fixture
+- [x] V1e1d.T1: Model parity capture (the before-evidence of lane M). New `tests/model_parity.rs` `model_parity`: ∀ fixture
   of `common::fixtures()` and ∀ inline shape of §G.1: one line `name uses defs occurrences claimed declared exceeded
   <FNV-1a of format!("{:?}", project)>`, one insta snapshot. In-crate test `spend_table` (`pipeline/mod.rs`): `budget::spent()`
   per §G.1 shape as literals. A capture on BA's code: no red; its plant runs at T14. Also a `budget_memory` shape
