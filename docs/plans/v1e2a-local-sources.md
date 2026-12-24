@@ -520,6 +520,37 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   files: crates/pin-gitlab-ci/src/{vars,pipeline/occur,pipeline/value,pipeline/mod}.rs · depends: T25m
 - [x] V1e2a.T25o: this plan: D703, D704, R9.
   files: docs/plans/v1e2a-local-sources.md · depends: T25n
+- [x] V1e2a.T25p: (security review 4, P1) the names of a text are kept once, shared and paid for (D704). RED
+  `names_kept_of_a_text_are_paid_for`, `long_name_is_shared_by_the_lists_that_read_it`.
+  files: crates/pin-gitlab-ci/src/pipeline/occur.rs, crates/pin-gitlab-ci/tests/budget_memory.rs · depends: T25o
+- [x] V1e2a.T25q: (P2) an anchor nested in an anchor shares what it holds (D705). RED `nested_anchors_share_what_they_hold`,
+  `nested_anchor_is_shared_by_its_aliases`; guard `nested_anchor_too_deep_is_noted`.
+  files: crates/pin-gitlab-ci/src/pipeline/value.rs, tests as T25p · depends: T25p
+- [x] V1e2a.T25r: (the sweep) bindings, their reasons and definitions (D706). RED
+  `bindings_of_shared_variables_cost_at_most_55_bytes_per_unit`, `definitions_do_not_copy_their_job_name`,
+  `reasons_of_a_run_file_are_cut`.
+  files: crates/pin-gitlab-ci/src/{vars,pipeline/structure,pipeline/budget}.rs, crates/pin-core/src/share.rs, tests as T25p · depends: T25q
+- [x] V1e2a.T25s: (the sweep) the charts of a script share its text and version (D708). RED `charts_of_a_script_share_its_text`.
+  files: crates/pin-gitlab-ci/src/{discover,helm_cmd,helm_oci,script}.rs, tests as T25p · depends: T25r
+- [x] V1e2a.T25t: (the sweep) a use pays for its parts, definitions and texts (D707). RED
+  `uses_cost_at_most_55_bytes_per_unit`, `reasons_of_uses_are_cut`.
+  files: crates/pin-gitlab-ci/src/pipeline/{mod,budget}.rs, crates/pin-gitlab-ci/src/vars.rs, tests as T25p · depends: T25s
+- [x] V1e2a.T25u: (the sweep) scalars share their top-level key; one line index at a time (D709). RED
+  `a_files_keys_and_lines_are_kept_once`.
+  files: crates/pin-gitlab-ci/src/pipeline/{value,occur}.rs, tests as T25p · depends: T25t
+- [x] V1e2a.T25v: (the sweep, P4) the weight of a long copy; what `budget.rs` promises (D706). RED
+  `long_copies_cost_at_most_55_bytes_per_unit`.
+  files: crates/pin-gitlab-ci/src/pipeline/budget.rs, crates/pin-core/src/keys.rs, tests as T25p · depends: T25u
+- [x] V1e2a.T25w: (the sweep) the weight of a use, that of V1e-1d's D638 (D707). RED `two_models_of_uses_fit_the_target`.
+  files: crates/pin-gitlab-ci/src/pipeline/budget.rs, tests as T25p · depends: T25v
+- [x] V1e2a.T25x: (time) line ends are read once per file, not once per document, as V1e-1d's e80ff617. RED
+  `many_documents_cost_linear_probes`.
+  files: crates/pin-gitlab-ci/src/pipeline/{value,load,mod}.rs · depends: T25w
+- [x] V1e2a.T25y: (the sweep) a file's whole tree is paid for when it is loaded (D710). RED
+  `trees_of_many_files_are_paid_for`.
+  files: crates/pin-gitlab-ci/src/pipeline/{budget,load,value}.rs, tests as T25p · depends: T25x
+- [x] V1e2a.T25z: this plan: D704 amended, D705–D710, R9, T38's list.
+  files: docs/plans/v1e2a-local-sources.md · depends: T25y
 
 **Fork B** (orchestrator; after T23 and every T24x/T25x fix; disk rule: two lanes at a time, A1 ∥ A2, then A3 ∥ A4;
 the serial target is deleted first): test-only lanes; each owns one new
@@ -654,7 +685,9 @@ test file; repositories are built at run time (no committed fixture folders); he
   inside the project the clone in the innermost listed folder, so rows can differ); the limits of D696–D698 and
   D700–D702 (per run 1 GiB decoded to find files and 60 s to find and read them, 64 MiB per object, addresses, 151 includes
   per included file; what a run does at each: `is not searched (…)`, `at least <n>`); in CI without the opt-in `trusted-groups` accepts no foreign checkout
-  (T25a); read notes only for a run file's includes (D655 rev. 2). N3: the test doc `not read until V1e-2` in
+  (T25a); read notes only for a run file's includes (D655 rev. 2). Security review 4, P4: the texts on `limits.project-units`
+  ("about 25 B of heap" per unit; two models "within about 0.5 GB") hold for usual files; a hostile followed file reaches
+  about 50 B per unit, 1.3 GB for a run at the default (R9). N3: the test doc `not read until V1e-2` in
   `config/global.rs`. RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e2a`; `scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-2a)' README.md` · depends: T37
@@ -787,7 +820,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
 
-### §C Decisions (D640–D659; overflow D660–D669, D695–D704)
+### §C Decisions (D640–D659; overflow D660–D669, D695–D710)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
@@ -829,8 +862,14 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D700 | Behind the count of D697, a time limit: 60 s per run (`WORK_TIME`) for finding and reading files in local copies together, not the run's wall time, looked at before each object. Past it, lookups are `Unusable(Spent)`, and the text of D697 names both limits: `… is not searched (limit of 1 GiB or 60 s for git folders per run reached)`; a file found but not read is `could not be read (limit of 60 s for git folders per run reached)`, and no other source is asked (D645). Amends D697 | a compressed object may hold any number of empty blocks: a folder with 5 MB of them, which `git push`, `gc` and `clone` carry, cost 0.44 s and 16 KB of the count per lookup, up to 2.5 h in a run (extrapolated; security review 2, F1). `gix` tells the stored size of the last object only, not of its delta bases, so no count sees it. The count takes 3 to 5 s, so only a repository far off its rate reaches the time: other runs give equal results | the time limit alone (equal runs would differ near it); counting stored bytes (misses the bases); a cache of folders (many small deltas on one padded base avoid it) |
 | D701 | An include entry is built, with its copies of the address, only when it is asked for, so the model builds no more than it walks (150). Of a followed file the phase gets the first 152 wants in the order written: the 151 it decides (D546) and one that tells that there are more; entries that stand for no read do not count. When a followed file has more than 151, the limit warning says `at least <n> include(s) not read`. Run files: all. Amends D546's exact count | D698 bounds an address, not the number of them: 90 000 aliases of one name in 265 KB took 336 MB per file, 2.4 GB for eight files of a round (security review 2, F2), and the model as much for eight that include each other. Known: when the 152nd want repeats a decided one and nothing else is past the limit, there is no warning about the rest; the model then says that the limit is reached | counting the rest without building it (exact, but a second walk that must agree with the first in every form of an entry) |
 | D702 | A repository remembers the objects that could not be decoded or have another id: they are `Unusable(Open)` without another attempt or charge. Amends D696 | each lookup below one damaged folder paid 64 MiB: 16 includes of one damaged checkout ended the search in all healthy ones, and the reason named those (security review 2, F3). Left: 16 different damaged folders do the same | not charging a failed decoding (it can cost as much as a good one) |
-| D703 | The model of a followed file keeps a text or a name once, not once per list entry, job or read. `trigger: include:` and `extends:` lists, `inherit:` lists and the walks over them borrow; failed `!reference`s keep the number of a path; replaced values share the name of their job; a base's or a variable's name in a reason that is kept per job, use or read is cut to `TEXT_MAX`, as it is printed. No new limit and no new message. A trigger job pays units for each path it reads (one, and one per 64 bytes) and for a forwarded name by its length; each child is kept once; the uses of one job stop at the budget | a YAML alias repeats a text for 3 bytes: 20 000 entries of 500 KB in a file of 558 KB took 10 GB, 90 000 ended the process under a limit of 12 GB (security review 3, N1). Left: copies that units pay for, 24 to 71 bytes each, end at the budget, but at up to 1.4 GB per model (R9) | a limit on the length of a path or a base (needs a message, and the copies per job stay) |
-| D704 | Where the variable names in a text are is found once per scalar, for definitions and for texts over 256 bytes. The entry is keyed by the scalar's address, keeps the scalar alive, and holds only places in its text, so it depends on nothing else: which definition a name reads (the scope), and whether the scalar is a read at its position, are decided at every visit, and every visit still costs a step. Amends B3 (keyed by definition) | each alias, job or variable that shares a text split it again: the file of 763 KB of D703 took 299 s, now 1.6 s | the reads of a scalar per position, as maps and lists have (they depend on more than the text); only for aliases (`extends` and `!reference` share texts, too) |
+| D703 | The model of a followed file keeps a text or a name once, not once per list entry, job or read. `trigger: include:` and `extends:` lists, `inherit:` lists and the walks over them borrow; failed `!reference`s keep the number of a path; replaced values share the name of their job; a base's or a variable's name in a reason that is kept per job, use or read is cut to `TEXT_MAX`, as it is printed. No new limit and no new message. A trigger job pays units for each path it reads (one, and one per 24 bytes, D706) and for a forwarded name by its length; each child is kept once; the uses of one job stop at the budget | a YAML alias repeats a text for 3 bytes: 20 000 entries of 500 KB in a file of 558 KB took 10 GB, 90 000 ended the process under a limit of 12 GB (security review 3, N1). Left: copies that units pay for, 24 to 71 bytes each, end at the budget, but at up to 1.4 GB per model (1 GB since D706, R9) | a limit on the length of a path or a base (needs a message, and the copies per job stay) |
+| D704 | Where the variable names in a text are is found once per scalar, for definitions and for texts over 256 bytes. The entry is keyed by the scalar's address, keeps the scalar alive, and holds only names and places in its text, each name once, shared by every read of it and paid for by one step of the scan (security review 4, P1: 16 bytes per name were kept for nothing; `$a` repeated in 1 MB under 240 nested anchors took 2.3 GB), so it depends on nothing else: which definition a name reads (the scope), and whether the scalar is a read at its position, are decided at every visit, and every visit still costs a step. Amends B3 (keyed by definition) | each alias, job or variable that shares a text split it again: the file of 763 KB of D703 took 299 s, now 1.6 s | the reads of a scalar per position, as maps and lists have (they depend on more than the text); only for aliases (`extends` and `!reference` share texts, too) |
+| D705 | Of each YAML node a model keeps at most two values: the one where it is written and the one its aliases read. A node with an anchor of its own, inside a node that is built for an alias, is that anchor's shared value. An anchor inside itself is opaque, as GitLab refuses it | each of the up to 240 anchors nested around a text copied it for a flat 20 units: 145 files with 85 nested anchors each ended the process under 12 GB (security review 4, P2) | charge the copies by length (honest nested anchors would pay for copies nobody needs) |
+| D706 | What a scope keeps per variable is shared or paid for by its length: the names of `rules:variables`, `matrix` and forwarded variables; a reason why a value cannot be read, which is cut to `TEXT_MAX` when it is kept, not when it is printed, and shared by the scopes that copy it; the job name in a definition. A unit of copied text stands for 24 bytes, as for a key, not 64 | 2 000 jobs that share a map of variables with a failed `!reference` copied the followed file's label (up to 1.5 KB) per variable and job: 10 GB from 478 KB; long texts alone kept 1.4 GB at the default | keep the reasons whole and pay for them (they are cut when printed) |
+| D707 | A use pays for all it keeps: 64 units (as D638 of V1e-1d), one per part and definition, and its texts by length: context, cut reason, written value, parts | uses are repeated by aliases and `extends`: 3 000 jobs that share 2 000 `services:` in 54 KB ended the process under 12 GB; a value of 4 900 variables, aliased 1 000 times in 12 KB, took 5.1 GB. Honest cost: about 75 units more per use with one image; with D706 12 % of what 2 000 realistic jobs need, 7 % of 12 000 jobs with `extends` (13.5 M of 19.5 M) | 24 units (one model within 55 bytes per unit, but two took 1.3 GB, not D387's 500 MB) |
+| D708 | The charts that one script names share its text and the `--version` of their command | a script of 200 KB with 5 000 charts took 1.8 GB, a version of 200 KB 3.7 GB | cut the texts (the edit needs them) |
+| D709 | The scalars below one top-level key share its name; the line index of a file lives only while its references are read | 400 KB of key per scalar; 16 bytes per line and file: 336 MB for 20 files | — |
+| D710 | All of a file's tree is paid for when the file is loaded: also the documents GitLab does not read (20 units per node, as the configuration's) and a tag's arguments (at least 4 units each) | the loader keeps every tree of the run; these cost nothing until a use of the file was looked for: 145 files of 278 KB took 4.9 GB, 9 GB calculated for the largest. Honest cost: a `spec:` header's nodes, some hundred units per component file | drop the trees after loading (V1e-1d's D629 does; a rebase takes that and the charge of its `file_value`) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -1175,12 +1214,16 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
   access or an unpacked archive), the 120 GiB that a chain of 4 095 deltas over a base of 30 MiB copies.
   The include lists of followed files: 152 entries of up to 3.7 KB each (D701), about 85 MB for the 150 files of a run at
   most (calculated), and as much for the wants decided.
-  The model of a hostile followed file (D703): below the unit budget a use, a scope or a merged key may copy a text of
-  hundreds of KB. The budget ends that, but up to 71 bytes per unit are more than D387 reckons with (500 MB for two
-  models): one model peaks at 1.2 GB for `services: [*f, …]` or `image: *f` with a variable in the text, 1.4 GB for jobs
-  that share a `variables:` map with a null value under a long name, 0.9 GB for `rules:variables`, `matrix` and merge keys,
-  0.5 GB for `inherit:` (seen, 400 KB texts). Time: about 30 to 70 s for one file of 0.7 to 0.8 MB that names a base or a
-  variable with a name of hundreds of KB, or literal `services:`, tens of thousands of times (seen, busy machine).
+  The model of a hostile followed file (D703–D710): what is kept per entry, alias, use, binding or file is shared or paid
+  for; a unit stands for at most about 50 bytes on every shape measured, which is still more than D387 reckons with
+  (500 MB for two models holds for the shapes of `tests/budget_memory.rs`). Peaks seen at the default: 0.97 GB for one
+  model (merge keys with a name of 400 KB), 1.3 GB for a whole run (nine files of 278 KB with 95 000 `$` services each),
+  1.1 GB for shared `variables:` whose values cannot be read. `limits.project-units` lowers all of them.
+  Time is not bounded by units where a long name is hashed or compared per entry (security review 4, P3; seen on a busy
+  machine): about 1 minute for one file of 548 KB whose 100 jobs share an `inherit: {variables: [*f, …]}` of 50 000
+  entries with a name of 400 KB; the budget ends it only at about 1 100 jobs, about 12 minutes per file (calculated).
+  An `extends:` or a variable with a name of hundreds of KB, tens of thousands of times: 30 to 70 s per file, four files
+  207 s. Many values replaced by a conditional include, times many jobs: 5 000 × 5 000 take 5 s, quadratic.
 - R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
   request is in flight then; V1e-2b revisits (review N1).
 - R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
