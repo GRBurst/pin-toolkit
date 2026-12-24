@@ -114,7 +114,7 @@ Acceptance:
   serves every tag; `# approved`, `# TODO` stay). `composed_tag_serving_the_held_digest_is_ok` and
   `t26h_alias_comment_on_a_current_pin_is_ok` (both `# latest`) stay **unchanged**. Size ≈ 35.
   files: crates/pin-core/src/oci/decide.rs, crates/pin-toolkit/tests/variables_anyway.rs · verify: TC decide && TA && OPT0 · check: `grep -q 'fn current_pin_with_word_comment_is_ok' crates/pin-core/src/oci/decide.rs` · depends: Fork A
-- [ ] V1e1d.T3: A comment-only plan replaces no digest (D621). `run/pass/stale.rs` `replaced_pin`: skip an edit whose text
+- [x] V1e1d.T3: A comment-only plan replaces no digest (D621). `run/pass/stale.rs` `replaced_pin`: skip an edit whose text
   equals what it replaces. So `held` is `None`: a refused comment-only plan is `skipped (<reason>)`, never `stale pin … kept`;
   a context file's correct pin with a stale label gets no row (`kept` → `None`). RED (`stale.rs` tests):
   `relabel_is_no_stale_pin`, `context_relabel_has_no_row`. Planted: revert → both red. Size ≈ 6.

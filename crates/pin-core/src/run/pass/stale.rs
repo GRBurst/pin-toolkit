@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use crate::files::ProjectFile;
 use crate::moved::short_id;
-use crate::origin::{Failed, Plan, Project, Use};
+use crate::origin::{Failed, Plan, Project, TextEdit, Use};
 use crate::plugin::{Finding, Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
@@ -31,10 +31,13 @@ pub(super) fn stale_pin(held: &str, why: &str) -> Skip {
 }
 
 /// D431: the held digest `plan` replaces in `u`'s value (`sha256:…`, as a
-/// re-pin or a bump writes it), else `None` (a first pin replaces none).
+/// re-pin or a bump writes it), else `None` (a first pin replaces none;
+/// nor does an edit writing what is there, a comment-only plan: its pin is
+/// right, only the label is old, D621).
 pub(super) fn replaced_pin<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
     let text = u.value.as_ref().ok()?.text();
-    let mut old = plan.edits.iter().filter_map(|e| text.get(e.range.clone()));
+    let old = |e: &TextEdit| text.get(e.range.clone()).filter(|o| *o != e.with);
+    let mut old = plan.edits.iter().filter_map(old);
     let held = old.find_map(|o| o.find("sha256:").map(|i| &o[i..]))?;
     Some(held.to_string())
 }
@@ -255,7 +258,7 @@ mod tests {
     use super::super::{UseState, decide};
     use super::*;
     use crate::files::MemFiles;
-    use crate::origin::{FileId, TextEdit};
+    use crate::origin::FileId;
     use crate::plugin::{KindSpec, PluginMeta, ScanError, Source};
     use crate::policy::Location;
     use std::path::Path;
@@ -319,6 +322,16 @@ mod tests {
 
     /// A re-pin of use 0 of `project` (its held digest replaced).
     fn repin(project: &Project<FakeTarget>) -> Plan {
+        writing(project, NEW)
+    }
+
+    /// The comment-only plan of use 0 (D622): its held digest again.
+    fn relabel(project: &Project<FakeTarget>) -> Plan {
+        writing(project, D)
+    }
+
+    /// The plan writing `digest` over the held digest of use 0.
+    fn writing(project: &Project<FakeTarget>, digest: &str) -> Plan {
         let c = match &project.uses[0].value {
             Ok(c) => c.clone(),
             Err(f) => f.seen().cloned().expect("a refused or unseen value"),
@@ -326,7 +339,7 @@ mod tests {
         let at = c.text().find("sha256:").expect("a held digest");
         let edit = TextEdit {
             range: at..at + D.len(),
-            with: NEW.to_string(),
+            with: digest.to_string(),
         };
         Plan {
             edits: vec![edit],
@@ -370,7 +383,17 @@ mod tests {
         ctx: &Ctx,
         files: &dyn ProjectFiles,
     ) -> (Vec<(String, Planned)>, usize) {
-        let plugin = Stale(FakeModel::new(vec![]).plan(0, repin(project)));
+        context_of(project, repin(project), ctx, files).await
+    }
+
+    /// [`context`] with `plan` as use 0's plan.
+    async fn context_of(
+        project: &Project<FakeTarget>,
+        plan: Plan,
+        ctx: &Ctx,
+        files: &dyn ProjectFiles,
+    ) -> (Vec<(String, Planned)>, usize) {
+        let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
         let (env, sel) = (ProjectEnv::default(), sel());
         let (states, parsed) = decide::uses(&plugin, ctx, project, &env, &sel, files).await;
         let sem = Semaphore::new(4);
@@ -379,6 +402,29 @@ mod tests {
     }
 
     use crate::origin::Part;
+
+    /// D621: a plan writing the digest it replaces holds no stale pin (its
+    /// refusal is a plain skip); a re-pin does.
+    #[test]
+    fn relabel_is_no_stale_pin() {
+        let files = ctx_file();
+        let project = stale_use(&files, "ctx.yml", None);
+        let u = &project.uses[0];
+        assert_eq!(held(u, &repin(&project)).as_deref(), Some(D));
+        assert_eq!(held(u, &relabel(&project)), None);
+        assert_eq!(kept(u, relabel(&project)), None);
+    }
+
+    /// D621: a context file's right pin under an old label gets no row:
+    /// the run may not write that file, so exit 1 could not be fixed.
+    #[tokio::test]
+    async fn context_relabel_has_no_row() {
+        let files = ctx_file();
+        let project = stale_use(&files, "ctx.yml", None);
+        let ctx = ctx(&[], &[], false);
+        let (rows, lookups) = context_of(&project, relabel(&project), &ctx, &files).await;
+        assert_eq!((rows.len(), lookups), (0, 1));
+    }
 
     /// D501 (a): a use sited in a followed file gets no lookup and no row,
     /// even for a trusted host.
