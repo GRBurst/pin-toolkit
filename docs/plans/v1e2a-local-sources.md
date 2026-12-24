@@ -426,12 +426,14 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   relative entry), `foreign_child_of_listed_folder_read` (D648), `nested_includes_read_and_noted` (D652, D655; the label
   of a nested include is escaped).
   files: crates/pin-toolkit/tests/local_sources.rs · verify: `cargo test -p pin-toolkit --test local_sources` && OPT0 · check: `grep -q 'fn s21_group_follow' crates/pin-toolkit/tests/local_sources.rs` · depends: T21
-- [ ] V1e2a.T23: Properties (V §10). In `tests/local_sources.rs`: `local_default_no_request` (∀ local fixture of this
+- [x] V1e2a.T23: Properties (V §10). In `tests/local_sources.rs`: `local_default_no_request` (∀ local fixture of this
   file, default variant: no GitLab request; S63 extended), `local_checkouts_bytes_unchanged` (∀ run: every file of every
   checkout read, working tree, index and `.git` refs, hash-equal before and after; also with `--update`),
   `local_group_order_independent` (VD43: ∀ permutations of the group folder's repository names: equal stdout and JSON),
   `p5_group_folder_equals_inside_app` (rows of `app` run from the group folder = run inside `app`, S33's shape). Planted:
-  followed files marked `in_run` (written) → `local_checkouts_bytes_unchanged` red.
+  followed files marked `in_run` (written) → `local_checkouts_bytes_unchanged` red. As built: that plant writes nothing (a
+  pass's edits are written by routed run file only, `run.rs` `file_of`), so it turned `p5_group_folder_equals_inside_app`
+  red instead; `local_checkouts_bytes_unchanged` was seen red with a write to the working tree and one to `.git/index`.
   files: crates/pin-toolkit/tests/local_sources.rs · verify: `cargo test -p pin-toolkit --test local_sources` && OPT0 · check: `grep -q 'fn local_checkouts_bytes_unchanged' crates/pin-toolkit/tests/local_sources.rs` · depends: T22
 - [ ] V1e2a.T24: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): diff `BA..HEAD` against §C–§F, §E. Output
   `$RD/checkpoint-1.md`; fixes `T24a…` (RED first, spot check each), decisions from D667 (D660–D666 are the plan

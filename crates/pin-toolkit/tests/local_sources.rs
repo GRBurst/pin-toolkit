@@ -72,6 +72,8 @@ impl Scene {
         let commit = repo.commit(files);
         repo.remote_ref("main", &commit);
         repo.origin_head("refs/remotes/origin/main");
+        // Never read: it could name other files than the commit.
+        std::fs::write(repo.git_dir().join("index"), "not an index").unwrap();
         (repo, commit)
     }
 
@@ -315,19 +317,19 @@ async fn nested_includes_read_and_noted() {
     }
 }
 
-/// D695 (D513, D653): local reads take slots, so a run without a switch can
-/// reach the limit; an include past it says so, not that a switch is off.
-#[tokio::test]
-async fn limit_reached_by_local_reads_is_the_reason() {
-    let s = Scene::new("limit");
+/// The app of S21 with these includes, line for line.
+fn app(includes: &str) -> String {
+    let image = "registry.example.com/teama/app:$TAG";
+    format!("include:\n{includes}variables:\n  TAG: \"1.0\"\napp:\n  image: {image}\n")
+}
+
+/// A project with 151 includes in two pipelines, all in `lib`.
+fn past_limit(name: &str) -> Scene {
+    let s = Scene::new(name);
     let names: Vec<_> = (1..=151).map(|i| format!("f{i:03}.yml")).collect();
     let tree: Vec<_> = names.iter().map(|n| (n.as_str(), UNUSED)).collect();
     s.checkout("g/lib", "teama/ci-lib", &tree);
     let all: String = names[..150].iter().map(|n| include(n)).collect();
-    let app = |includes: &str| {
-        let image = "registry.example.com/teama/app:$TAG";
-        format!("include:\n{includes}variables:\n  TAG: \"1.0\"\napp:\n  image: {image}\n")
-    };
     let (first, second) = (app(&all), app(&include("f151.yml")));
     let files = [
         (".gitlab-ci.yml", first.as_str()),
@@ -335,7 +337,14 @@ async fn limit_reached_by_local_reads_is_the_reason() {
     ];
     s.project("g/app", "teama/app", &files);
     s.trust_group("");
-    let run = s.run("g/app", &[]).await;
+    s
+}
+
+/// D695 (D513, D653): local reads take slots, so a run without a switch can
+/// reach the limit; an include past it says so, not that a switch is off.
+#[tokio::test]
+async fn limit_reached_by_local_reads_is_the_reason() {
+    let run = past_limit("limit").run("g/app", &[]).await;
     let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
     let warning = "include limit 150 reached: 1 include(s) not read, first teama/ci-lib:f151.yml";
     assert!(stderr.contains(warning), "{stderr}");
@@ -343,4 +352,185 @@ async fn limit_reached_by_local_reads_is_the_reason() {
     assert!(stdout.contains(why), "{stdout}\n{stderr}");
     assert!(!stdout.contains("api-includes = false"), "{stdout}");
     assert_eq!(run.files_api, [""; 0]);
+}
+
+// Properties (V §10).
+
+/// An app whose image is defined in its library only; the library's working
+/// tree is what was committed.
+fn defined_in_library(name: &str) -> Scene {
+    let s = Scene::new(name);
+    let vars = format!("{UNUSED}  IMG: registry.example.com/teama/tool:1.0\n");
+    let text = format!("include:\n{}job:\n  image: $IMG\n", include("vars.yml"));
+    s.project("g/app", "teama/app", &[(".gitlab-ci.yml", &text)]);
+    let (lib, _) = s.checkout("g/lib", "teama/ci-lib", &[("vars.yml", &vars)]);
+    lib.working_file("vars.yml", &vars);
+    s.trust_group("");
+    s
+}
+
+/// S21 with `g/` trusted, so that `lib` is found from inside `app`, too.
+fn s21_trusted(name: &str) -> Scene {
+    let (s, _) = s21(name);
+    s.trust_group("");
+    s
+}
+
+fn s21_foreign(name: &str) -> Scene {
+    Scene {
+        owner: Some(lib_is_foreign),
+        ..s21_trusted(name)
+    }
+}
+
+/// Builds a scene in a folder of this name.
+type Build = fn(&str) -> Scene;
+
+/// Every scene of this file in which the library is found from the group
+/// folder and from inside the app.
+const SCENES: [(&str, Build); 7] = [
+    ("s21", s21_trusted),
+    ("foreign", s21_foreign),
+    ("tilde", |name| mapped(name, "~/src/lib-dir").0),
+    ("relative", |name| mapped(name, "../../src/lib-dir").0),
+    ("nested", |name| nested(name).0),
+    ("defined", defined_in_library),
+    ("limit", past_limit),
+];
+
+const FOLDERS: [&str; 2] = ["g", "g/app"];
+
+/// S63, VD66: in every scene a run without a switch reads the library and
+/// asks nothing of GitLab.
+#[tokio::test]
+async fn local_default_no_request() {
+    for (name, scene) in SCENES {
+        for cwd in FOLDERS {
+            let run = scene(&format!("offline-{name}")).run(cwd, &[]).await;
+            let stderr = &run.out.stderr;
+            assert_ne!(read_notes(&run), "", "{name} in {cwd}: {stderr}");
+            assert_eq!(run.files_api, [""; 0], "{name} in {cwd}");
+        }
+    }
+}
+
+/// The files below `dir`, `.git` included, with their bytes.
+fn bytes(dir: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            bytes(&path, into);
+        } else {
+            let read = std::fs::read(&path).unwrap();
+            into.insert(path, read);
+        }
+    }
+}
+
+/// VD57, V §10 (`group-follow`): whatever a run writes to the app, no
+/// checkout it reads changes: not the working tree, the index, the refs or
+/// the objects, and no file is added.
+#[tokio::test]
+async fn local_checkouts_bytes_unchanged() {
+    let mut app_written = 0;
+    for (name, scene) in SCENES {
+        for cwd in FOLDERS {
+            for flags in [&[][..], &["--update"], &["--update", "--api-includes"]] {
+                let s = scene(&format!("bytes-{name}"));
+                let all = || {
+                    let (mut app, mut rest) = (BTreeMap::new(), BTreeMap::new());
+                    bytes(&s.home.join("g/app"), &mut app);
+                    for dir in ["g", "src"].map(|d| s.home.join(d)) {
+                        if dir.is_dir() {
+                            bytes(&dir, &mut rest);
+                        }
+                    }
+                    rest.retain(|path, _| !app.contains_key(path));
+                    (app, rest)
+                };
+                let (app, checkouts) = all();
+                let run = s.run(cwd, flags).await;
+                assert_ne!(read_notes(&run), "", "{name} in {cwd}");
+                let (app_after, after) = all();
+                assert!(after == checkouts, "{name} in {cwd} with {flags:?}");
+                let is_ref = |p: &PathBuf| p.ends_with(".git/refs/remotes/origin/main");
+                assert!(checkouts.keys().any(is_ref), "{name}");
+                app_written += usize::from(app_after != app);
+            }
+        }
+    }
+    assert!(app_written > 0, "the runs do write");
+}
+
+/// VD43: the names of the repositories in a group folder, and so the order
+/// in which they are found and run, change nothing: equal text and JSON.
+#[tokio::test]
+async fn local_group_order_independent() {
+    // `app` is second of the four.
+    let names = ["a", "lib", "z"];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let next = |project: &str| format!("include:\n  - project: {project}\n    file: x.yml\n");
+    let reader = "read:\n  script:\n    - echo $TAG\n";
+    let trees = [
+        ("teama/ci-lib", next("teama/shared")),
+        ("teama/shared", next("teama/tools")),
+        ("teama/tools", format!("{UNUSED}{reader}")),
+    ];
+    for (cwd, trusted) in [("g", false), ("g/app", true)] {
+        for format in [&[][..], &["--json"]] {
+            let mut seen = Vec::new();
+            for order in orders {
+                let s = Scene::new("order");
+                let text = app(&include("x.yml"));
+                s.project("g/app", "teama/app", &[(".gitlab-ci.yml", &text)]);
+                for ((project, text), at) in trees.iter().zip(order) {
+                    let rel = format!("g/{}", names[at]);
+                    let (repo, _) = s.checkout(&rel, project, &[("x.yml", text)]);
+                    repo.working_file(".gitlab-ci.yml", "check:\n  script: [make]\n");
+                }
+                if trusted {
+                    s.trust_group("");
+                }
+                let run = s.run(cwd, format).await;
+                assert_eq!(run.files_api, [""; 0]);
+                seen.push((read_notes(&run).lines().count(), run.out.stdout));
+            }
+            for (order, got) in orders.iter().zip(&seen) {
+                assert_eq!(got, &seen[0], "{order:?} in {cwd}");
+            }
+            let (reads, stdout) = &seen[0];
+            let why = "$TAG is also used at teama/tools:x.yml:";
+            assert!(*reads == 3 && stdout.contains(why), "{reads}: {stdout}");
+        }
+    }
+}
+
+/// P5 (PT-P5; S33's shape): the app's rows are the same from the group
+/// folder and from inside the app, but for how paths are shown.
+#[tokio::test]
+async fn p5_group_folder_equals_inside_app() {
+    let rows = |json: &str| {
+        let report: serde_json::Value = serde_json::from_str(json).expect("JSON");
+        report["results"].as_array().expect("rows").clone()
+    };
+    for (name, scene) in SCENES {
+        let run = async |cwd| {
+            let run = scene(&format!("p5-{name}")).run(cwd, &["--json"]).await;
+            run.out.stdout
+        };
+        let (group, inside) = (run("g").await, run("g/app").await);
+        assert!(group.contains("\"app/.gitlab-ci.yml"), "{name}: {group}");
+        let group = group.replace("app/.gitlab-ci.yml", ".gitlab-ci.yml");
+        let group = rows(&group.replace("app/second", "second"));
+        assert!(!group.is_empty(), "{name}");
+        let inside = rows(&inside.replace("local copy ../", "local copy "));
+        assert_eq!(group, inside, "{name}");
+    }
 }
