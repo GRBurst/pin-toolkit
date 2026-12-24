@@ -32,9 +32,18 @@ pub const SYMREF_DEPTH: usize = 5;
 pub const HEADER_CAP: u64 = 1 << 20;
 /// The most bytes `packed-refs` may hold (D668): some 250 000 refs.
 pub const PACKED_REFS_CAP: u64 = 16 << 20;
-/// The most bytes of tags, commits and trees decoded in one run to find
-/// files (D697): some 2 s of work, for hundreds of lookups in wide folders.
+/// The most bytes that one run decodes to find files (D697): some 2 s of
+/// work, enough for hundreds of lookups in wide folders. An object costs the
+/// buffer it is decoded in, and [`OBJECT_COST`].
 pub const LOOKUP_CAP: u64 = 1 << 30;
+/// What looking at an object costs before it is decoded, and each delta
+/// before it in its chain: a block read (D696).
+pub const OBJECT_COST: u64 = 4096;
+/// The most deltas in a chain: git writes none longer (D696).
+pub const DELTAS_MAX: u32 = 4095;
+/// The largest buffer `gix` may decode an object in (D696): twice the largest
+/// object of its delta chain, and the deltas.
+pub const DECODE_CAP: u64 = 64 << 20;
 /// The most tag objects peeled to a commit (D663).
 pub const PEEL_DEPTH: usize = 5;
 
@@ -122,11 +131,10 @@ pub struct Repo {
 /// upward search, `dir` itself is never taken for a git dir). Whose it is, is
 /// the caller's to check first (D648). Isolated: only the repository's own
 /// config is read, no include, environment, user or system file. Replace refs
-/// are off, and what is read has the id asked for (D664); an object larger
-/// than [`TREE_CAP`] is not allocated (D663); packs are found by their own
-/// indices only (D699). Before `gix` reads anything, the
-/// `FIXED_FILES` and the alternates are checked, and the config for
-/// [`extensions`].
+/// are off, and what is read has the id asked for (D664); decoding an object
+/// takes at most [`DECODE_CAP`] (D696); packs are found by their own indices
+/// only (D699). Before `gix` reads anything, the `FIXED_FILES` and the
+/// alternates are checked, and the config for [`extensions`].
 #[cfg(feature = "local")]
 pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
     let dirs = match git_dirs(dir, |_| true) {
@@ -152,7 +160,7 @@ pub fn open(dir: &Path) -> Result<Repo, GitReadError> {
             // `gix` opens a pack that this index names without a look at it,
             // which blocks on a FIFO; each pack has an index of its own, too.
             "core.multiPackIndex=false".to_owned(),
-            format!("gitoxide.objects.allocLimit={TREE_CAP}"),
+            format!("gitoxide.objects.allocLimit={DECODE_CAP}"),
         ]);
     let repo = gix::ThreadSafeRepository::open_opts(&dirs.git_dir, options).map_err(|_| OPEN)?;
     let opened = repo.to_thread_local();
@@ -243,7 +251,7 @@ pub fn locate_within(
     }
     let (refname, commit) = r.commit_at(git_ref, used)?;
     let (file, folders) = names(path).ok_or(NO_FILE)?;
-    let objects = r.repo.to_thread_local();
+    let objects = r.objects();
     let found = r.object(&objects, commit, Kind::Commit, used)?;
     let found = found.try_into_commit().map_err(|_| OPEN)?;
     let mut tree = found.tree_id().map_err(|_| OPEN)?.detach();
@@ -255,7 +263,7 @@ pub fn locate_within(
         refname,
         commit: commit.to_string(),
         blob: blob.to_string(),
-        size: r.blob_size(&objects, blob)?,
+        size: r.blob_size(&objects, blob, used)?,
     })
 }
 
@@ -276,9 +284,9 @@ fn names(path: &str) -> Option<(&str, Vec<&str>)> {
 #[cfg(feature = "local")]
 pub fn blob(r: &Repo, l: &Located) -> Result<Arc<str>, GitReadError> {
     let id = ObjectId::from_hex(l.blob.as_bytes()).map_err(|_| OPEN)?;
-    let objects = r.repo.to_thread_local();
-    r.blob_size(&objects, id)?;
-    let blob = genuine(&objects, id)?;
+    let objects = r.objects();
+    r.blob_size(&objects, id, &mut 0)?;
+    let blob = genuine(&objects, id, &mut 0)?;
     let text = std::str::from_utf8(&blob.data);
     text.map(Arc::from).map_err(|_| GitReadError::NotUtf8)
 }
@@ -324,7 +332,7 @@ impl Repo {
             Some(r) if is_ref_name(r) => folders.map(|f| format!("{f}/{r}")).into(),
             Some(_) => return Err(NO_REF),
         };
-        let objects = self.repo.to_thread_local();
+        let objects = self.objects();
         for name in names {
             if let Some(id) = self.ref_id(&name)? {
                 return Ok((name, self.peel(&objects, id, used)?));
@@ -386,7 +394,7 @@ impl Repo {
         used: &mut u64,
     ) -> Result<ObjectId, GitReadError> {
         for _ in 0..=PEEL_DEPTH {
-            let (kind, size) = self.header(objects, id)?;
+            let (kind, size) = self.header(objects, id, used)?;
             match kind {
                 Kind::Commit | Kind::Tag if size > HEADER_CAP => return Err(OPEN),
                 Kind::Commit => return Ok(id),
@@ -419,9 +427,14 @@ impl Repo {
         Ok(entry.oid.to_owned())
     }
 
+    /// A handle for reading objects, each in a buffer of its own.
+    fn objects(&self) -> gix::Repository {
+        self.repo.to_thread_local().without_freelist()
+    }
+
     /// The tag, commit or tree `id`, if it is of this `kind`. Its size is
-    /// checked before it is decoded, and taken from what [`LOOKUP_CAP`] leaves
-    /// (D697).
+    /// checked before it is decoded, also against what is left of
+    /// [`LOOKUP_CAP`] (D697).
     fn object<'r>(
         &self,
         objects: &'r gix::Repository,
@@ -434,7 +447,7 @@ impl Repo {
         } else {
             HEADER_CAP
         };
-        let (found, size) = self.header(objects, id)?;
+        let (found, size) = self.header(objects, id, used)?;
         if found != kind || size > cap {
             return Err(OPEN);
         }
@@ -442,33 +455,59 @@ impl Repo {
             *used = LOOKUP_CAP;
             return Err(SPENT);
         }
-        *used += size;
-        genuine(objects, id)
+        genuine(objects, id, used)
     }
 
     /// The size of the blob `id`, at most [`BLOB_CAP`].
-    fn blob_size(&self, objects: &gix::Repository, id: ObjectId) -> Result<u64, GitReadError> {
-        match self.header(objects, id)? {
+    fn blob_size(
+        &self,
+        objects: &gix::Repository,
+        id: ObjectId,
+        used: &mut u64,
+    ) -> Result<u64, GitReadError> {
+        match self.header(objects, id, used)? {
             (Kind::Blob, size) if size > BLOB_CAP => Err(GitReadError::TooLarge),
             (Kind::Blob, size) => Ok(size),
             _ => Err(OPEN),
         }
     }
 
-    /// The kind and size of the object `id`, which is not decoded.
-    fn header(&self, objects: &gix::Repository, id: ObjectId) -> Result<(Kind, u64), GitReadError> {
+    /// The kind and size of the object `id`, which is not decoded; its delta
+    /// chain is walked, and paid for.
+    fn header(
+        &self,
+        objects: &gix::Repository,
+        id: ObjectId,
+        used: &mut u64,
+    ) -> Result<(Kind, u64), GitReadError> {
         let promisor = self.promisor;
         let header = objects.try_find_header(id).map_err(|_| OPEN)?;
         let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor });
-        header.map(|h| (h.kind(), h.size())).ok_or(lacks)
+        let header = header.ok_or(lacks)?;
+        let deltas = header.num_deltas().unwrap_or_default();
+        let cost = OBJECT_COST * (1 + u64::from(deltas));
+        *used = LOOKUP_CAP.min(*used + cost);
+        if deltas > DELTAS_MAX {
+            return Err(OPEN);
+        }
+        Ok((header.kind(), header.size()))
     }
 }
 
-/// The object `id`, decoded, if its bytes have this id. `gix` does not check
-/// it, and another user can own the objects behind an alternate (D664).
+/// The object `id`, decoded, if its bytes have this id: `gix` does not check
+/// it, and another user can own the objects behind an alternate (D664). Its
+/// buffer is paid for, which a delta base can make much larger than the
+/// object; one that cannot be decoded costs the largest (D696).
 #[cfg(feature = "local")]
-fn genuine(objects: &gix::Repository, id: ObjectId) -> Result<gix::Object<'_>, GitReadError> {
-    let found = objects.find_object(id).map_err(|_| OPEN)?;
+fn genuine<'r>(
+    objects: &'r gix::Repository,
+    id: ObjectId,
+    used: &mut u64,
+) -> Result<gix::Object<'r>, GitReadError> {
+    let found = objects.find_object(id).map_err(|_| OPEN);
+    let buffer = found.as_ref().map(|o| o.data.capacity() as u64);
+    *used = LOOKUP_CAP.min(*used + buffer.unwrap_or(DECODE_CAP));
+    let found = found?;
     let data = gix::objs::Data::new(&found.data, found.kind, id.kind());
     data.verify_checksum(&id).map_err(|_| OPEN)?;
     Ok(found)
@@ -615,7 +654,7 @@ mod tests {
         let config = repo.config_snapshot();
         assert_eq!(config.boolean("core.useReplaceRefs"), Some(false));
         let limit = config.integer("gitoxide.objects.allocLimit");
-        assert_eq!(limit, Some(TREE_CAP as i64));
+        assert_eq!(limit, Some(64 << 20));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1464,6 +1503,26 @@ mod locate_tests {
         }
     }
 
+    /// The same for a pack or an index found in the folder: `gix` takes
+    /// regular files only.
+    #[cfg(unix)]
+    #[test]
+    fn hostile_fifo_pack_without_multi_pack_index() {
+        for ending in ["pack", "idx"] {
+            let f = fixture(&format!("fifo-{ending}"));
+            let c = f.commit(&[(FILE, "a: 1\n")]);
+            f.tag("v1", &c);
+            f.pack("1", &[(&c, None)]);
+            assert!(read_v1(f.root()).is_ok());
+            let file = f.git_dir().join("objects/pack/pack-1");
+            std::fs::remove_file(file.with_extension(ending)).unwrap();
+            if fifo(&file.with_extension(ending)) {
+                assert_eq!(at_in_time(f.root(), "v1"), lacks(false), "{ending}");
+            }
+            cleanup(f);
+        }
+    }
+
     /// The same for a loose object: `gix` takes a regular file only.
     #[cfg(unix)]
     #[test]
@@ -1680,8 +1739,8 @@ mod locate_tests {
         cleanup(f);
     }
 
-    /// D645, VD54: a file over [`BLOB_CAP`] is refused by its header. The
-    /// last one is over the most `gix` would allocate: decoding it fails.
+    /// D645, VD54: a file over [`BLOB_CAP`] is refused by its header, also one
+    /// over the cap of a folder.
     #[test]
     fn locate_blob_cap_by_header() {
         let f = fixture("blob-cap");
@@ -1722,6 +1781,101 @@ mod locate_tests {
         cleanup(f);
     }
 
+    /// Security review 1, L3 (D696): `gix` decodes a packed object in one
+    /// buffer that also holds its delta bases: a file is read whatever git
+    /// packed it next to, and so is the largest folder; with a multi-pack
+    /// index, too (D699).
+    #[test]
+    fn blob_with_large_delta_base() {
+        let f = fixture("large-base");
+        let [blob, base] = [600_000, 5_300_000].map(|n| f.blob("x".repeat(n)));
+        let row = |n: u64| [format!("100644 {n:024}\0").as_bytes(), &[7; 20]].concat();
+        let rows = |from: u64| (from..TREE_CAP / 52).flat_map(row).collect::<Vec<_>>();
+        let [wide, like] = [0, 1].map(|from| f.raw_object("tree", &rows(from)));
+        let tree = f.tree(&[(FILE, Mode::File, &blob), ("wide", Mode::Tree, &wide)]);
+        f.tag("v1", &f.commit_tree(&tree));
+        let packed = [
+            (&*base, None),
+            (&*blob, Some(&*base)),
+            (&*like, None),
+            (&*wide, Some(&*like)),
+        ];
+        let at = f.pack("1", &packed);
+        for _ in 0..2 {
+            assert_eq!(read_v1(f.root()).map(|(_, text)| text.len()), Ok(600_000));
+            assert_eq!(blob_at(&f, "wide/gone"), Err(NO_FILE));
+            let at: Vec<_> = at.iter().map(|(id, offset)| (&**id, *offset)).collect();
+            f.multi_pack_index("pack-1.idx", &at);
+        }
+        cleanup(f);
+    }
+
+    /// D696: what a lookup costs a run is what it makes `gix` do: a block for
+    /// each object and each delta, and the buffer it is decoded in.
+    #[test]
+    fn locate_work_counts_deltas() {
+        let f = fixture("work-deltas");
+        let blob = f.blob("a: 1\n");
+        let row = |n: usize| [format!("100644 {n:024}\0").as_bytes(), &[7; 20]].concat();
+        let base = f.raw_object("tree", &(0..10_000).flat_map(row).collect::<Vec<_>>());
+        let tree = f.tree(&[(FILE, Mode::File, &blob)]);
+        f.tag("v1", &f.commit_tree(&tree));
+        let cost = || {
+            let mut used = 0;
+            let found = locate_within(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
+            assert_eq!(found.map(|l| l.blob), Ok(blob.clone()));
+            used
+        };
+        // The commit, the folder and the file.
+        let loose = cost();
+        assert!((3 * 4096..8 * 4096).contains(&loose), "{loose}");
+        f.pack("1", &[(&base, None), (&tree, Some(&base))]);
+        let packed = cost();
+        assert!(
+            (1_040_000..1_050_000).contains(&(packed - loose)),
+            "{packed}"
+        );
+        cleanup(f);
+    }
+
+    /// D696: an object that cannot be decoded, or is another one, costs a run
+    /// as much as it can have made `gix` do.
+    #[test]
+    fn locate_work_counts_failures() {
+        let f = fixture("work-failures");
+        let trees = ["a", "b"].map(|text| f.tree(&[(FILE, Mode::File, &f.blob(text))]));
+        f.tag("v1", &f.commit_tree(&trees[0]));
+        let cost = || {
+            let mut used = 0;
+            let found = locate_within(&open(f.root()).unwrap(), Some("v1"), FILE, &mut used);
+            assert_eq!(found, Err(OPEN));
+            used
+        };
+        f.forge_object(&trees[0], &trees[1]);
+        assert!(cost() < 5 * OBJECT_COST);
+        f.cut_object(&trees[0]);
+        assert!((DECODE_CAP..DECODE_CAP + 5 * OBJECT_COST).contains(&cost()));
+        cleanup(f);
+    }
+
+    /// D696: a delta chain longer than git writes one is not decoded.
+    #[test]
+    fn hostile_delta_chain() {
+        let f = fixture("chain");
+        let ids: Vec<_> = (0..=4096).map(|n| f.blob(format!("n: {n}\n"))).collect();
+        let bases = std::iter::once(None).chain(ids.iter().map(|id| Some(&**id)));
+        let chain: Vec<_> = ids.iter().map(|id| &**id).zip(bases).collect();
+        let tree = f.tree(&[
+            ("last", Mode::File, &ids[4095]),
+            ("over", Mode::File, &ids[4096]),
+        ]);
+        f.tag("v1", &f.commit_tree(&tree));
+        f.pack("1", &chain);
+        assert_eq!(blob_at(&f, "last").map(|(id, _)| id), Ok(ids[4095].clone()));
+        assert_eq!(blob_at(&f, "over"), Err(OPEN));
+        cleanup(f);
+    }
+
     /// D697: lookups that find nothing cost a run at most [`LOOKUP_CAP`],
     /// each paying for the tags, commits and folders it decodes; then none is
     /// made, also of a file that is there.
@@ -1739,8 +1893,10 @@ mod locate_tests {
         };
         let mut one = 0;
         assert_eq!(find("ci/x/gone", &mut one), Err(NO_FILE));
-        // The entries of `ci/x`: a mode, a name and an id each.
-        assert!((68_000..70_000).contains(&one), "{one}");
+        // The entries of `ci/x`, a mode, a name and an id each, and what
+        // seven looks at an object cost.
+        let objects = one - 7 * OBJECT_COST;
+        assert!((68_000..70_000).contains(&objects), "{one}");
         let mut used = LOOKUP_CAP - 3 * one;
         for (n, want) in [NO_FILE, NO_FILE, NO_FILE, SPENT, SPENT].iter().enumerate() {
             assert_eq!(find(&format!("ci/x/gone{n}"), &mut used), Err(*want), "{n}");
@@ -1749,7 +1905,7 @@ mod locate_tests {
         assert_eq!(find(FILE, &mut used), Err(SPENT));
         assert_eq!(find(FILE, &mut 0), Ok(5));
         // One that does not fit ends the lookups, smaller ones included.
-        let mut used = LOOKUP_CAP - one + 1;
+        let mut used = LOOKUP_CAP - one + 1000;
         assert_eq!(find("ci/x/gone", &mut used), Err(SPENT));
         assert_eq!(find(FILE, &mut used), Err(SPENT));
         cleanup(f);

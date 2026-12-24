@@ -217,6 +217,15 @@ impl Repo {
         fs::remove_file(self.git_dir().join("objects").join(dir).join(file)).unwrap();
     }
 
+    /// Cuts the file of the loose object `id` after its header.
+    pub fn cut_object(&self, id: &str) {
+        let (dir, file) = id.split_at(2);
+        let file = self.git_dir().join("objects").join(dir).join(file);
+        let bytes = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::write(file, &bytes[..bytes.len() - 10]).unwrap();
+    }
+
     /// Puts the loose object `other` in the place of `id`, which it is not.
     pub fn forge_object(&self, id: &str, other: &str) {
         let file = |id: &str| self.git_dir().join("objects").join(&id[..2]).join(&id[2..]);
@@ -224,6 +233,63 @@ impl Repo {
         let _ = fs::remove_file(file(id));
         fs::create_dir_all(file(id).parent().unwrap()).unwrap();
         fs::write(file(id), bytes).unwrap();
+    }
+
+    /// Moves these loose objects to the pack `pack-<name>`: whole, or as the
+    /// delta of a base (`(id, Some(base))`) that is one of them, too. Where
+    /// each is in it, ids in order, for [`Repo::multi_pack_index`].
+    pub fn pack(&self, name: &str, objects: &[(&str, Option<&str>)]) -> Vec<(String, u32)> {
+        let found = |id: &str| self.repo.find_object(object_id(id)).unwrap().detach();
+        let mut pack = b"PACK\0\0\0\x02".to_vec();
+        pack.extend((objects.len() as u32).to_be_bytes());
+        let mut at = Vec::new();
+        for &(id, base) in objects {
+            at.push((id.to_owned(), pack.len() as u32));
+            let object = found(id);
+            let kind = match object.kind {
+                _ if base.is_some() => 7,
+                gix::objs::Kind::Commit => 1,
+                gix::objs::Kind::Tree => 2,
+                gix::objs::Kind::Blob => 3,
+                gix::objs::Kind::Tag => 4,
+            };
+            let bytes = match base {
+                Some(base) => delta(&found(base).data, &object.data),
+                None => object.data,
+            };
+            // The kind and the low bits of the size, then 7 bits a byte.
+            let more = |left: usize| if left > 0 { 0x80 } else { 0 };
+            let mut left = bytes.len() >> 4;
+            pack.push(more(left) | kind << 4 | (bytes.len() & 15) as u8);
+            while left > 0 {
+                pack.push(more(left >> 7) | (left & 127) as u8);
+                left >>= 7;
+            }
+            if let Some(base) = base {
+                pack.extend(object_id(base).as_bytes());
+            }
+            pack.extend(stored(&bytes));
+        }
+        // Checksums are left out here and below: no reader looks at them.
+        pack.extend([0; 20]);
+        at.sort();
+        let first = |id: &str| u8::from_str_radix(&id[..2], 16).unwrap();
+        let below = |n: u8| at.iter().filter(|(id, _)| first(id) <= n).count() as u32;
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255).flat_map(|n| below(n).to_be_bytes()));
+        index.extend(
+            at.iter()
+                .flat_map(|(id, _)| object_id(id).as_bytes().to_vec()),
+        );
+        index.extend(vec![0; 4 * at.len()]);
+        index.extend(at.iter().flat_map(|(_, offset)| offset.to_be_bytes()));
+        index.extend([0; 40]);
+        let folder = self.git_dir().join("objects/pack");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("pack-{name}.pack")), pack).unwrap();
+        fs::write(folder.join(format!("pack-{name}.idx")), index).unwrap();
+        objects.iter().for_each(|(id, _)| self.remove_object(id));
+        at
     }
 
     /// A multi-pack index that finds these `(id, offset)`, ids in order, in
@@ -280,6 +346,53 @@ impl Repo {
     pub fn working_file(&self, path: &str, text: &str) {
         write(&self.root.join(path), text);
     }
+}
+
+/// What makes `to` from `from` in a pack: the start they share, copied, and
+/// the rest, as new bytes.
+fn delta(from: &[u8], to: &[u8]) -> Vec<u8> {
+    let size = |mut n: usize| {
+        let mut bytes = Vec::new();
+        while n > 127 {
+            bytes.push(0x80 | (n & 127) as u8);
+            n >>= 7;
+        }
+        bytes.push(n as u8);
+        bytes
+    };
+    let mut out = [size(from.len()), size(to.len())].concat();
+    let same = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    for start in (0..same).step_by(0xffff) {
+        let len = (same - start).min(0xffff) as u16;
+        // Four bytes of offset, two of length.
+        out.push(0x80 | 0x3f);
+        out.extend((start as u32).to_le_bytes());
+        out.extend(len.to_le_bytes());
+    }
+    for new in to[same..].chunks(127) {
+        out.push(new.len() as u8);
+        out.extend(new);
+    }
+    out
+}
+
+/// `bytes` as a zlib stream that does not compress.
+fn stored(bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    for block in bytes.chunks(0xffff) {
+        let len = block.len() as u16;
+        out.push(0);
+        out.extend([len.to_le_bytes(), (!len).to_le_bytes()].concat());
+        out.extend(block);
+    }
+    out.extend([1, 0, 0, 0xff, 0xff]);
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in bytes {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend((b << 16 | a).to_be_bytes());
+    out
 }
 
 fn object_id(hex: &str) -> gix::ObjectId {
@@ -350,6 +463,43 @@ mod tests {
             }
             assert_eq!(repo.find_blob(at).unwrap().data, text.as_bytes(), "{path}");
         }
+        cleanup(r);
+    }
+
+    /// A packed object is read as the loose one was, whole or as a delta of
+    /// another one, and through a multi-pack index.
+    #[test]
+    fn builder_pack() {
+        let r = scratch("pack");
+        let texts = [
+            "x".repeat(200_000),
+            "x".repeat(70_000) + &"y".repeat(300),
+            "z".into(),
+        ];
+        let ids = texts.each_ref().map(|text| r.blob(text));
+        let commit = r.commit(&[("a", "a")]);
+        let at = r.pack(
+            "1",
+            &[
+                (&ids[0], None),
+                (&ids[1], Some(&ids[0])),
+                (&ids[2], Some(&ids[1])),
+                (&commit, None),
+            ],
+        );
+        let check = || {
+            let repo = reopened(&r.git_dir());
+            for (id, text) in ids.iter().zip(&texts) {
+                assert!(repo.find_blob(object_id(id)).unwrap().data == text.as_bytes());
+            }
+            assert!(repo.find_commit(object_id(&commit)).is_ok());
+            repo.find_header(object_id(&ids[2])).unwrap().num_deltas()
+        };
+        assert_eq!(check(), Some(2));
+        let at: Vec<_> = at.iter().map(|(id, offset)| (&**id, *offset)).collect();
+        r.multi_pack_index("pack-1.idx", &at);
+        fs::remove_file(r.git_dir().join("objects/pack/pack-1.idx")).unwrap();
+        assert_eq!(check(), Some(2));
         cleanup(r);
     }
 
