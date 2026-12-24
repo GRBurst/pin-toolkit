@@ -27,8 +27,8 @@ touched, and a second run reports everything `ok` and writes nothing.
 
 ## Install
 
-No release has been tagged yet: the GHCR image and the tarballs described
-below appear once the owner pushes the first `v*` tag. The Cachix cache is
+Releases are on [GitHub](https://github.com/GRBurst/pin-toolkit/releases), the
+release notes also in [docs/releases](docs/releases). The Cachix cache is
 filled by CI on every push to `main`.
 
 The Nix flake (`github:GRBurst/pin-toolkit`) builds for `x86_64-linux`,
