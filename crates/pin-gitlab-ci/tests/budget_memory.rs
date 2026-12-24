@@ -1037,6 +1037,29 @@ fn aliased_texts_are_not_copied_per_entry() {
     assert_eq!(copied(&rows), []);
 }
 
+/// D709: the values below one top-level key share its name, and the lines of
+/// a file are indexed only while its references are read.
+#[test]
+fn a_files_keys_and_lines_are_kept_once() {
+    let _lock = serial();
+    // The tree holds the key once per value (D558); no more is kept.
+    let keys: String = (0..TIMES).map(|k| format!("k{k}: x,")).collect();
+    let text = format!("? \"{}\"\n: &m {{{keys}}}\n.z: *m\n", "f".repeat(TEXT));
+    let texts = followed_texts(&text, &[]);
+    assert!(texts <= TIMES + MAX_TEXTS, "{texts} texts");
+    // 40 files of 64 KB of line ends: an index takes 16 bytes a line.
+    let files: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            let read = format!("t{i}:\n  a: [x]\nj{i}:\n  b: !reference [t{i}, a]\n");
+            (format!("n{i}.yml"), read + &"\n".repeat(TEXT))
+        })
+        .collect();
+    let more: Vec<(&str, &str)> = files.iter().map(|(f, t)| (&**f, &**t)).collect();
+    let names: Vec<&str> = files.iter().map(|(f, _)| &**f).collect();
+    let texts = followed_texts(&format!("include: [{}]\n", names.join(", ")), &more);
+    assert!(texts <= 4 * MAX_TEXTS, "{texts} texts");
+}
+
 /// D707: a use's reason is cut when the use is kept, not when it is printed.
 #[test]
 fn reasons_of_uses_are_cut() {

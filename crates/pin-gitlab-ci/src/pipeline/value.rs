@@ -45,7 +45,8 @@ pub(crate) struct Scalar {
     pub value: String,
     pub style: Style,
     pub null: bool,
-    pub top: Option<String>,
+    /// Shared by the scalars below that key (D709).
+    pub top: Option<Rc<str>>,
     pub doc: usize,
     pub aliased: bool,
     /// The followed file's label (D550; `None` in a run or context file).
@@ -57,6 +58,24 @@ impl Scalar {
     /// a reason names instead of the scalar's text; `None` elsewhere.
     pub(crate) fn followed_at(&self) -> Option<String> {
         (self.label.as_ref()).map(|l| format!("{l}:{}", self.site.line + 1))
+    }
+}
+
+/// The first mapping key of the scalar met last: as they come in the order of
+/// the file, those below one key share it (D709).
+#[derive(Default)]
+struct Top(Option<Rc<str>>);
+
+impl Top {
+    fn of(&mut self, s: &ScalarRef) -> Option<Rc<str>> {
+        let key = s.path.iter().find_map(|seg| match seg {
+            PathSeg::Key(k) => Some(k.as_str()),
+            _ => None,
+        });
+        if self.0.as_deref() != key {
+            self.0 = key.map(Rc::from);
+        }
+        self.0.clone()
     }
 }
 
@@ -165,6 +184,7 @@ pub(crate) fn file_value_checked(
         file,
         lines: label.as_ref().map(|_| LineIndex::new(text)),
         label,
+        top: Top::default(),
         text,
         doc,
         inside: ends_inside(text, docs),
@@ -194,6 +214,7 @@ pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
             file: FileId(0),
             label: None,
             lines: None,
+            top: Top::default(),
             text,
             doc,
             inside: Vec::new(),
@@ -353,6 +374,7 @@ struct Ctx<'a> {
     /// A followed file's label and line index (D550).
     label: Option<Rc<str>>,
     lines: Option<LineIndex>,
+    top: Top,
     text: &'a str,
     doc: &'a Doc,
     /// Per line: its end lies inside a multi-line token.
@@ -405,7 +427,8 @@ impl Ctx<'_> {
             Tree::Scalar(_) | Tree::Tagged { .. } if self.check => Value::Opaque,
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
-                let mut v = scalar(self.file, self.label.as_ref(), self.text, s, comment_ok);
+                let of = (self.label.as_ref(), self.top.of(s));
+                let mut v = scalar(self.file, of, self.text, s, comment_ok);
                 if let Some(v) = Rc::get_mut(&mut v) {
                     // Built for an alias (`shared`): a copy, not the anchor's own.
                     v.aliased = !self.busy.is_empty();
@@ -571,7 +594,7 @@ pub(crate) fn file_scalars<T>(
 ) -> Vec<(T, Rc<Scalar>)> {
     let inside = ends_inside(text, docs);
     let label = label_of(file, label);
-    let mut out = Vec::new();
+    let (mut out, mut top) = (Vec::new(), Top::default());
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
         for s in root.scalars() {
             if s.span.is_empty() {
@@ -579,7 +602,8 @@ pub(crate) fn file_scalars<T>(
             }
             let Some(t) = select(s) else { continue };
             let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
-            out.push((t, scalar(file, label.as_ref(), text, s, comment_ok)));
+            let of = (label.as_ref(), top.of(s));
+            out.push((t, scalar(file, of, text, s, comment_ok)));
         }
     }
     out
@@ -599,19 +623,15 @@ fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
 }
 
 /// The scalar of one value token (`top` is its first mapping key).
-pub(crate) fn scalar(
+fn scalar(
     file: FileId,
-    label: Option<&Rc<str>>,
+    (label, top): (Option<&Rc<str>>, Option<Rc<str>>),
     text: &str,
     s: &ScalarRef,
     comment_ok: bool,
 ) -> Rc<Scalar> {
     let null =
         s.style == Style::Plain && matches!(s.value.as_str(), "" | "~" | "null" | "Null" | "NULL");
-    let top = s.path.iter().find_map(|seg| match seg {
-        PathSeg::Key(k) => Some(k.clone()),
-        _ => None,
-    });
     Rc::new(Scalar {
         site: Site::new(file, text, s.line, s.span.clone(), &s.value, comment_ok),
         value: s.value.clone(),

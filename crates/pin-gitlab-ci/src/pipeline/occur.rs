@@ -559,7 +559,10 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
         }
     }
     tags.sort_by_key(|t| t.0);
-    let (mut seen, mut claimed, mut lines) = (HashSet::new(), HashSet::new(), HashMap::new());
+    let (mut seen, mut claimed) = (HashSet::new(), HashSet::new());
+    // The line index of the file being read: 16 bytes a line, and the tags
+    // come file by file (D709).
+    let mut lines: Option<(FileId, LineIndex)> = None;
     let mut out = Vec::new();
     for (by, m, mut path, args) in tags {
         let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
@@ -574,7 +577,10 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
         if sites.is_empty() {
             continue;
         }
-        let index = lines.entry(m.id).or_insert_with(|| LineIndex::new(&m.text));
+        let index = match &lines {
+            Some((of, index)) if *of == m.id => index,
+            _ => &lines.insert((m.id, LineIndex::new(&m.text))).1,
+        };
         let (f, l) = (clip(&m.display, TEXT_MAX), index.line_of(by.1) + 1);
         let why = format!("the reference is also read through !reference at {f}:{l}");
         out.extend(sites.into_iter().map(|site| (site, by, why.clone())));
