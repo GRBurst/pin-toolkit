@@ -488,6 +488,25 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
   `locate_work_counts_deltas`, `hostile_delta_chain`; `open_overrides_win` asserts the new limit. The fixture builder
   writes packs.
   files: crates/pin-core/src/{git/read_at,test_support/repo}.rs · depends: T25e
+- [x] V1e2a.T25g: (security review 2, F1; M2 was still open) finding and reading files in local copies has a time limit
+  behind the count of D697 (D700). RED `locate_time_bounded` (a folder object with 5 MB of empty blocks),
+  `ctx_local_time_bounded_per_run`. Changed
+  assertion: `local_miss_texts_as_in_f6` (the text of `Spent`).
+  files: crates/pin-core/src/{git/read_at,follow,run/remote,test_support/repo}.rs · depends: T25f
+- [x] V1e2a.T25h: (F2; M3 was still open) an include entry is built only when it is asked for, and of a followed file the
+  phase gets at most 152 wants; the limit warning then says `at least <n>` (D701). RED `externals_alias_list_bounded`,
+  `externals_followed_list_cut`, `phase_limit_count_of_cut_file`. Changed assertions (the count or its text):
+  `phase_limit_one_warning`, `phase_limit_state_bounded`, `nested_10000_one_warning`.
+  files: crates/pin-gitlab-ci/src/pipeline/{include,external}.rs, crates/pin-core/src/{follow,plugin,run/pass/follow}.rs,
+  README.md, tests · depends: T25g
+- [x] V1e2a.T25i: (F3) an object that cannot be decoded, or is another one, is tried and paid for once (D702). RED
+  `damaged_object_paid_once`.
+  files: crates/pin-core/src/git/read_at.rs · depends: T25h
+- [x] V1e2a.T25j: (F4) `locate_blob_cap_by_header` also checks what the refused lookup costs. Planted: the file is decoded
+  before its size is looked at → red.
+  files: crates/pin-core/src/git/read_at.rs · depends: T25i
+- [x] V1e2a.T25k: (F5) this plan: R9, §J, §F.6, S9, T38's list, D700–D702.
+  files: docs/plans/v1e2a-local-sources.md · depends: T25j
 
 **Fork B** (orchestrator; after T23 and every T24x/T25x fix; disk rule: two lanes at a time, A1 ∥ A2, then A3 ∥ A4;
 the serial target is deleted first): test-only lanes; each owns one new
@@ -617,10 +636,11 @@ test file; repositories are built at run time (no committed fixture folders); he
   version' README.md`); Security (what a local read can read; symlinks; ownership vs git's `safe.directory`, root
   accepted as D182; run repositories are trusted as the run is; git files that are not regular files are refused,
   replace refs ignored, objects checked against their ids; residual: a git file swapped after its check, and the time a
-  planted pack can cost, R9). From checkpoint 1 and security review 1: the source order with two clones of a project in
+  pack can cost, planted or from `git clone`, R9). From checkpoint 1 and security review 1: the source order with two clones of a project in
   nested listed folders (L3, D647 kept: a run over the outer folder reads the clone that is a repository of that run, a run
-  inside the project the clone in the innermost listed folder, so rows can differ); the limits of D696–D698 (1 GiB per
-  run to find files, 64 MiB per object, addresses); in CI without the opt-in `trusted-groups` accepts no foreign checkout
+  inside the project the clone in the innermost listed folder, so rows can differ); the limits of D696–D698 and
+  D700–D702 (per run 1 GiB decoded to find files and 60 s to find and read them, 64 MiB per object, addresses, 151 includes
+  per included file; what a run does at each: `is not searched (…)`, `at least <n>`); in CI without the opt-in `trusted-groups` accepts no foreign checkout
   (T25a); read notes only for a run file's includes (D655 rev. 2). N3: the test doc `not read until V1e-2` in
   `config/global.rs`. RED: `tests/readme_keys.rs`
   `readme_behaviour_changes_v1e2a`; `scripts/check-readme-anchors.sh`.
@@ -754,7 +774,7 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | A1–A4 | `tests/local_refs.rs`, `tests/local_trust.rs`, `tests/local_host.rs`, `tests/local_group.rs` |
 | close | README, `tests/readme_keys.rs`, specs, outline |
 
-### §C Decisions (D640–D659; overflow D660–D669, D695–D699)
+### §C Decisions (D640–D659; overflow D660–D669, D695–D702)
 
 | # | Choice | Rationale | Rejected alternative, why |
 |---|---|---|---|
@@ -790,9 +810,12 @@ address read (`insert_as`, D476) carries the origin host, which is the whole of 
 | D669 | The ref and the file in `<local>` are escaped (`term::escape`) and clipped (`TEXT_MAX`) each, as `<dir>` is. `<local>` is printed only behind `include <label>`; the D650, D648 and D662 texts, which stand alone, name neither. A nested want still gets no note for its reason (D563) | for a nested want both are text of a followed file (VD62); its VD42 label already names project, ref and file, so `<local>` adds no text, but a reason must not carry a control character or an unbounded ref | a text without them for nested wants (a form outside §F.6; the label names them anyway); escaping only in the sinks (JSON and the stored record would hold the raw text, `<dir>` not) |
 | D695 | The pass's files say whether the include limit was reached (`ProjectFiles::limit_reached`), and an include without a record then reads `could not be read (include limit 150 reached)` whatever the switches; amends D483, whose row-82 text for both switches off stays when the limit was not reached | local reads take slots (D653) and need no switch, so a default run can reach the limit; seen in a whole run: `is not read (no local copy; api-includes = false)` for a file that the copy has. The per-file cap (D546) counts as the limit, as in the warning | a record per include past the limit when both switches are off (undoes D546's bound); dropping row 82's text for an unrecorded want (a model built without the phase needs it, `unrecorded_both_off_is_not_read_off`) |
 | D696 | `gix` may decode an object in at most 64 MiB (`DECODE_CAP` = `allocLimit`; `TREE_CAP`, `HEADER_CAP` and `BLOB_CAP` still bound the object itself, by its header). A lookup pays the budget of D697 for what `gix` does: 4 KiB for each look at an object and for each delta below it, then the whole buffer, or 64 MiB when decoding fails. A chain of more than 4 095 deltas is `Unusable(Open)` | the buffer holds the largest object of the delta chain twice, and the deltas: with 8 MiB a file of 600 KB next to one of 5.3 MB in a pack could not be read (security review 1, L3). A higher limit alone would let a small folder with a large base cost 64 MiB of work while the budget counts its size. `git` writes no longer chain | going on to the next source when `blob` fails (D645: a located file ends the route); counting the object's size only |
-| D697 | One budget per run for finding files: 1 GiB decoded (`LOOKUP_CAP`), over all copies. The object that does not fit, and every lookup after it, is `Unusable(Spent)`: `<local>` = `local copy <dir> is not searched (limit of 1 GiB of git folders per run reached)`, then the next source. A count, not a time, so equal runs give equal results; spent, it was some 3 to 5 s, id checks included (D664) | only the 150 reads were bounded, not the misses: 60 nested wide folders and many missing names took 0.85 s per include, hours in all (security review 1, M2); a plain fetch of an included project brings them | a cache of folders (other folders per include avoid it); a time limit (results would differ between runs) |
+| D697 | One budget per run for finding files: 1 GiB decoded (`LOOKUP_CAP`), over all copies. The object that does not fit, and every lookup after it, is `Unusable(Spent)`: `<local>` = `local copy <dir> is not searched (limit of 1 GiB of git folders per run reached)` (D700 adds the time to the text), then the next source. A count, not a time, so equal runs give equal results; spent, it was some 3 to 5 s, id checks included (D664) | only the 150 reads were bounded, not the misses: 60 nested wide folders and many missing names took 0.85 s per include, hours in all (security review 1, M2); a plain fetch of an included project brings them | a cache of folders (other folders per include avoid it); a time limit (results would differ between runs) |
 | D698 | An include's address is limited: host, project and ref 255 bytes each, a file path, a component reference and a URL 1 024. Over it nothing is read, for the reason `its address is too long`, and the label is cut to `NAME_MAX`; run files, too, their own `local:` included. Every note and warning cuts a label to `TEXT_MAX`; the whole one decides what is a repetition | a YAML alias repeats a text of 500 KB for 3 bytes: one followed file took 528 MB, and each line printed the whole name (security review 1, M3). 255 is the limit of `is_ref_name` and of a project path on GitLab | 4 096 for a file (the review's example: four times the memory, and no real path needs it); a limit on the sum only (one long name would push out the others) |
 | D699 | Packs are found by their own `.idx` only (`core.multiPackIndex=false`) | `gix` takes an `.idx` only next to a regular `.pack`, but opens each pack that a multi-pack index names without a look at it, also outside the folder (`../`): a FIFO there blocked a default run (security review 1, L1). `git` keeps the `.idx` of every pack | a check of `pack/*.pack` (misses names with `../`); reading the index ourselves |
+| D700 | Behind the count of D697, a time limit: 60 s per run (`WORK_TIME`) for finding and reading files in local copies together, not the run's wall time, looked at before each object. Past it, lookups are `Unusable(Spent)`, and the text of D697 names both limits: `… is not searched (limit of 1 GiB or 60 s for git folders per run reached)`; a file found but not read is `could not be read (limit of 60 s for git folders per run reached)`, and no other source is asked (D645). Amends D697 | a compressed object may hold any number of empty blocks: a folder with 5 MB of them, which `git push`, `gc` and `clone` carry, cost 0.44 s and 16 KB of the count per lookup, up to 2.5 h in a run (extrapolated; security review 2, F1). `gix` tells the stored size of the last object only, not of its delta bases, so no count sees it. The count takes 3 to 5 s, so only a repository far off its rate reaches the time: other runs give equal results | the time limit alone (equal runs would differ near it); counting stored bytes (misses the bases); a cache of folders (many small deltas on one padded base avoid it) |
+| D701 | An include entry is built, with its copies of the address, only when it is asked for, so the model builds no more than it walks (150). Of a followed file the phase gets the first 152 wants in the order written: the 151 it decides (D546) and one that tells that there are more; entries that stand for no read do not count. When a followed file has more than 151, the limit warning says `at least <n> include(s) not read`. Run files: all. Amends D546's exact count | D698 bounds an address, not the number of them: 90 000 aliases of one name in 265 KB took 336 MB per file, 2.4 GB for eight files of a round (security review 2, F2), and the model as much for eight that include each other. Known: when the 152nd want repeats a decided one and nothing else is past the limit, there is no warning about the rest; the model then says that the limit is reached | counting the rest without building it (exact, but a second walk that must agree with the first in every form of an entry) |
+| D702 | A repository remembers the objects that could not be decoded or have another id: they are `Unusable(Open)` without another attempt or charge. Amends D696 | each lookup below one damaged folder paid 64 MiB: 16 includes of one damaged checkout ended the search in all healthy ones, and the reason named those (security review 2, F3). Left: 16 different damaged folders do the same | not charging a failed decoding (it can cost as much as a good one) |
 
 ### §D Behaviour (README "Behaviour changes (V1e-2a)")
 
@@ -857,7 +880,7 @@ pub struct Located { pub refname: String, pub commit: String /* 40-hex */, pub b
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss { NoCheckout, NoRef, NoFile }          // NotRegular folds into NoFile (D645)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unusable { Reftable, Sha256, LacksObject { promisor: bool }, Open, Spent /* D697 */ }
+pub enum Unusable { Reftable, Sha256, LacksObject { promisor: bool }, Open, Spent /* D697, D700 */ }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitReadError { NotFound(Miss), Unusable(Unusable), TooLarge, NotUtf8 }
 
@@ -1011,10 +1034,14 @@ pub(crate) fn copies(p: &Process, run: &RunCandidates, scan: &GroupScan, group_d
 pub const NO_LOCAL_COPY: &str = "no local copy";
 /// `<local>`: `local copy <dir> has no <ref>` (no ref: `refs/remotes/origin/HEAD`), `… has no file <file> at <ref>`,
 /// `… uses reftable`, `… is a SHA-256 repository`, `… lacks an object (partial clone)`, `… lacks an object`,
-/// `… is owned by another user`, `… cannot be opened`, `… is not searched (limit of 1 GiB of git folders per run
-/// reached)` (D697); `<dir>` = `shown`, or `of sources entry <K> (<layer> config)`.
+/// `… is owned by another user`, `… cannot be opened`, `… is not searched (limit of 1 GiB or 60 s for git folders
+/// per run reached)` (D697, D700); `<dir>` = `shown`, or `of sources entry <K> (<layer> config)`.
 pub enum LocalAt<'a> { Copy(&'a LocalCopy), Entry(&'a SourceEntry) }   // Entry: a `sources` path (D654, D666)
 pub fn local_miss(at: LocalAt, why: LocalWhy) -> String;
+/// D700, a warning: `include <label> could not be read (<READS_SPENT>)`: found in a copy, no time left to read it.
+pub const READS_SPENT: &str = "limit of 60 s for git folders per run reached";
+/// D701: `include limit 150 reached: at least <n> include(s) not read, first <label>`.
+pub fn limit_summary_cut(n: usize, first: &str) -> String;
 /// D662 (verbose): `{local_miss}; it is passed over`, for `Unusable(*)` only.
 pub fn passed_over(at: LocalAt, why: Unusable) -> String;
 /// D650: `sources entry <K> (<layer> config): not a checkout of <K>` (follow) / `…: owned by another user` (trust).
@@ -1063,7 +1090,7 @@ on every run of T22–T23, T26–T36 that reads a followed file.
 | S6 origin check: path = project (and host = include host for (2), (3)) | T1b, T14, T18, T29 | skip the origin or host check | [ ] |
 | S7 file host of a local read = origin host (row 74) | T20, T32 | the include's host | [ ] |
 | S8 hostile repository: isolated open (only `<git_dir>/config` loaded, isolated permissions), nothing executed, includes not followed, replace refs ignored, ref names validated, symref and peel depth, size caps, alternates bounded, no `commondir` in a `.git` dir, objects checked against their ids | T1c, T3, T5, T6, T8, T9, T25e | `Options::default()`; replace refs on; ignore `commondir`; skip the id check | [ ] |
-| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 child probes per folder; one open per directory; git files regular and ≤ 1 MiB before any read (no FIFO hang, no `/dev/zero`), packs by their own index only; tag/commit headers ≤ 1 MiB, trees ≤ 8 MiB, blobs ≤ 1 MiB before decoding; ≤ 64 MiB per decoding, ≤ 1 GiB of it per run to find files; addresses ≤ 255 and 1 024 bytes | T5, T6, T7, T13, T16, T20, T25b, T25c, T25d, T25f | local read without a slot; drop `git_file_ok`; drop the header cap; a budget per lookup; use the multi-pack index | [ ] |
+| S9 bounds: ≤ 150 reads per pass over all routes; ≤ 2 048 child probes per folder; one open per directory; git files regular and ≤ 1 MiB before any read (no FIFO hang, no `/dev/zero`), packs by their own index only; tag/commit headers ≤ 1 MiB, trees ≤ 8 MiB, blobs ≤ 1 MiB before decoding; ≤ 64 MiB per decoding, ≤ 1 GiB of it per run to find files, ≤ 60 s per run to find and read them; addresses ≤ 255 and 1 024 bytes, ≤ 152 of them per followed file | T5, T6, T7, T13, T16, T20, T25b, T25c, T25d, T25f, T25g, T25h, T25i | local read without a slot; drop `git_file_ok`; drop the header cap; a budget per lookup; use the multi-pack index | [ ] |
 | S10 a `sources` path's directory in no output; `<dir>` escaped and clipped | T19, T33 | print the path | [ ] |
 | S11 locally read text guarded in every sink | T33 | locally read files as run files | [ ] |
 | S12 nothing written to a checkout | T20, T23 | write to a checkout's working tree; write to its `.git/index` | [ ] |
@@ -1101,8 +1128,10 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - A real foreign-owned checkout (a second user, or a root-owned one under `sudo`) outside and inside a listed folder.
 - The static binary (`result/bin/pin-toolkit`) run once against a real sibling checkout on a musl-only host (T3's STATIC
   only proves the musl build compiles; T37 runs `--version`).
-- A default run over a real group folder with large repositories: that it stays far from the budget of D697 (`-v` names a
-  copy that is not searched).
+- A default run over a real group folder with large repositories: that it stays far from both limits of a run, 1 GiB
+  (D697) and 60 s (D700; also with a cold cache and on a slow or network disk) (`-v` names a copy that is not searched).
+- That a GitLab server carries a pack with a padded object (security review 2, F1: seen with stock `git` only, `push` with
+  `receive.fsckObjects`, `gc`, `clone`).
 - A real group folder with many (> 2 048) entries: the note and the wall time.
 
 ### §K Risks
@@ -1124,9 +1153,13 @@ stops the lane (a fix task `T24x`/`T25x` is opened by the orchestrator).
 - R8 disk: two targets at a time; STATIC in `/nix/store`.
 - R9 memory: `gix` has no overall memory limit, but `allocLimit` bounds the whole buffer an object is decoded in, delta
   bases included, and it ends circular delta chains; D663's caps bound the objects, D696 the buffer (64 MiB). Residual:
-  the time of a planted pack. A chain of 4 095 deltas over a base of 30 MiB copies some 120 GiB for one object; D697 allows
-  about a dozen such objects when files are looked for, and each of the 150 reads may cost as much. `git fetch` packs what
-  the server sends, whose chains are short (50 by default), so it takes local write access or an unpacked archive.
+  time, and no local write access is needed for it: a folder object with 5 MB of empty blocks comes with a plain
+  `git clone` and cost 0.44 s per lookup (security review 2, F1), and git's default depth of 50 deltas over 31 MiB 0.38 s
+  per read. D700 ends both after 60 s per run. What is left is the one object under way then, which `gix` does not
+  interrupt: about 0.1 s for each MB of its pack that belongs to it (extrapolated), or, only in a planted pack (local write
+  access or an unpacked archive), the 120 GiB that a chain of 4 095 deltas over a base of 30 MiB copies.
+  The include lists of followed files: 152 entries of up to 3.7 KB each (D701), about 85 MB for the 150 files of a run at
+  most (calculated), and as much for the wants decided.
 - R10 `gix` I/O blocks the current-thread runtime (`lib.rs:1094`) during routing and local reads; harmless while no
   request is in flight then; V1e-2b revisits (review N1).
 - R11 V1e-1d also touches `run/pass/follow.rs`; ordering in outline §6 (review L8).
