@@ -52,6 +52,13 @@ pub struct Want {
     pub pos: (FileId, usize),
 }
 
+/// Wants decided per followed file (D546): GitLab expands at most 150
+/// includes per pipeline (the model's `MAX_INCLUDES`), so a followed file's
+/// later wants are only counted as not read at the limit. Its list of wants
+/// may end after one more (D701). Run files are the project's own, metered
+/// with its model.
+pub const MAX_WANTS_PER_FILE: usize = 151;
+
 /// What `Plugin::externals` walks (D506).
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
@@ -784,6 +791,13 @@ pub(crate) fn include_line(label: &str, text: &str) -> String {
 pub fn limit_summary(n: usize, first: &str) -> String {
     let first = clip(first, TEXT_MAX);
     format!("{LIMIT}: {n} include(s) not read, first {first}")
+}
+
+/// D701: [`limit_summary`] when a followed file can have more includes than
+/// were counted.
+pub fn limit_summary_cut(n: usize, first: &str) -> String {
+    let first = clip(first, TEXT_MAX);
+    format!("{LIMIT}: at least {n} include(s) not read, first {first}")
 }
 
 /// D505: the one warning for the dropped `follow` warnings.
@@ -2478,6 +2492,10 @@ mod tests {
         assert_eq!(
             limit_summary(3, "project:a/b:x.yml"),
             "include limit 150 reached: 3 include(s) not read, first project:a/b:x.yml"
+        );
+        assert_eq!(
+            limit_summary_cut(3, "project:a/b:x.yml"),
+            "include limit 150 reached: at least 3 include(s) not read, first project:a/b:x.yml"
         );
         assert_eq!(
             catalog_version("~latest"),

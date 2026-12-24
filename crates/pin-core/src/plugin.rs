@@ -447,7 +447,10 @@ pub trait Plugin: PluginMeta {
         None
     }
     /// The external includes to read (D506): `Scope::Run` walks the run
-    /// files' includes, `Scope::Followed(ids)` only those followed files.
+    /// files' includes, `Scope::Followed(ids)` only those followed files, of
+    /// each at least the first
+    /// [`MAX_WANTS_PER_FILE`](crate::follow::MAX_WANTS_PER_FILE) and one more
+    /// (D701).
     fn externals(
         &self,
         _files: &dyn ProjectFiles,

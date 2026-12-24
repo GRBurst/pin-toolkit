@@ -354,8 +354,10 @@ async fn nested_10000_one_warning() {
     assert_no_marker(&run);
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     assert_eq!(seen.api.len(), 150, "{}", seen.api.len());
-    // The first 149 entries are read; 9 851 are not, the first is n00150.
-    assert_eq!(warnings(&run), [summary(9851, "teama/ci-lib:n00150.yml")]);
+    // The first 149 entries are read, the first that is not is n00150; no
+    // entry after the 152nd is counted (D701).
+    let told = summary(3, "teama/ci-lib:n00150.yml").replace("3 include", "at least 3 include");
+    assert_eq!(warnings(&run), [told]);
 }
 
 /// VD43, D462: one file named by several includes — twice in the run file

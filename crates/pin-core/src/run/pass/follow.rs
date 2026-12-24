@@ -8,9 +8,9 @@ use tokio::sync::Semaphore;
 
 use crate::files::Followed;
 use crate::follow::{
-    Admitted, External, LIMIT, LocalCopy, MOVED, NO_LOCAL_COPY, NotRead, PROJECT_MOVED, Pass,
-    Routed, S40_TAIL, Scope, SourceEntry, Via, Want, admit_as, entry_failed, limit_summary,
-    not_used, read_local, relocal, route, same_copy, same_source,
+    Admitted, External, LIMIT, LocalCopy, MAX_WANTS_PER_FILE, MOVED, NO_LOCAL_COPY, NotRead,
+    PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope, SourceEntry, Via, Want, admit_as, entry_failed,
+    limit_summary, limit_summary_cut, not_used, read_local, relocal, route, same_copy, same_source,
 };
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
@@ -24,11 +24,8 @@ use crate::yaml::{self, MAX_PATH_BYTES, PATHS_TOO_LARGE};
 /// stay within `1 + MAX_REQUESTS` (D506).
 const MAX_REQUESTS: usize = 150;
 
-/// Wants decided per followed file (D546): GitLab expands at most 150
-/// includes per pipeline (the model's `MAX_INCLUDES`), so a followed
-/// file's later wants are only counted as not read at the limit. Run files
-/// are the project's own, metered with its model.
-const MAX_WANTS_PER_FILE: usize = MAX_REQUESTS + 1;
+// Those a followed file's includes can be read with, and one (D546).
+const _: () = assert!(MAX_WANTS_PER_FILE == MAX_REQUESTS + 1);
 
 /// How each followed file was read (D477), and the local copy it was read
 /// from, with the `sources` entry that names it, if one does (D652).
@@ -82,6 +79,7 @@ pub(super) async fn phase<'a, P: Plugin>(
             let n = per_file.entry(w.pos.0).or_insert(0usize);
             *n += 1;
             if w.in_followed_file && *n > MAX_WANTS_PER_FILE {
+                dropped.cut = true;
                 over.push((w.label, w.alternatives, w.in_followed_file));
                 continue;
             }
@@ -93,7 +91,7 @@ pub(super) async fn phase<'a, P: Plugin>(
             }
         }
         // A followed file's wants past the cap: counted once each, unless
-        // decided.
+        // decided; it can have more (D701).
         for key in over.into_iter().filter(|k| !decided.contains(k)) {
             dropped.note(&key.0);
         }
@@ -247,7 +245,12 @@ pub(super) async fn phase<'a, P: Plugin>(
     }
     if let Some(first) = &limited.first {
         f.set_limit_reached();
-        ctx.warn_follow(limit_summary(limited.count, first));
+        let summary = if limited.cut {
+            limit_summary_cut
+        } else {
+            limit_summary
+        };
+        ctx.warn_follow(summary(limited.count, first));
     }
     ctx.flush_follow_overflow();
     f
@@ -378,6 +381,8 @@ fn run_paths_left(_: &dyn ProjectFiles) -> usize {
 struct Limited {
     count: usize,
     first: Option<String>,
+    /// A followed file can have more than were counted (D701).
+    cut: bool,
 }
 
 impl Limited {
@@ -389,6 +394,7 @@ impl Limited {
     /// Adds `later`'s count; its first label only if this has none.
     fn absorb(&mut self, later: Limited) {
         self.count += later.count;
+        self.cut |= later.cut;
         if self.first.is_none() {
             self.first = later.first;
         }
@@ -478,7 +484,9 @@ mod tests {
     use super::*;
     use crate::diag::{Diagnostics, WarnClass};
     use crate::files::MemFiles;
-    use crate::follow::{External, Refusal, S40_TAIL, Want, limit_summary, overflow_summary};
+    use crate::follow::{
+        External, Refusal, S40_TAIL, Want, limit_summary, limit_summary_cut, overflow_summary,
+    };
     use crate::origin::FileId;
     use crate::run::pass::fake::FakeModel;
     use crate::run::pass::steps;
@@ -1007,7 +1015,7 @@ mod tests {
         assert_eq!(requested(&server).await.len(), 150);
         assert_eq!(f.count(), 150, "only a count past the limit (D546)");
         let first = label("n00149.yml");
-        assert_eq!(warnings(&diag), [limit_summary(9_851, &first)]);
+        assert_eq!(warnings(&diag), [limit_summary_cut(9_851, &first)]);
     }
 
     /// T29c (checkpoint M1, D546): past the limit the phase keeps a count
@@ -1033,7 +1041,30 @@ mod tests {
         assert_eq!(f.count(), 150, "x.yml and the 149 read");
         assert_eq!(rec(&f, &ext("n00149.yml")), None);
         let first = label("n00149.yml");
-        assert_eq!(warnings(&diag), [limit_summary(9_851, &first)]);
+        assert_eq!(warnings(&diag), [limit_summary_cut(9_851, &first)]);
+    }
+
+    /// D701: a plugin ends a followed file's list after 152 wants: the count
+    /// is exact only of a file with fewer.
+    #[tokio::test]
+    async fn phase_limit_count_of_cut_file() {
+        let first = label("n149.yml");
+        for (n, told) in [
+            (151, limit_summary(2, &first)),
+            (152, limit_summary_cut(3, &first)),
+        ] {
+            let nested: String = (0..n).map(|i| format!("include: n{i:03}.yml\n")).collect();
+            let server = serve(move |f| match f {
+                "x.yml" => ok(nested.clone()),
+                _ => ok("a: 1\n"),
+            })
+            .await;
+            let diag = Arc::default();
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            run(&fake, &ctx, &env(), &files).await;
+            assert_eq!(warnings(&diag), [told], "{n}");
+        }
     }
 
     /// D504: only requests take slots; an address whose read is already

@@ -1044,7 +1044,8 @@ control them arrive in this version. What a run prints changes:
 - **Limits.** At most 150 included files are requested per project and plugin
   pass, in include order. Each include past that is `could not be read
   (include limit 150 reached)`, and one warning says `include limit 150 reached: <n> include(s)
-  not read, first <label>`. At most 50 distinct `follow` warnings are printed;
+  not read, first <label>`, with `at least <n>` when an included file has more
+  than 151 includes: the rest are not counted. At most 50 distinct `follow` warnings are printed;
   the rest end with `<n> more follow warning(s) not shown; each skipped use
   names its include`.
 - **Names in followed text.** A variable used in a followed file that nothing

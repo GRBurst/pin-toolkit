@@ -1331,6 +1331,61 @@ fn externals_long_address_refused() {
 }
 
 #[test]
+fn externals_alias_list_bounded() {
+    // Security review 2, F2 (D701): one name aliased into a long list takes
+    // no memory per alias, in one followed file and in several of a round.
+    let text = |i: usize| {
+        let name = "f".repeat(1020);
+        let list = "*f,".repeat(90_000);
+        format!("# {i}\n.f: &f \"{name}\"\ninclude:\n  project: x/y\n  file: [{list}]\n")
+    };
+    let base = MemFiles::new().run(".gitlab-ci.yml", "job: {}\n");
+    for n in [1, 4] {
+        let mut files = Followed::new(&base);
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let file = project(&format!("b{i}.yml"), None);
+            ids.push(files.insert(file, false, "b", Ok(text(i).into())));
+        }
+        let wants = GitlabCi.externals(&files, &env(), Scope::Followed(&ids));
+        assert!(held(&wants) < n << 20, "{n}: {} bytes", held(&wants));
+        for id in ids {
+            // More than the phase decides, so that it says that some are cut.
+            let of = wants.iter().filter(|w| w.pos.0 == id).count();
+            assert_eq!(of, 152, "{n}");
+        }
+    }
+}
+
+#[test]
+fn externals_followed_list_cut() {
+    // D701: of a followed file the first 152 includes that stand for a read,
+    // whatever list holds them: the phase counts them, and must see that there
+    // are more than it decides. Of a run file all.
+    let names: Vec<_> = (0..200).map(|i| format!("f{i:03}.yml")).collect();
+    let list = names.join(", ");
+    let (head, tail) = (names[..100].join(", "), names[100..].join(", "));
+    for text in [
+        format!("include: {{project: a/b, file: [{list}]}}\n"),
+        format!(
+            "include: [{{project: a/b, file: [{head}]}}, null, {{project: a/b, file: [{tail}]}}]\n"
+        ),
+        // Entries of no valid form are no includes.
+        format!("include: [{{}}, {{ref: x}}, {{project: a/b, file: [{list}]}}]\n"),
+    ] {
+        let labels = |wants: Vec<Want>| -> Vec<_> {
+            let all = wants.into_iter();
+            all.map(|w| w.label.replace("a/b:", "")).collect()
+        };
+        let run = format!("{text}variables:\n  TAG: \"1\"\n");
+        let run = wants_of(&MemFiles::new().run(".gitlab-ci.yml", &run));
+        assert_eq!(labels(run), names, "{text}");
+        let (_, followed) = nested(project("build.yml", None), &text);
+        assert_eq!(labels(followed), names[..152], "{text}");
+    }
+}
+
+#[test]
 fn externals_address_limits() {
     // D698: a host, project or ref of 255 bytes and a file of 1024 are read,
     // one byte more is refused; the label of a refused one is cut.
