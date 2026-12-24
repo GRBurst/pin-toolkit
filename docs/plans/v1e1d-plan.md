@@ -96,7 +96,7 @@ Acceptance:
 
 ### Lane R — the tag comment (`.worktrees/v1e1d-r`; ∥ M; T2–T13; legs R1 T2–T7, R2 T8–T13)
 
-- [ ] V1e1d.T2: A stale version comment is corrected (D620, D622; §F.1; S71). `oci/decide.rs` `plan_image_recorded`. Let
+- [x] V1e1d.T2: A stale version comment is corrected (D620, D622; §F.1; S71). `oci/decide.rs` `plan_image_recorded`. Let
   *wrong(w)* = the record `w ≠ tag`, both are tag tokens, `w` is a version word (starts with a digit, or `v` and a digit) and
   `repo:w` exists today. Arm `Current`: *wrong* → `Pinned`: the held digest again and the comment `tag`, with D622's reason.
   Arm `Repin`: *wrong* → the comment `tag` too (else the next run's `Current` arm would fail `--check` again). RED

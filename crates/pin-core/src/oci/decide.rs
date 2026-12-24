@@ -298,8 +298,10 @@ pub async fn plan_image(ctx: &Ctx, r: &ImageRef, d: &Decision, composed: &str) -
 /// tag the digest was taken for: `repo:<recorded>` serves the held digest
 /// today and the composed tag does not (D427, T26h), and the composed tag,
 /// the comment it writes, is one tag token (D78, T26e); else the moved-tag
-/// guard decides, writing no comment (a composed tag already serving the
-/// held digest is `ok`). The check proves the record serves the digest
+/// guard decides, and a comment naming another version of the image is
+/// corrected with the digest (D620); a composed tag already serving the
+/// held digest is `ok`, or `pinned` with the same digest when its comment
+/// names such a version (D622). The check proves the record serves the digest
 /// today, not that the digest was taken for it (T26g, residual risk: a
 /// hand-written alias comment re-pins as a fresh pin of the composed tag).
 /// An equal record leaves the guard to decide; `--accept-moved` then
@@ -313,17 +315,28 @@ pub async fn plan_image_recorded(
 ) -> Plan {
     let tag = r.effective_tag();
     let recorded = recorded.filter(|w| tag_ok(w));
-    if let (Some(held), Some(w)) = (r.digest.as_deref(), recorded.filter(|w| *w != tag))
-        && tag_ok(tag)
+    // Under `off` nothing is looked up (D208, R5).
+    let on = d.style != Style::Off;
+    let differs = recorded.filter(|w| on && *w != tag && tag_ok(tag));
+    if let (Some(held), Some(w)) = (r.digest.as_deref(), differs)
         && !taken_for(ctx, r, tag, held).await
         && taken_for(ctx, r, w, held).await
     {
         return plan_bumped(ctx, r, d, composed).await;
     }
+    // D620: the record names another version than the pin; any other word
+    // may be a note.
+    let wrong = async || match differs.filter(|w| version_word(w)) {
+        Some(w) => digest_at(ctx, r, w).await.map(|_| w),
+        None => None,
+    };
     let accepted = recorded == Some(tag) && ctx.moved.spec().accept;
     let len = composed.len();
     match decide_image(ctx, r, d).await {
-        Ok(ImageDecision::Current) => Plan::new(Status::Ok),
+        Ok(ImageDecision::Current) => match (wrong().await, r.digest.as_deref()) {
+            (Some(w), Some(held)) => relabelled(composed, w, tag, held),
+            _ => Plan::new(Status::Ok),
+        },
         Ok(ImageDecision::Pin { digest }) => edited(Status::Pinned, len..len, format!("@{digest}")),
         Ok(ImageDecision::Repin {
             digest,
@@ -333,7 +346,7 @@ pub async fn plan_image_recorded(
             Some(at) => Plan {
                 reason: Some(Skip::new(ReasonClass::Moved, reason)),
                 notice,
-                comment: accepted.then(|| tag.to_string()),
+                comment: (accepted || wrong().await.is_some()).then(|| tag.to_string()),
                 ..edited(Status::Pinned, at + 1..len, digest)
             },
             None => internal(NO_SEPARATOR),
@@ -350,12 +363,38 @@ pub async fn plan_image_recorded(
 /// D427: `held` is the digest of `r`'s repository at tag `w` today (one
 /// more request, on a differing record only); an error is no.
 async fn taken_for(ctx: &Ctx, r: &ImageRef, w: &str, held: &str) -> bool {
+    digest_at(ctx, r, w).await.as_deref() == Some(held)
+}
+
+/// The digest `r`'s repository serves at tag `w` today; an error is none.
+async fn digest_at(ctx: &Ctx, r: &ImageRef, w: &str) -> Option<String> {
     let recorded = ImageRef {
         tag: Some(w.to_string()),
         digest: None,
         ..r.clone()
     };
-    ctx.oci_digest(&recorded).await.is_ok_and(|d| d == held)
+    ctx.oci_digest(&recorded).await.ok()
+}
+
+/// D620: `w` reads as a version (`1.0`, `v2`), not as a word.
+fn version_word(w: &str) -> bool {
+    let w = w.strip_prefix('v').unwrap_or(w);
+    w.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// D620, D622: the pin of `composed` is right but its comment names `old`:
+/// the digest `held` is written again with the comment `tag`, and the row
+/// says so (old and new token are equal).
+fn relabelled(composed: &str, old: &str, tag: &str, held: &str) -> Plan {
+    let Some(at) = composed.rfind('@') else {
+        return internal(NO_SEPARATOR);
+    };
+    let text = format!("tag comment {old} corrected to {tag}, same digest");
+    Plan {
+        comment: Some(tag.to_string()),
+        reason: Some(Skip::new(ReasonClass::Policy, text)),
+        ..edited(Status::Pinned, at + 1..composed.len(), held.to_string())
+    }
 }
 
 /// S62 (D420): the pin `r` holds the digest of the tag it records, not of
@@ -417,7 +456,7 @@ fn tag_start(value: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::path::Path;
 
     use wiremock::matchers::{method, path, query_param};
@@ -840,25 +879,163 @@ mod tests {
         }
     }
 
+    // ---- a stale version comment (D620, D622; S71) ----
+
+    /// The relabel of `value` (composed tag `2.4.1`, which serves the held
+    /// `D1`) from the record `old`: the held digest again, the comment the
+    /// composed tag, the row naming both.
+    fn assert_relabelled(plan: &Plan, value: &str, old: &str) {
+        assert_eq!(plan.status, Status::Pinned, "{old}: {:?}", plan.reason);
+        let range = value.len() - D1.len()..value.len();
+        let with = D1.to_string();
+        assert_eq!(plan.edits, [TextEdit { range, with }], "{old}");
+        assert_eq!(plan.comment.as_deref(), Some("2.4.1"), "{old}");
+        let text = format!("tag comment {old} corrected to 2.4.1, same digest");
+        assert_eq!(plan.reason, Some(Skip::new(ReasonClass::Policy, text)));
+        assert_eq!(plan.notice, Notice::Plain, "{old}");
+    }
+
+    /// S71 (D620): the held digest is the composed tag's, the comment names
+    /// another version of the image (`2.4.2`, another digest): corrected
+    /// under `warn` and `block`.
+    #[tokio::test]
+    async fn current_pin_with_other_version_comment_is_relabelled() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4.2", 200, Some(D2)).await;
+        let value = format!("ghcr.io/org/app:2.4.1@{D1}");
+        for ctx in [ctx(&s), ctx(&s).with_moved(blocking(false))] {
+            let plan = recorded_plan(&ctx, &value, Some("2.4.2")).await;
+            assert_relabelled(&plan, &value, "2.4.2");
+        }
+    }
+
+    /// S71 (D620): the comment names another version that serves the held
+    /// digest too (a retag `2.4` → `2.4.1`): corrected, so a later bump of
+    /// `2.4` cannot raise a false alarm.
+    #[tokio::test]
+    async fn current_pin_with_retag_comment_is_relabelled() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4", 200, Some(D1)).await;
+        let value = format!("ghcr.io/org/app:2.4.1@{D1}");
+        let plan = recorded_plan(&ctx(&s), &value, Some("2.4")).await;
+        assert_relabelled(&plan, &value, "2.4");
+    }
+
+    /// D620 (H5): the digest moved and the comment names another version
+    /// (neither `2.4.2` nor `2.5.0` serves the held one): the re-pin
+    /// writes the right comment at once, with the move's reason and notice
+    /// as without a record, so the next run has nothing to correct.
+    #[tokio::test]
+    async fn moved_repin_corrects_the_comment() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4.2", 200, Some(D2)).await;
+        let value = format!("ghcr.io/org/app:2.5.0@{}", moved());
+        let with = |action, accept| {
+            MovedPolicy::compile(MovedSpec {
+                image_exact: action,
+                accept,
+                ..MovedSpec::for_tests()
+            })
+            .expect("no rules")
+        };
+        for (action, accept) in [
+            (MoveAction::Warn, false),
+            (MoveAction::Quiet, false),
+            (MoveAction::Block, true),
+        ] {
+            let ctx = ctx(&s).with_moved(with(action, accept));
+            let plan = recorded_plan(&ctx, &value, Some("2.4.2")).await;
+            assert_eq!(plan.comment.as_deref(), Some("2.5.0"), "{action:?}");
+            let bare = recorded_plan(&ctx, &value, None).await;
+            assert_eq!(plan.status, Status::Pinned, "{action:?}");
+            assert_eq!(
+                plan,
+                Plan {
+                    comment: plan.comment.clone(),
+                    ..bare
+                }
+            );
+            let next = apply(&value, &plan);
+            let again = recorded_plan(&ctx, &next, plan.comment.as_deref()).await;
+            assert_eq!(again, Plan::new(Status::Ok), "{action:?}");
+        }
+    }
+
+    /// D620: a word that is no version may be a note, also when it is a
+    /// tag of the image (`latest` serves the held digest, `stable`
+    /// another): `ok`, and no request asks for the word.
+    #[tokio::test]
+    async fn current_pin_with_word_comment_is_ok() {
+        let s = server_recorded().await;
+        head(&s, "org/app:stable", 200, Some(D2)).await;
+        let value = format!("ghcr.io/org/app:2.4.1@{D1}");
+        for w in ["latest", "stable", "approved", "v", "vlatest"] {
+            let plan = recorded_plan(&ctx(&s), &value, Some(w)).await;
+            assert_eq!(plan, Plan::new(Status::Ok), "{w}");
+        }
+        let asked = s.received_requests().await.expect("recording is on");
+        let paths: BTreeSet<&str> = asked.iter().map(|r| r.url.path()).collect();
+        assert_eq!(paths, BTreeSet::from(["/v2/org/app/manifests/2.4.1"]));
+    }
+
+    /// D620: a version the repository does not serve is not known to be a
+    /// wrong record: `ok`.
+    #[tokio::test]
+    async fn current_pin_with_unknown_version_is_ok() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4.9", 404, None).await;
+        let value = format!("ghcr.io/org/app:2.4.1@{D1}");
+        let plan = recorded_plan(&ctx(&s), &value, Some("2.4.9")).await;
+        assert_eq!(plan, Plan::new(Status::Ok));
+    }
+
+    /// D620 (R5): `style = off` decides first: no request, no relabel, for
+    /// a stale version comment on a right and on a moved pin.
+    #[tokio::test]
+    async fn off_decision_never_relabels() {
+        let s = server_recorded().await;
+        head(&s, "org/app:2.4.2", 200, Some(D2)).await;
+        let d = decision(Style::Off, UpdatePolicy::for_tests());
+        for tag in ["2.4.1", "2.5.0"] {
+            let value = format!("ghcr.io/org/app:{tag}@{D1}");
+            let r = ImageRef::parse(&value).unwrap();
+            let plan = plan_image_recorded(&ctx(&s), &r, &d, &value, Some("2.4.2")).await;
+            let off = Skip::new(ReasonClass::Off, format!("pinning off by {OFF_RULE}"));
+            assert_eq!(plan, Plan::skipped(off), "{tag}");
+        }
+        let asked = s.received_requests().await.expect("recording is on");
+        assert_eq!(asked.len(), 0, "{asked:?}");
+    }
+
     /// D427 (checkpoint 3 H1): a differing record whose tag does not serve
     /// the held digest today (`approved`: 404; `2.4.2`: another digest) is
-    /// user text: the guard's verdict as without the record, under `warn`
-    /// and `block`; an accepted move writes no comment over it.
+    /// no bump: the guard's verdict as without the record, under `warn`
+    /// and `block`. D620: a re-pin corrects the version `2.4.2`; the word
+    /// is user text, kept also by an accepted move.
     #[tokio::test]
     async fn recorded_tag_unverified_keeps_moved_verdict() {
         let s = server_recorded().await;
         head(&s, "org/app:2.4.2", 200, Some(D2)).await;
         let value = bumped();
-        for w in ["approved", "2.4.2"] {
+        for (w, corrected) in [("approved", None), ("2.4.2", Some("2.5.0"))] {
             for ctx in [ctx(&s), ctx(&s).with_moved(blocking(false))] {
                 let plan = recorded_plan(&ctx, &value, Some(w)).await;
-                assert_eq!(plan, recorded_plan(&ctx, &value, None).await, "{w}");
+                let bare = recorded_plan(&ctx, &value, None).await;
+                let comment = corrected.filter(|_| bare.status == Status::Pinned);
+                assert_eq!(plan.comment.as_deref(), comment, "{w}");
+                assert_eq!(
+                    plan,
+                    Plan {
+                        comment: plan.comment.clone(),
+                        ..bare
+                    }
+                );
                 assert_eq!(plan.reason.map(|r| r.class), Some(ReasonClass::Moved));
             }
             let ctx = ctx(&s).with_moved(blocking(true));
             let plan = recorded_plan(&ctx, &value, Some(w)).await;
             assert_eq!(plan.status, Status::Pinned, "{w}: {:?}", plan.reason);
-            assert_eq!(plan.comment, None, "{w}");
+            assert_eq!(plan.comment.as_deref(), corrected, "{w}");
         }
     }
 }

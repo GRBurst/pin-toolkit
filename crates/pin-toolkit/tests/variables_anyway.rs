@@ -666,13 +666,18 @@ fn classes(out: &Output) -> Vec<(String, String)> {
 /// pin that is not the tag its digest was taken for (`repo:<word>` does
 /// not serve the held digest) is no record: under `block` the moved
 /// verdict (exit 1, nothing written), as without the comment; with
-/// `--accept-moved` the digest is re-pinned and the user's comment kept.
-/// `--no-variables`: nothing written, nothing pinned.
+/// `--accept-moved` the digest is re-pinned and the user's word kept, but
+/// a version that is a tag of the image (the stub serves every tag) is
+/// corrected (D620). `--no-variables`: nothing written, nothing pinned.
 #[test]
 fn t26a_foreign_word_keeps_moved_verdict() {
     let old = digest_of(&format!("{H}/app:2.3.0"));
     let new = digest_of(&format!("{H}/app:2.4.1"));
-    for word in ["approved", "2.4.1.3", "TODO"] {
+    for (word, kept) in [
+        ("approved", "approved"),
+        ("2.4.1.3", "2.4.1"),
+        ("TODO", "TODO"),
+    ] {
         let text =
             format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{old}  # {word}\n");
         let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
@@ -692,7 +697,9 @@ fn t26a_foreign_word_keeps_moved_verdict() {
         }
         let (out, after) = run_json(&files, &[], &["--accept-moved"]);
         assert_eq!(out.code, 0, "{word}: {}{}", out.stdout, out.stderr);
-        assert_eq!(after[CI], text.replace(&old, &new), "{word}");
+        let want = text.replace(&old, &new);
+        let want = want.replace(&format!("  # {word}"), &format!("  # {kept}"));
+        assert_eq!(after[CI], want, "{word}");
     }
 }
 
