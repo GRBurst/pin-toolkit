@@ -255,7 +255,7 @@ Every task is a refactor: the before/after evidence is PARITY and `spend_table`,
   RED: `small_map_has_no_index`, property `map_equals_model` (∀ random insert/remove/get sequences up to 20 keys: equal to an
   ordered model, crossing the threshold both ways). Planted: do not shift positions on `remove` → the property red. Size ≈ 40.
   files: crates/pin-gitlab-ci/src/pipeline/value.rs · verify: TG value && TG '' && OPT0 · check: `grep -q 'fn map_equals_model' crates/pin-gitlab-ci/src/pipeline/value.rs` · depends: T19
-- [ ] V1e1d.T21: `Scalar.top` is shared (D632) and the final numbers. `top: Option<Rc<str>>`, one `Rc` per top-level key of a file
+- [x] V1e1d.T21: `Scalar.top` is shared (D632) and the final numbers. `top: Option<Rc<str>>`, one `Rc` per top-level key of a file
   (`Ctx` and `file_scalars` keep the last one). RED: `scalars_of_one_job_share_top`. Then every MEM row of T0 again into
   `$RD/memory.md` (before/after); follow-heavy realistic ≤ **14 ×** or **stop and report** with the massif split; only
   `FOLLOW_HEAP`/`FOLLOW_RSS` follow the measurement (+ 15 %), `TARGET_BYTES`/`TARGET_RSS` stay; the comments with byte figures in `budget.rs` and

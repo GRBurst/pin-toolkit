@@ -21,13 +21,14 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
 // The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`): a unit
 // stands for at most 55 heap bytes on every hostile shape at its cap. What
-// sets each weight (release, counting allocator):
-// - a parsed node keeps about 600 bytes (a flow sequence of 2-byte items),
-//   (20 units: 30 B/unit): `NODE_UNITS`;
-// - a map entry keeps about 300 bytes (key, value and index) and a merge
-//   charges it five times: `KEY_UNITS` 2 → 10 units, 30 B/unit;
-// - a 4 KB key keeps about 3.3 KB: one unit per `KEY_BYTES_PER_UNIT` bytes,
-//   20 B/unit;
+// each weight stands for (release, counting allocator, two models at the
+// default cap; V1e-1d made the model lighter and kept the weights, D633):
+// - a parsed node keeps about 260 bytes (a flow sequence of 2-byte items),
+//   (20 units: 13 B/unit): `NODE_UNITS`;
+// - a merge charges a map entry five times (`KEY_UNITS` 2 → 10 units); a unit
+//   of the merge shapes (`flat`, `extends`) stands for about 13 B;
+// - a 4 KB key is kept once, whatever copies it (D631), and each copy still
+//   spends one unit per `KEY_BYTES_PER_UNIT` bytes: `longkeys` peaks at 4 MB;
 // - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
 //   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
 
@@ -64,7 +65,8 @@ pub(crate) fn node_units() -> usize {
 /// T43; T30 M1). The worst density is a node per two bytes, 10 units a byte;
 /// the reserve takes 9, so that GitLab's 2 MiB fits the default (18.9 M of
 /// 19.5 M) and a flow sequence of 2-byte items (the densest text) is refused
-/// only between 1.95 and 2.17 MB, where it keeps ≤ 450 MB of heap.
+/// only between 1.95 and 2.17 MB, where one model peaks near 560 MB of heap
+/// (`hostile_2mb_file_stays_bounded`).
 pub(crate) fn file_units(bytes: usize) -> usize {
     RESERVE_UNITS_PER_BYTE.saturating_mul(bytes)
 }
@@ -84,9 +86,9 @@ pub(crate) fn copy_units(bytes: usize) -> usize {
 /// The units of one recorded occurrence whose `what` is `bytes` long (T26
 /// M1): about 365 bytes across two models plus about 2.6 per byte of `what`
 /// (the occurrence and its key each keep it; the harness's `occdense` and
-/// `occlong`), so it costs no more per unit than the worst shape (fanout,
-/// 23.5 B/unit for two models; by this estimate about 25 at worst, at 15
-/// bytes; measured 21–24): occurrences mixed into any shape stay within the
+/// `occlong`). They are the most expensive units (19–23 B/unit for two
+/// models at the default cap; `fanout` 16), by this estimate about 25 at
+/// worst, at 15 bytes: occurrences mixed into any shape stay within the
 /// target.
 pub(crate) fn occ_units(bytes: usize) -> usize {
     OCC_UNITS + 2 * (1 + bytes / OCC_WHAT_BYTES_PER_UNIT)

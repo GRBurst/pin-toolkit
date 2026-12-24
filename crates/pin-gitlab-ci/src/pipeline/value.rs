@@ -45,7 +45,7 @@ pub(crate) struct Scalar {
     pub value: String,
     pub style: Style,
     pub null: bool,
-    pub top: Option<String>,
+    pub top: Option<Rc<str>>,
     pub doc: usize,
     pub aliased: bool,
     /// The followed file's label (D550; `None` in a run or context file).
@@ -196,6 +196,7 @@ pub(crate) fn file_value_checked(
         depth: 0,
         too_deep: None,
         check: false,
+        top: None,
     };
     let v = doc.root.as_ref().map(|t| {
         let (v, height) = cx.value(t);
@@ -225,6 +226,7 @@ pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
             depth: 0,
             too_deep: None,
             check: true,
+            top: None,
         };
         doc.root.as_ref().map(|t| cx.value(t));
         cx.too_deep
@@ -380,6 +382,8 @@ struct Ctx<'a> {
     /// a merge is still told from its value's kind, so every height, and
     /// `too_deep`, is the full build's.
     check: bool,
+    /// The `top` of the last scalar built (D632).
+    top: Option<Rc<str>>,
 }
 
 impl Ctx<'_> {
@@ -399,7 +403,8 @@ impl Ctx<'_> {
             Tree::Scalar(_) | Tree::Tagged { .. } if self.check => Value::Opaque,
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
-                let mut v = scalar(self.file, self.label.as_ref(), self.text, s, comment_ok);
+                let label = self.label.as_ref();
+                let mut v = scalar(self.file, label, self.text, s, comment_ok, &mut self.top);
                 if let Some(v) = Rc::get_mut(&mut v) {
                     // Built for an alias (`anchor`): a copy, not the anchor's own.
                     v.aliased = !self.busy.is_empty();
@@ -557,7 +562,7 @@ pub(crate) fn file_scalars<T>(
 ) -> Vec<(T, Rc<Scalar>)> {
     let inside = ends_inside(text, docs);
     let label = label_of(file, label);
-    let mut out = Vec::new();
+    let (mut out, mut top) = (Vec::new(), None);
     for root in docs.iter().filter_map(|d| d.root.as_ref()) {
         for s in root.scalars() {
             if s.span.is_empty() {
@@ -565,7 +570,8 @@ pub(crate) fn file_scalars<T>(
             }
             let Some(t) = select(s) else { continue };
             let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
-            out.push((t, scalar(file, label.as_ref(), text, s, comment_ok)));
+            let s = scalar(file, label.as_ref(), text, s, comment_ok, &mut top);
+            out.push((t, s));
         }
     }
     out
@@ -584,26 +590,36 @@ fn ends_inside(text: &str, docs: &[Doc]) -> Vec<bool> {
     LineIndex::new(text).ends_inside(tokens)
 }
 
-/// The scalar of one value token (`top` is its first mapping key).
+/// The first mapping key of a token's path. `last` is the previous token's:
+/// a run of tokens under one key holds one text (D632).
+fn top_of(s: &ScalarRef, last: &mut Option<Rc<str>>) -> Option<Rc<str>> {
+    let key = s.path.iter().find_map(|seg| match seg {
+        PathSeg::Key(k) => Some(k.as_str()),
+        _ => None,
+    })?;
+    if last.as_deref() != Some(key) {
+        *last = Some(Rc::from(key));
+    }
+    last.clone()
+}
+
+/// The scalar of one value token (`top` is its first mapping key, [`top_of`]).
 pub(crate) fn scalar(
     file: FileId,
     label: Option<&Rc<str>>,
     text: &str,
     s: &ScalarRef,
     comment_ok: bool,
+    last: &mut Option<Rc<str>>,
 ) -> Rc<Scalar> {
     let null =
         s.style == Style::Plain && matches!(s.value.as_str(), "" | "~" | "null" | "Null" | "NULL");
-    let top = s.path.iter().find_map(|seg| match seg {
-        PathSeg::Key(k) => Some(k.clone()),
-        _ => None,
-    });
     Rc::new(Scalar {
         site: Site::new(file, text, s.line, s.span.clone(), &s.value, comment_ok),
         value: s.value.clone(),
         style: s.style,
         null,
-        top,
+        top: top_of(s, last),
         doc: s.doc,
         aliased: false,
         label: label.cloned(),
@@ -703,6 +719,25 @@ mod tests {
         assert_eq!(s.site.verbatim, Some(span.start + 1..span.end - 1));
         assert_eq!(s.value, "x");
         assert_eq!(s.top.as_deref(), Some("a"));
+    }
+
+    /// D632: the scalars under one top-level key hold one `top` text, in the
+    /// merged tree and among a file's selected scalars.
+    #[test]
+    fn scalars_of_one_job_share_top() {
+        let top = |s: &Scalar| s.top.as_deref().expect("top").as_ptr();
+        let text = "j:\n  image: a\n  variables:\n    V: b\nk:\n  image: c\n";
+        let m = parse_map(text);
+        let job = scalar_at(&m, &["j", "image"]);
+        assert_eq!(top(job), top(scalar_at(&m, &["j", "variables", "V"])));
+        assert_eq!(scalar_at(&m, &["k", "image"]).top.as_deref(), Some("k"));
+        let docs = pin_core::yaml::tree(text).unwrap();
+        let picked = file_scalars(FileId(0), "", text, &docs, |_| Some(()));
+        let of_j: Vec<_> = (picked.iter().map(|(_, s)| s))
+            .filter(|s| s.top.as_deref() == Some("j"))
+            .collect();
+        assert!(of_j.len() > 1, "{of_j:?}");
+        assert!(of_j.iter().all(|s| top(s) == top(of_j[0])));
     }
 
     #[test]

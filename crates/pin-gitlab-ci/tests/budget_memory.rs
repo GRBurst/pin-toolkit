@@ -832,7 +832,7 @@ fn extends_heavy_2mb_single_file_fits() {
 /// (9 units per byte) and exceeds the budget afterwards (1 M nodes are 21 M
 /// units). Its one model peaks at 560 MB of heap, about 520 MB at the old
 /// reserve of 10 units per byte (1.95 MB): the §G.4 `flowseq` shape splits
-/// the same nodes over four files and peaks at 398 MB, so the 500 MB target
+/// the same nodes over four files and peaks at 249 MB, so the 500 MB target
 /// does not cover this single file (§L, B.T34).
 #[test]
 #[ignore = "release"]
@@ -1243,7 +1243,7 @@ fn print_cost(name: &str, n: usize, at_90: bool, c: &Cost) {
 
 /// Peak RSS of the pass (D408, M4 (c)).
 const TARGET_RSS: usize = 700_000_000;
-/// The 2 MiB flow file: one model keeps about 560 MB heap and 715 MB RSS
+/// The 2 MiB flow file: one model keeps about 560 MB heap and 695 MB RSS
 /// (T30 residual (1)); D408 accepts 600 MB and 750 MB for this row only.
 const FLOW_HEAP: usize = 600_000_000;
 const FLOW_RSS: usize = 750_000_000;
@@ -1319,7 +1319,8 @@ fn pass_peak_memory_large_config() {
 /// The dense services file (T26 N4, D408 residual): one row per `$` target
 /// past the cap was already there before the pass (main e76b3ff: 12.9 GB
 /// RSS, 539 s), and the 1.4 M rows alone are ~400 MB; a regression bound at
-/// the measured peak + ~10 % (2 992 MB heap, 2 337 MB VmHWM, V1d2b.T34).
+/// the measured peak + ~10 % (2 992 MB heap, 2 337 MB VmHWM, V1d2b.T34;
+/// 3 132 MB and 2 526 MB before and after V1e-1d).
 const DENSE_HEAP: usize = 3_300_000_000;
 const DENSE_RSS: usize = 2_600_000_000;
 
@@ -1344,15 +1345,15 @@ fn pass_peak_memory_dense_services_file() {
 const FOLLOWED_FILES: usize = 150;
 const FOLLOWED_FILE_BYTES: usize = 64 << 10;
 /// The plan's bound (V1e1a.T42): heap peak within 10 × the followed bytes.
-/// Measured 13.4 × after V1e-1d T18 (131 MB heap, 169 MB VmHWM; 22.3 ×
-/// while every file kept its YAML tree, D565). The peak is one model's: the
-/// first is dropped to its uses before the second is built. It holds each
-/// followed file's `Value` (6.5 ×), the merged pipeline's copies and the job
-/// scopes (~5.4 ×), as for every shape of this file. The assertion is the
-/// regression bound at the measurement + 15 %; the plan's 10 × needs more
-/// (D565).
-const FOLLOW_HEAP: usize = 150_700_000;
-const FOLLOW_RSS: usize = 194_800_000;
+/// Measured 10.7 × after V1e-1d (105 MB heap, 129 MB VmHWM; 22.3 × while
+/// every file kept its YAML tree, D565, and 13.4 × while every copy of a map
+/// held its own keys, D631). The peak is one model's: the first is dropped to
+/// its uses before the second is built. It holds each followed file's
+/// `Value`, the merged pipeline's copies and the job scopes, as for every
+/// shape of this file. The assertion is the regression bound at the
+/// measurement + 15 %; the plan's 10 × needs more (D565).
+const FOLLOW_HEAP: usize = 120_300_000;
+const FOLLOW_RSS: usize = 148_300_000;
 
 /// The two bodies of a followed file, both about 64 KiB: `Realistic` is
 /// what a shared template looks like (jobs of ~700 bytes: image, variables,
