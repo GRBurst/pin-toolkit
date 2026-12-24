@@ -10,11 +10,22 @@ use crate::net::tls::Tls;
 use crate::net::{NetConfig, Trace, backoff, retry_after};
 
 tokio::task_local! {
-    /// The last redirect target the policy followed during the current
-    /// [`execute`] (F3 review L2): a transport error after a followed
-    /// redirect belongs to that hop, while reqwest's error keeps the
-    /// request URL.
-    static HOP: RefCell<Option<reqwest::Url>>;
+    /// What the redirect policy decided during the current [`execute`].
+    static HOPS: RefCell<Hops>;
+}
+
+/// The redirects of one [`execute`].
+#[derive(Default)]
+struct Hops {
+    /// The last redirect target that was followed (F3 review L2): a
+    /// transport error after a followed redirect belongs to that hop,
+    /// while the error keeps the request URL.
+    last: Option<reqwest::Url>,
+    /// A hop to another origin, to be made by [`execute`] without the
+    /// request's credentials (D761).
+    leave: Option<reqwest::Url>,
+    /// The number of URLs requested up to the last `leave`.
+    before: usize,
 }
 
 /// Which redirects a client follows. No client follows https -> http or
@@ -23,9 +34,8 @@ tokio::task_local! {
 pub(crate) enum Redirects {
     /// Registry client for bodiless requests (manifest HEAD/GET, tags/list,
     /// Hub API GET): same origin, or cross-origin for 301–303, 307 and 308
-    /// (registry.k8s.io answers with a cross-origin 307). reqwest strips
-    /// `Authorization` on a host or port change; a 307/308 keeps the
-    /// method and body, so a request with a body never uses this client.
+    /// (registry.k8s.io answers with a cross-origin 307). [`execute`] makes
+    /// the cross-origin hop, without credentials or body (D761).
     #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Registry,
     /// GitLab client: same origin only (its custom token headers would
@@ -34,9 +44,9 @@ pub(crate) enum Redirects {
     #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // only GitLab uses it
     SameOrigin,
     /// Token endpoint (the token GET; M4b's refresh-token POST): same
-    /// origin, or cross-origin for 301–303 only. tower-http turns a POST
-    /// into a bodiless GET on 301/302 and every method but HEAD on 303; a
-    /// cross-origin 307/308 would re-send the body and is not followed.
+    /// origin, or cross-origin for 301–303 only, as a GET without
+    /// credentials or body ([`execute`], D761); a cross-origin 307/308 asks
+    /// for the body again and is not followed.
     #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Token,
     /// Remote reads (P §9.11, VD76): no redirect at all, not even to the
@@ -190,19 +200,39 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
 /// (`keys::DEFAULT_HTTP_TIMEOUT_SECS`), the redirect policy of `kind`, no
 /// `Referer` on a followed redirect, the run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
 /// [`Redirects::Never`] uses reqwest's `Policy::none()`: a 3xx is returned.
+///
+/// The client itself never leaves the request's origin (D761): reqwest
+/// copies the **original** headers onto every hop and drops `Authorization`
+/// only on a hop whose host differs from the one before, so on A -> B -> B
+/// the second B request would carry it again. The policy stops there and
+/// [`execute`] goes on without credentials.
 pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, String> {
     let redirect = match kind {
         Redirects::Never => reqwest::redirect::Policy::none(),
         _ => reqwest::redirect::Policy::custom(move |a| {
-            let prev = a.previous().last().cloned();
-            match prev {
-                Some(p) if follow(kind, &p, a.url(), a.status().as_u16(), a.previous().len()) => {
-                    // Outside `execute` (no scope) there is no line to name it in.
-                    let _ = HOP.try_with(|hop| hop.replace(Some(a.url().clone())));
-                    a.follow()
+            let decide = |hops: &mut Hops| {
+                let Some(prev) = a.previous().last() else {
+                    return false;
+                };
+                let next = a.url();
+                let count = hops.before + a.previous().len();
+                if !follow(kind, prev, next, a.status().as_u16(), count) {
+                    return false;
                 }
-                _ => a.stop(),
-            }
+                hops.last = Some(next.clone());
+                if same_origin(prev, next) || same_host_upgrade(prev, next) {
+                    return true;
+                }
+                hops.before = count;
+                hops.leave = Some(next.clone());
+                false
+            };
+            // Outside `execute` (no scope) nobody makes the `leave` hop: the
+            // redirect is the answer.
+            let go_on = HOPS
+                .try_with(|hops| decide(&mut hops.borrow_mut()))
+                .unwrap_or_else(|_| decide(&mut Hops::default()));
+            if go_on { a.follow() } else { a.stop() }
         }),
     };
     reqwest::Client::builder()
@@ -340,6 +370,39 @@ impl Net {
     }
 }
 
+/// `request` and its redirects. The client follows those that stay on the
+/// origin; one that leaves it is a new request here, which has no header of
+/// the old one but `Accept`, and no body, so no later hop, back to the first
+/// origin included, can carry the credentials again (D761). All of them
+/// share the request's timeout.
+async fn follow_all(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+) -> reqwest::Result<reqwest::Response> {
+    let start = tokio::time::Instant::now();
+    let url = request.url().clone();
+    let timeout = request.timeout().copied();
+    let accept = request.headers().get(reqwest::header::ACCEPT).cloned();
+    let method = match *request.method() {
+        reqwest::Method::HEAD => reqwest::Method::HEAD,
+        _ => reqwest::Method::GET,
+    };
+    let mut result = client.execute(request).await;
+    while let Some(next) = HOPS.with(|hops| hops.borrow_mut().leave.take()) {
+        let mut request = reqwest::Request::new(method.clone(), next);
+        if let Some(accept) = &accept {
+            (request.headers_mut()).insert(reqwest::header::ACCEPT, accept.clone());
+        }
+        *request.timeout_mut() = timeout.map(|t| t.saturating_sub(start.elapsed()));
+        result = client.execute(request).await;
+    }
+    // The error names the request, not a hop's URL (it may be signed).
+    result.map_err(|e| match e.url() {
+        Some(_) => e.with_url(url),
+        None => e,
+    })
+}
+
 /// One attempt with its `http …` debug line (design §5). A transport
 /// error's text has no URL (the returned error keeps it); when a followed
 /// redirect failed, the line ends with ` (at {hop})`, the failing hop's
@@ -351,10 +414,10 @@ async fn execute(
     trace: &Trace,
     http: &dyn Fn() -> String,
 ) -> reqwest::Result<reqwest::Response> {
-    let (result, hop) = HOP
-        .scope(RefCell::new(None), async {
-            let result = client.execute(request).await;
-            (result, HOP.with(RefCell::take))
+    let (result, hop) = HOPS
+        .scope(RefCell::default(), async {
+            let result = follow_all(client, request).await;
+            (result, HOPS.with(RefCell::take).last)
         })
         .await;
     let resp = match result {
@@ -924,13 +987,108 @@ mod tests {
             .expect(1)
             .mount(&b)
             .await;
-        let resp = client(Redirects::Registry)
-            .unwrap()
-            .get(format!("{}/x?n=1000&last=z", a.uri()))
-            .send()
+        let c = client(Redirects::Registry).unwrap();
+        let resp = Net::default()
+            .send(c.get(format!("{}/x?n=1000&last=z", a.uri())))
             .await
             .unwrap();
         assert_eq!(resp.status(), 200);
+    }
+
+    /// `/r{i}` on `servers[i % 2]` redirects to `/r{i + 1}` on the other
+    /// server, up to `/r11`, which answers 200.
+    async fn ping_pong(servers: &[wiremock::MockServer; 2], delay: Duration) {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, ResponseTemplate};
+        for i in 0..12 {
+            let answer = if i == 11 {
+                ResponseTemplate::new(200)
+            } else {
+                ResponseTemplate::new(302).insert_header(
+                    "location",
+                    format!("{}/r{}", servers[(i + 1) % 2].uri(), i + 1),
+                )
+            };
+            Mock::given(path(format!("/r{i}")))
+                .respond_with(answer.set_delay(delay))
+                .mount(&servers[i % 2])
+                .await;
+        }
+    }
+
+    async fn two_servers() -> [wiremock::MockServer; 2] {
+        [
+            wiremock::MockServer::start().await,
+            wiremock::MockServer::start().await,
+        ]
+    }
+
+    /// D761: the limit of 10 counts every hop of a chain that changes the
+    /// origin each time.
+    #[tokio::test]
+    async fn ten_redirects_across_origins_not_eleven() {
+        let s = two_servers().await;
+        ping_pong(&s, Duration::ZERO).await;
+        let c = client(Redirects::Registry).unwrap();
+        let net = Net::default();
+        let ten = net.send(c.get(format!("{}/r1", s[1].uri()))).await.unwrap();
+        assert_eq!(ten.status(), 200);
+        let eleven = net.send(c.get(format!("{}/r0", s[0].uri()))).await.unwrap();
+        assert_eq!(eleven.status(), 302);
+        assert_eq!(eleven.url().path(), "/r10");
+        assert!(
+            refused_redirect(Redirects::Registry, &eleven)
+                .ends_with("refused (more than 10 redirects)")
+        );
+    }
+
+    /// D761, D111: one timeout covers the whole chain, not each hop.
+    #[tokio::test]
+    async fn one_timeout_for_a_chain_across_origins() {
+        let s = two_servers().await;
+        ping_pong(&s, Duration::from_millis(200)).await;
+        let c = client(Redirects::Registry).unwrap();
+        let net = Net::new(NetConfig {
+            timeout: Duration::from_millis(1000),
+            ..NetConfig::default()
+        });
+        let got = net.send(c.get(format!("{}/r1", s[1].uri()))).await;
+        assert!(got.is_err_and(|e| e.is_timeout()));
+    }
+
+    /// D761: a failed hop on another origin is reported under the request
+    /// URL; the target (it may be a signed URL) is not in the error.
+    #[tokio::test]
+    async fn failed_hop_keeps_the_request_url() {
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let a = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", "http://127.0.0.1:1/blob?sig=SECRET-VALUE"),
+            )
+            .mount(&a)
+            .await;
+        let c = client(Redirects::Registry).unwrap();
+        let url = format!("{}/x", a.uri());
+        let e = Net::default().send(c.get(&url)).await.unwrap_err();
+        assert_eq!(e.url().map(|u| u.as_str()), Some(url.as_str()));
+        assert!(!transport_error(&e).contains("SECRET"));
+    }
+
+    /// D761: a request sent without [`Net::send`] never leaves its origin:
+    /// nothing would drop its credentials for good.
+    #[tokio::test]
+    async fn client_alone_never_leaves_the_origin() {
+        let s = two_servers().await;
+        ping_pong(&s, Duration::ZERO).await;
+        for kind in [Redirects::Registry, Redirects::Token] {
+            let c = client(kind).unwrap();
+            let resp = c.get(format!("{}/r1", s[1].uri())).send().await.unwrap();
+            assert_eq!((resp.status().as_u16(), resp.url().path()), (302, "/r1"));
+        }
+        assert!(s[0].received_requests().await.unwrap().is_empty());
     }
 
     /// H2/H1: the token client never re-sends a body (M4b's refresh-token
