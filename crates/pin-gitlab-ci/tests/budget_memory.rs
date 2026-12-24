@@ -1249,6 +1249,20 @@ fn uses_cost_at_most_55_bytes_per_unit() {
     assert_eq!(dear("build.yml", &rows), []);
 }
 
+/// D707: two models that spend nearly all their units on uses are within the
+/// 500 MB of D387 together: each keeps at most 12 bytes per unit.
+#[test]
+fn two_models_of_uses_fit_the_target() {
+    let _lock = serial();
+    let services = "\"$A\",".repeat(500);
+    let jobs: String = (0..500)
+        .map(|j| format!("j{j}: {{extends: .t}}\n"))
+        .collect();
+    let text = format!("variables: {{A: x}}\n.t: {{script: [x], services: [{services}]}}\n{jobs}");
+    let (peak, over) = followed_peak(("build.yml", &text), &[], LOW_CAP);
+    assert!(over && peak <= 12 * LOW_CAP, "{} B/unit", peak / LOW_CAP);
+}
+
 /// D706: a definition keeps where it is written, cut as a printer cuts it.
 #[test]
 fn definitions_do_not_copy_their_job_name() {

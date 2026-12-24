@@ -19,7 +19,7 @@ use pin_core::yaml::{Doc, Tree};
 /// weights below: two models alive together (the post-check) peak at 500 MB on
 /// the shapes of the table in `tests/budget_memory.rs`, but shapes found later
 /// keep up to about 55 bytes per unit, 1.1 GB for one model at the default
-/// (measured: 970 MB for one model, 1.26 GB for a whole run).
+/// (measured: 970 MB for one model, 1.1 GB for a whole run).
 pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
 // The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`). The aim is
@@ -33,6 +33,8 @@ pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 //   charges it five times: `KEY_UNITS` 2 → 10 units, 30 B/unit;
 // - a 4 KB key keeps about 3.3 KB: one unit per `KEY_BYTES_PER_UNIT` bytes,
 //   20 B/unit;
+// - a use keeps about 2 KB across two models, whatever its texts are, 32
+//   B/unit: `USE_UNITS` (D707);
 // - the 2 MB extends-heavy config (12 000 jobs) needs 12.4 M units, 64 % of
 //   the default (`extends_heavy_2mb_fits_with_headroom` allows 80 %).
 
@@ -52,7 +54,7 @@ const COPY_BYTES_PER_UNIT: usize = 24;
 
 /// The units of one use beyond what it copies, and of one part of its value
 /// ([`use_units`], [`part_units`]).
-const USE_UNITS: usize = 24;
+const USE_UNITS: usize = 64;
 const PART_UNITS: usize = 2;
 
 /// The units of one occurrence beyond its copies (`occ_units`).
