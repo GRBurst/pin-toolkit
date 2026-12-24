@@ -14,7 +14,7 @@ use crate::text::LineIndex;
 use super::line_record::{Line, LinePlace, Lines, Said, Slot, Unit, after};
 use super::merge::{in_file, token_after};
 use super::site_edit::{NO_COMMENT, ONE_TAG};
-use super::{GroupPlan, Routed, site_edit, stale};
+use super::{GroupPlan, Routed, guard, site_edit, stale};
 
 /// Step 6 (D398; §F.12): one `Routed` per resolved group; `plans` holds
 /// `(group index, the representative's plan)`. A plan that writes is
@@ -238,8 +238,18 @@ impl<P: Plugin> Settle<'_, P> {
         out: &[Commented],
         of_use: &[Option<usize>],
     ) -> Option<(Option<String>, Unit)> {
+        // D637: followed text of a use that was not looked up (the leak
+        // guard) is not known, else the row would tell whether the comment
+        // names it.
+        let followed = |i: usize| {
+            let value = self.project.uses[i].value.as_ref();
+            value.is_ok_and(|c| guard::followed(c).is_some())
+        };
         let composed = |i: usize| {
             self.project.uses[i].value.as_ref().ok()?;
+            if of_use[i].is_none() && followed(i) {
+                return None;
+            }
             self.p.composed_tag(self.parsed.get(i)?.as_ref()?)
         };
         let composed: Vec<_> = line.uses.iter().map(|&i| composed(i)).collect();
@@ -267,7 +277,8 @@ impl<P: Plugin> Settle<'_, P> {
                 }),
                 item: self.records.recorded(at).filter(|_| old),
                 composed: composed.as_deref(),
-                current: routed.is_some_and(|(r, _)| right(r)),
+                // D637: nor is it written beside the image it belongs to.
+                current: routed.is_some_and(|(r, _)| right(r)) && !followed(i),
             };
             let writer = routed.filter(|(r, _)| !r.splices.is_empty());
             let writer = writer.filter(|_| slot.write.is_some() || slot.item.is_none());

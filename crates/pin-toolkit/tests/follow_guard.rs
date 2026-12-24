@@ -8,7 +8,7 @@ mod support;
 
 use std::path::Path;
 
-use support::{Run, Served, StubOpts, assert_no_marker, run_stub_with};
+use support::{Run, Served, StubOpts, assert_no_marker, digest_of, run_stub_with};
 
 const HOST: [&str; 3] = ["--gitlab-host", "gitlab.example.com", "--api-includes"];
 
@@ -823,4 +823,74 @@ async fn vg6_exfil_stale_rows() {
         }
         assert_eq!(r.files[".gitlab-ci.yml"], fx.files[0].1, "{what}: written");
     }
+}
+
+// ---------------------------------------------------------------------------
+// V1e1d.T23a: the comment of a line with a followed tag (D637)
+// ---------------------------------------------------------------------------
+
+const TRUSTED: &str = "registry.example.com/teama-docker-dev-local";
+static TAG_LIB: [Served; 1] = [(
+    "teama/ci-lib",
+    "tag.yml",
+    "variables:\n  TAG: \"1.0-from-lib\"\n",
+)];
+
+/// The human rows and `.gitlab-ci.yml` of a run over
+/// `services: [<neighbour>, <TRUSTED>/app:$V]<comment>`, first pins of `$V`
+/// (2.0) at their use resolved anyway, `$TAG` in a followed file.
+async fn beside(name: &str, neighbour: &str, comment: &str) -> (String, String) {
+    let line = format!("  services: [\"{neighbour}\", \"{TRUSTED}/app:$V\"]{comment}\n");
+    let ci = format!(
+        "include:\n  - project: teama/ci-lib\n    file: tag.yml\nvariables:\n  V: \"2.0\"\n\
+         a:\n{line}b:\n  image: {TRUSTED}/other:$V\n"
+    );
+    let anyway = "version = 1\n[pin.resolve-anyway]\ndifferent-artifacts = true\n";
+    let files = [(".gitlab-ci.yml", &*ci), (".pin-toolkit.toml", anyway)];
+    let global = format!("version = 1\ntrusted-registries = [\"{TRUSTED}\"]\n");
+    let opts = StubOpts {
+        global: Some(&global),
+        ..StubOpts::default()
+    };
+    let r = run(
+        name,
+        &files,
+        &TAG_LIB,
+        &[&HOST[..], &["-v"]].concat(),
+        &opts,
+    )
+    .await;
+    assert_eq!(r.out.code, 0, "{}{}", r.out.stdout, r.out.stderr);
+    // The run works: the image alone on its line is pinned.
+    let after = r.files[".gitlab-ci.yml"].clone();
+    assert!(after.contains("/other:$V@sha256:"), "{after}");
+    assert!(after.contains(&line), "not written: {after}");
+    let row = "/app:$V -> -";
+    let app = r.out.stdout.lines().find(|l| l.contains(row));
+    let app = app.unwrap_or_else(|| panic!("no row: {}", r.out.stdout));
+    assert!(app.contains("skipped (no safe place for comment)"), "{app}");
+    (r.out.stdout, after)
+}
+
+/// D637 (R7): a use the leak guard refused is a tag not known to its line's
+/// comment, whatever that says: a run does not tell whether the guess written
+/// there is the followed text.
+#[tokio::test]
+async fn guarded_neighbour_is_no_oracle() {
+    let evil = format!("evil.example.com/x:$TAG@{}", digest_of("any"));
+    let mut seen = Vec::new();
+    for guess in ["1.0-from-mars", "1.0-from-lib"] {
+        let (rows, after) = beside("oracle", &evil, &format!("  # {guess}")).await;
+        seen.push((rows.replace(guess, "?"), after.replace(guess, "?")));
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+/// D637 (R7): a first pin does not write the followed tag of the image beside
+/// it, right as its pin is, into the run file.
+#[tokio::test]
+async fn first_pin_writes_no_followed_neighbour_tag() {
+    let held = digest_of(&format!("{TRUSTED}/worker:1.0-from-lib"));
+    let (_, after) = beside("neighbour", &format!("{TRUSTED}/worker:$TAG@{held}"), "").await;
+    assert!(!after.contains("from-lib"), "{after}");
 }
