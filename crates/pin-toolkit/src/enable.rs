@@ -1,7 +1,7 @@
 //! Which plugins run, with which kinds, ignore patterns and file globs
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use globset::{ErrorKind, Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -226,6 +226,7 @@ fn globs(eff: &Effective, p: &dyn DynPlugin) -> Result<GlobSet, Fatal> {
 
 #[cfg(all(test, feature = "helm"))]
 mod helm_tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
 
     use super::*;
