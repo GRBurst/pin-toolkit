@@ -130,7 +130,7 @@ disjoint (§B.3).
   `sources` path red; print the "not asked" note before the read → `phase_upstream_copy_unreadable` red; read the copy
   before the request → `phase_upstream_copy_read_only_on_failure` red. Size ≈ 35.
   files: crates/pin-core/src/run/pass/follow.rs, crates/pin-core/src/run/remote.rs · verify: TC phase_ && TT '' && OPT0 · check: `grep -q 'fn phase_upstream_failure_reads_copy' crates/pin-core/src/run/pass/follow.rs` · depends: T5
-- [ ] V1e2b.T7: Bounds and sharing (D677; VD43, VD45, D478, D572). Test-only unless a red needs a guard (≤ 15 lines,
+- [x] V1e2b.T7: Bounds and sharing (D677; VD43, VD45, D478, D572). Test-only unless a red needs a guard (≤ 15 lines,
   named in the commit). RED: `phase_upstream_one_slot` (160 wants of a copy, every request 500: 150 requests, 150 files
   from the copy, one limit warning: request and fallback share the slot), `phase_upstream_memo_two_passes` (two passes
   of one run: one request, one line), `phase_upstream_and_api_one_file` (one address through the check and through

@@ -2800,6 +2800,151 @@ mod tests {
             }
         }
 
+        /// U7, D677 (VD45): a request and the copy read after it share a slot:
+        /// of 160 files that GitLab does not give, 150 are asked for and read
+        /// from the copy, and one warning is about the limit.
+        #[tokio::test]
+        async fn phase_upstream_one_slot() {
+            let names: Vec<_> = (0..160).map(|i| format!("f{i:03}.yml")).collect();
+            let tree: Vec<_> = names.iter().map(|n| (n.as_str(), "l: 1\n")).collect();
+            let lib = Checkout::new("up-slots", &tree);
+            let (server, diag) = (serve(|_| status(500)).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(many(160));
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(paths(&server).await.len(), 150);
+            let read = records(&f).into_iter();
+            let read = read.filter(|(_, _, t)| t.as_deref() == Ok("l: 1\n"));
+            assert_eq!((read.count(), f.count()), (150, 150));
+            let line = copy_line("a/b", &head(&lib), "could not be asked (HTTP 500)");
+            let limit = limit_summary(10, &label("f150.yml"));
+            assert_eq!(warnings(&diag), [line, limit]);
+        }
+
+        /// U7 (VD43, D478): one request per address and run, failures too, and
+        /// one line: a second pass repeats neither.
+        #[tokio::test]
+        async fn phase_upstream_memo_two_passes() {
+            let lib = Checkout::new("up-memo", &[("x.yml", "l: 1\n"), ("y.yml", "l: 1\n")]);
+            let answer = |f: &str| status(if f == "x.yml" { 500 } else { 200 });
+            let (server, diag) = (serve(answer).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let wants = vec![want("x.yml", 0), want("y.yml", 1)];
+            let fake = FakeModel::new(vec![]).wants(wants);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            for _ in 0..2 {
+                let f = run(&fake, &ctx, &env, &files).await;
+                assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
+                assert_eq!(rec(&f, &ext("y.yml")), Some(Ok(String::new())));
+            }
+            assert_eq!(paths(&server).await.len(), 2);
+            let line = copy_line("a/b", &head(&lib), "could not be asked (HTTP 500)");
+            assert_eq!(warnings(&diag), [line]);
+        }
+
+        /// D677, D478: one address asked through the check and through
+        /// `api-includes` is one request and one followed file.
+        #[tokio::test]
+        async fn phase_upstream_and_api_one_file() {
+            let lib = Checkout::new("up-one", &[("x.yml", "l: 1\n")]);
+            let (key, address) = (of("teama/lib", "x.yml"), ext("x.yml"));
+            for at in [0, 2] {
+                let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+                // `a/b` is no copy of its own: its want goes to the API.
+                let env = ProjectEnv {
+                    api_includes: true,
+                    ..check_env()
+                };
+                let env = with_path(env, "teama/lib", Ok(lib.copy("", HOST, "a/b")));
+                let wants = vec![want_in("teama/lib", "x.yml", at), want("x.yml", 1)];
+                let fake = FakeModel::new(vec![]).wants(wants);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                assert_eq!(paths(&server).await, [files_api("a%2Fb", "x.yml")]);
+                for e in [&key, &address] {
+                    assert_eq!(rec(&f, e), Some(Ok("i: 1\n".into())));
+                }
+                assert_eq!(f.count(), 1);
+                assert_eq!(fake.checked.load(Ordering::SeqCst), 1);
+                assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+            }
+        }
+
+        /// D677: GitLab would refuse the file it gave, too, so a text that is
+        /// not usable is not replaced by the copy's; it does not stand for the
+        /// copy's text either, which is checked on its own.
+        #[tokio::test]
+        async fn phase_upstream_checked_per_text() {
+            for (copy, api, given, text) in [
+                ("l: 1\n", "!bad\n", 200, None),
+                ("!bad\n", "i: 1\n", 200, Some("i: 1\n")),
+                ("!bad\n", "i: 1\n", 500, None),
+            ] {
+                let lib = Checkout::new("up-bad", &[("x.yml", copy)]);
+                let answer = move |_: &str| status(given).set_body_string(api);
+                let (server, diag) = (serve(answer).await, Arc::default());
+                let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                let w = want("x.yml", 0);
+                let fake = FakeModel::new(vec![]).wants(vec![w]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                let bad = "could not be read (fake: the file does not parse)";
+                let want = text.map(str::to_owned).ok_or(bad.to_owned());
+                let case = format!("{copy:?} {api:?} {given}");
+                assert_eq!(rec(&f, &ext("x.yml")), Some(want.clone()), "{case}");
+                assert_eq!(fake.checked.load(Ordering::SeqCst), 1, "{case}");
+                let mut lines = Vec::new();
+                if given == 500 {
+                    let says = "could not be asked (HTTP 500)";
+                    lines.push(copy_line("a/b", &head(&lib), says));
+                }
+                lines.extend(
+                    want.err()
+                        .map(|why| format!("include {} {why}", label("x.yml"))),
+                );
+                assert_eq!(warnings(&diag), lines, "{case}");
+            }
+        }
+
+        /// VD43: neither the order of the wants nor that of the answers changes
+        /// a record or a line, whatever each answer is.
+        #[tokio::test]
+        async fn phase_upstream_order_independent() {
+            let names: Vec<_> = (0..12).map(|i| format!("f{i:03}.yml")).collect();
+            let tree: Vec<_> = names.iter().map(|n| (n.as_str(), "l: 1\n")).collect();
+            let lib = Checkout::new("up-order", &tree);
+            let answer = |f: &str| match f.as_bytes()[3] % 4 {
+                0 => ok("i: 1\n"),
+                1 => status(500),
+                2 => status(404),
+                _ => ok("!bad\n"),
+            };
+            let mut outcomes = Vec::new();
+            for (slow, turn) in [("f000.yml", 0), ("f011.yml", 5), ("f005.yml", 7)] {
+                let server = serve(move |f| match f == slow {
+                    true => answer(f).set_delay(Duration::from_millis(300)),
+                    false => answer(f),
+                })
+                .await;
+                let diag = Arc::default();
+                let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                let mut wants = many(12);
+                wants.rotate_left(turn);
+                let fake = FakeModel::new(vec![]).wants(wants);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                outcomes.push((records(&f), notes_warnings(&diag)));
+            }
+            assert_eq!(outcomes[0].0.len(), 12);
+            // One note (404) and one read note per copy read; one warning for
+            // the 500s and one per file that does not parse.
+            let (notes, warned) = &outcomes[0].1;
+            assert_eq!((notes.len(), warned.len()), (1 + 6, 1 + 2));
+            assert_eq!(outcomes[0], outcomes[1]);
+            assert_eq!(outcomes[0], outcomes[2]);
+        }
+
         // Includes of a file read from a copy (D652).
 
         const MAIN: &str = "at refs/remotes/origin/HEAD";
