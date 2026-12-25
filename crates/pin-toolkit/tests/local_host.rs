@@ -297,3 +297,341 @@ async fn s53_nested_to_origin_host_evil_enabled() {
     let evil = "[hosts.\"evil.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n";
     s53(&file_host_local_copy("s53-evil", evil)).await;
 }
+
+// ---------------------------------------------------------------------------
+// T33: guard and texts through local reads (VD47, VD62, R8.3-1, D654)
+// ---------------------------------------------------------------------------
+
+/// The output modes (VD47, VD62).
+const MODES: [&[&str]; 6] = [
+    &[],
+    &["-v"],
+    &["--debug"],
+    &["--json"],
+    &["--check"],
+    &["--update"],
+];
+
+/// The run files (`run`) or the followed files of `sources-a2-markers`.
+fn markers(run: bool) -> Vec<(String, String)> {
+    fn walk(dir: &Path, base: &Path, into: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, base, into);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().display().to_string();
+                into.push((rel, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sources-a2-markers");
+    let base = if run {
+        root.clone()
+    } else {
+        root.join("gitlab/teama/ci-lib")
+    };
+    let mut all = Vec::new();
+    walk(&base, &base, &mut all);
+    // `boom.yml` is an HTTP error, which a copy has none of; the repository
+    // config of the fixture maps a URL.
+    let other = ["gitlab/", "boom.gitlab-ci.yml", ".pin-toolkit.toml"];
+    all.retain(|(rel, _)| !run || !other.iter().any(|o| rel.starts_with(o)));
+    all.sort();
+    all
+}
+
+/// `g/app` with the run files of `sources-a2-markers`, and `g/lib`, a checkout
+/// of `teama/ci-lib` that holds what they include.
+fn marker_scene(name: &str) -> Scene {
+    let s = Scene::new(name);
+    let repo = "version = 1\n[plugins.gitlab-ci]\ngitlab-hosts = [\"gitlab.example.com\"]\n";
+    let mut files = markers(true);
+    files.push((".pin-toolkit.toml".into(), repo.into()));
+    let files: Vec<_> = files.iter().map(|(f, t)| (&**f, &**t)).collect();
+    s.project("g/app", "https://gitlab.example.com/group/app.git", &files);
+    let followed = markers(false);
+    let followed: Vec<_> = followed.iter().map(|(f, t)| (&**f, &**t)).collect();
+    s.checkout("g/lib", "teama/ci-lib", &followed);
+    s.trust_group();
+    s
+}
+
+/// The marker in any case or host spelling.
+fn secret(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("glpat")
+}
+
+/// VD47, D656: what is read from a copy is followed text: markers in its
+/// values, names and image hosts (`:443`, upper case, trailing dot; a nested
+/// `local:`) are in no sink and in no request, in every output mode, with and
+/// without `--api-includes`.
+#[tokio::test]
+async fn guard_local_markers_every_sink() {
+    for api in [false, true] {
+        for mode in MODES {
+            let s = marker_scene("guard");
+            let args = [mode, if api { &["--api-includes"] } else { &[] }].concat();
+            let args = [&PRIMARY[..], &args].concat();
+            let run = s.raw_run("g/app", &args, &[]).await;
+            let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+            let what = format!("{args:?}");
+            assert!(!stderr.contains("panicked"), "{what}: {stderr}");
+            assert!(run.out.code <= 1, "{what}: {stderr}");
+            assert_eq!(run.files_api, [""; 0], "{what}");
+            // The copy was read: a row names a place in one of its files.
+            let at = "teama/ci-lib:";
+            let read = stdout.contains(at) || stderr.contains(at);
+            assert!(read, "{what}: {stdout}\n{stderr}");
+            let sent: Vec<_> = run.requests.iter().filter(|r| secret(r)).collect();
+            assert!(sent.is_empty(), "{what}: {sent:?}");
+            let out = [("stdout", stdout), ("stderr", stderr)];
+            let written = run.files.iter().map(|(f, t)| (f.as_str(), t));
+            for (sink, text) in out.into_iter().chain(written) {
+                assert!(!secret(text), "{what}: {sink} holds a marker:\n{text}");
+            }
+        }
+    }
+}
+
+/// The test above is not vacuous: with the opt-in the hosts that the copy's
+/// files name are looked up.
+#[tokio::test]
+async fn guard_local_opt_in_sends_marker() {
+    let s = marker_scene("guard-optin");
+    let args = [&PRIMARY[..], &["--send-followed-text", "--check"]].concat();
+    let run = s.raw_run("g/app", &args, &[]).await;
+    let lookups = run.requests.iter().filter(|r| secret(r));
+    assert!(lookups.count() >= 3, "{:?}", run.requests);
+    assert_eq!(run.files_api, [""; 0]);
+}
+
+/// A folder name with ESC and LF, and as it must be printed.
+const ODD: &str = "li\u{1b}[31m\nb";
+const ODD_SHOWN: &str = "li\\u{1b}[31m\\u{a}b";
+
+/// Every text of `json` but a project's `root`: that is the path as data,
+/// which JSON itself escapes.
+fn strings(json: &serde_json::Value, into: &mut Vec<String>) {
+    match json {
+        serde_json::Value::String(s) => into.push(s.clone()),
+        serde_json::Value::Array(all) => all.iter().for_each(|v| strings(v, into)),
+        serde_json::Value::Object(all) => {
+            let texts = all.iter().filter(|(key, _)| *key != "root");
+            texts.for_each(|(_, v)| strings(v, into));
+        }
+        _ => {}
+    }
+}
+
+/// Another user owns the `.git` of the odd folder.
+fn odd_git_is_foreign(path: &Path) -> Owner {
+    if path.ends_with(Path::new(ODD).join(".git")) {
+        Owner::Other
+    } else {
+        Owner::CurrentUser
+    }
+}
+
+/// A case of [`local_dir_escaped_every_sink`].
+struct Odd {
+    name: &'static str,
+    /// The files of the copy.
+    files: &'static [(&'static str, &'static str)],
+    /// Run in `g` with the copy a repository of the run, another user's.
+    foreign: bool,
+    reftable: bool,
+    /// The text that names the folder, and the flags that print it.
+    says: fn(&str) -> String,
+    modes: &'static [&'static [&'static str]],
+}
+
+/// D654, D655, D648, D662: a sibling folder's name with control characters is
+/// escaped in every sink that names it: the note of a read, the reason of a
+/// row (text and JSON), the warning of a foreign copy and the note of an
+/// unusable one.
+#[tokio::test]
+async fn local_dir_escaped_every_sink() {
+    const HAS: &[(&str, &str)] = &[("build.yml", BUILD)];
+    const LACKS: &[(&str, &str)] = &[("other.yml", BUILD)];
+    let cases = [
+        Odd {
+            name: "read",
+            files: HAS,
+            foreign: false,
+            reftable: false,
+            says: |dir| format!("is read from the local copy ../{dir} at "),
+            modes: &[
+                &["-v"],
+                &["-v", "--debug"],
+                &["-v", "--json"],
+                &["-v", "--check"],
+            ],
+        },
+        Odd {
+            name: "lacks",
+            files: LACKS,
+            foreign: false,
+            reftable: false,
+            says: |dir| format!("local copy ../{dir} has no file build.yml at "),
+            modes: &MODES,
+        },
+        Odd {
+            name: "foreign",
+            files: HAS,
+            foreign: true,
+            reftable: false,
+            says: |dir| format!("local copy {dir} is owned by another user"),
+            modes: &MODES,
+        },
+        Odd {
+            name: "reftable",
+            files: HAS,
+            foreign: false,
+            reftable: true,
+            says: |dir| format!("local copy ../{dir} uses reftable"),
+            modes: &MODES,
+        },
+    ];
+    for case in cases {
+        for mode in case.modes {
+            let mut s = Scene::new(&format!("odd-{}", case.name));
+            s.app();
+            let repo = s.checkout(&format!("g/{ODD}"), "teama/ci-lib", case.files);
+            if case.reftable {
+                repo.config("core.repositoryformatversion", "1");
+                repo.config("extensions.refStorage", "reftable");
+            }
+            let cwd = if case.foreign {
+                s.owner = Some(odd_git_is_foreign);
+                // A repository of the run needs a file of its own.
+                repo.working_file(".gitlab-ci.yml", "check:\n  script: [make]\n");
+                global_toml(&s.home, "version = 1\n");
+                "g"
+            } else {
+                s.trust_group();
+                "g/app"
+            };
+            let run = s.primary(cwd, mode).await;
+            let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+            let what = format!("{} {mode:?}", case.name);
+            for text in [stdout, stderr] {
+                assert!(!text.contains('\u{1b}'), "{what}: {text:?}");
+                assert!(!text.contains("[31m\nb"), "{what}: {text:?}");
+            }
+            let mut said = vec![stdout.clone(), stderr.clone()];
+            if mode.contains(&"--json") {
+                let json = serde_json::from_str(stdout).expect("JSON");
+                said.remove(0);
+                strings(&json, &mut said);
+                for text in &said {
+                    assert!(!text.contains('\u{1b}'), "{what}: {text:?}");
+                }
+            }
+            let want = (case.says)(ODD_SHOWN);
+            let found = said.iter().any(|t| t.contains(&want));
+            assert!(found, "{what}: want {want}\n{stdout}\n{stderr}");
+        }
+    }
+}
+
+/// The folder of the `sources` path of [`sources_path_dir_never_printed`].
+const HIDDEN: &str = "src/hidden-dir";
+
+/// Another user owns the `.git` of the hidden checkout.
+fn hidden_git_is_foreign(path: &Path) -> Owner {
+    if path.ends_with(Path::new(HIDDEN).join(".git")) {
+        Owner::Other
+    } else {
+        Owner::CurrentUser
+    }
+}
+
+/// What is wrong with the checkout of the `sources` path.
+#[derive(Clone, Copy, Debug)]
+enum Mapped {
+    Read,
+    NoFile,
+    NoRef,
+    OtherProject,
+    Foreign,
+    Reftable,
+    Unopenable,
+    Missing,
+}
+
+/// R8.3-1, D654: whatever becomes of a `sources` path, its folder is in no
+/// output of a run and in no written file; `config show` prints it.
+#[tokio::test]
+async fn sources_path_dir_never_printed() {
+    use Mapped::*;
+    let entry = "sources entry teama/ci-lib (global config)";
+    for case in [
+        Read,
+        NoFile,
+        NoRef,
+        OtherProject,
+        Foreign,
+        Reftable,
+        Unopenable,
+        Missing,
+    ] {
+        for mode in MODES {
+            let mut s = Scene::new("hidden");
+            s.app();
+            let project = match case {
+                OtherProject => "teama/other",
+                _ => "teama/ci-lib",
+            };
+            if !matches!(case, Missing) {
+                let file = match case {
+                    NoFile => "other.yml",
+                    _ => "build.yml",
+                };
+                let repo = s.repo(HIDDEN, project);
+                let commit = repo.commit(&[(file, BUILD)]);
+                match case {
+                    NoRef => repo.branch("main", &commit),
+                    _ => publish(&repo, &commit),
+                }
+                if matches!(case, Reftable) {
+                    repo.config("core.repositoryformatversion", "1");
+                    repo.config("extensions.refStorage", "reftable");
+                }
+                if matches!(case, Unopenable) {
+                    let file = repo.git_dir().join("packed-refs");
+                    symlink("elsewhere", file).unwrap();
+                }
+            }
+            if matches!(case, Foreign) {
+                s.owner = Some(hidden_git_is_foreign);
+            }
+            s.map("", &format!("~/{HIDDEN}"));
+            let verbose: &[&str] = if mode == ["-v"] { &[] } else { &["-v"] };
+            let args = [mode, verbose].concat();
+            let run = s.primary("g/app", &args).await;
+            let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+            let what = format!("{case:?} {args:?}");
+            eprintln!("DBG {what}");
+            let all = format!("{stdout}{stderr}");
+            assert!(!all.contains("hidden-dir"), "{what}: {all}");
+            // The entry was in use: the run names it.
+            let named = match case {
+                Read => format!("is read from {entry} at "),
+                OtherProject | Missing => format!("{entry}: not a checkout of teama/ci-lib"),
+                Foreign => format!("{entry}: owned by another user"),
+                _ => format!("local copy of {entry} "),
+            };
+            assert!(all.contains(&named), "{what}: want {named}\n{all}");
+            let written = run.files.iter().filter(|(f, _)| !f.starts_with(".config"));
+            for (file, text) in written {
+                assert!(!text.contains("hidden-dir"), "{what}: {file}: {text}");
+            }
+        }
+    }
+    let s = Scene::new("hidden-show");
+    s.app();
+    s.map("", &format!("~/{HIDDEN}"));
+    let run = s.run("g/app", &["config", "show"], &[]).await;
+    assert!(run.out.stdout.contains("hidden-dir"), "{}", run.out.stdout);
+}
