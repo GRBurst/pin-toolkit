@@ -244,14 +244,14 @@ impl Parents {
     }
 }
 
-fn path_of(n: &Node) -> &[PathSeg] {
+pub(crate) fn path_of(n: &Node) -> &[PathSeg] {
     match n {
         Node::Scalar(s) => &s.path,
         Node::Alias { path, .. } | Node::Tagged { path, .. } => path,
     }
 }
 
-fn parent_of(n: &Node) -> usize {
+pub(crate) fn parent_of(n: &Node) -> usize {
     match n {
         Node::Scalar(s) => s.parent,
         Node::Alias { parent, .. } | Node::Tagged { parent, .. } => *parent,
@@ -644,7 +644,7 @@ fn map_target(
 
 /// A null scalar: an empty value, or `~`/`null` written plain (D145). A
 /// masked-empty value is a template, not a null.
-fn is_null(s: &ScalarRef) -> bool {
+pub(crate) fn is_null(s: &ScalarRef) -> bool {
     !s.templated
         && (s.value.is_empty()
             || (s.style == Style::Plain

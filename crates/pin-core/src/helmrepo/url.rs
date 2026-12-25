@@ -25,6 +25,14 @@ impl fmt::Display for RepoUrlError {
     }
 }
 
+/// Without one trailing `/`, so that one repository has one name.
+impl fmt::Display for RepoUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = self.0.as_str();
+        f.write_str(url.strip_suffix('/').unwrap_or(url))
+    }
+}
+
 impl RepoUrl {
     /// `s` as Helm and this client both read it: what a browser would
     /// repair (`https:/h`, `\\`, blanks) is refused.
@@ -163,6 +171,19 @@ mod tests {
         }
         for (written, why) in REJECTED {
             assert_eq!(RepoUrl::parse(written), Err(why), "{written:?}");
+        }
+    }
+
+    #[test]
+    fn repo_url_is_shown_without_its_last_slash() {
+        for (written, shown) in [
+            ("https://h/x", "https://h/x"),
+            ("https://h/x/", "https://h/x"),
+            ("https://h/x//", "https://h/x/"),
+            ("https://h", "https://h"),
+            ("http://H:8080/", "http://h:8080"),
+        ] {
+            assert_eq!(RepoUrl::parse(written).unwrap().to_string(), shown);
         }
     }
 

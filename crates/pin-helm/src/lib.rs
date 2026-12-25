@@ -1,5 +1,6 @@
 //! The `helm` plugin (spec §4 H2/H3): container images in Helm values files.
 
+pub mod deps;
 pub mod edit;
 pub mod values;
 
