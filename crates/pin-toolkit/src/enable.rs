@@ -147,8 +147,9 @@ fn runs(eff: &Effective, id: &str) -> bool {
 
 /// `p`'s kinds (every kind minus those every rule combination turns off,
 /// P §8.5 `kind_off`, trust-free),
-/// its `ignore` patterns, its `image-paths` (M5b) and helm's
-/// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142).
+/// its `ignore` patterns, its `image-paths` (M5b), helm's
+/// [`pin_core::keys::name::HELM_VALUES_TAG_DIGEST`] (D142) and its repository
+/// `aliases`.
 pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
     let mut kinds = KindSet::defaults(p.kinds());
     let policy = Policy::new(defaults::PIN, eff.rules.clone(), Arc::default())
@@ -173,7 +174,13 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
             .unwrap_or(defaults::HELM_VALUES_TAG_DIGEST),
         // D349: the plugin's effective `strict-resolution`.
         strict: eff.strict_resolution_of(p.id()),
-        aliases: BTreeMap::new(),
+        // Only helm's table has the key; the config validated the URLs.
+        aliases: pl
+            .and_then(|pl| pl.options.as_ref()?.get("aliases")?.as_table())
+            .into_iter()
+            .flatten()
+            .filter_map(|(alias, url)| Some((alias.clone(), url.as_str()?.to_string())))
+            .collect(),
     }
 }
 
@@ -238,6 +245,32 @@ mod helm_tests {
         assert!(!selection(&off, helm).tag_digest);
         assert!(selection(&eff("version = 1\n"), helm).tag_digest);
         assert!(selection(&eff("version = 1\n[plugins.helm]\nrun = true\n"), helm).tag_digest);
+    }
+
+    /// `plugins.helm.aliases` reaches the helm selection, and no other.
+    #[test]
+    fn aliases_reach_the_selection() {
+        let helm = compiled_plugin("helm").expect("helm compiled");
+        let eff = |text: &str| {
+            let layer = repo::parse(Path::new(".pin-toolkit.toml"), text).unwrap();
+            Effective::fold(&[layer])
+        };
+        let set = eff("version = 1\n[plugins.helm]\n\
+                       aliases = { stable = \"https://c.example/x\", \"a.b\" = \"oci://r.example/c\" }\n");
+        let want = [
+            ("a.b", "oci://r.example/c"),
+            ("stable", "https://c.example/x"),
+        ];
+        let want = want.map(|(alias, url)| (alias.to_string(), url.to_string()));
+        assert_eq!(selection(&set, helm).aliases, BTreeMap::from(want));
+        for unset in ["version = 1\n", "version = 1\n[plugins.helm]\nrun = true\n"] {
+            assert!(selection(&eff(unset), helm).aliases.is_empty(), "{unset}");
+        }
+        #[cfg(feature = "gitlab-ci")]
+        {
+            let gitlab = compiled_plugin("gitlab-ci").expect("gitlab-ci compiled");
+            assert!(selection(&set, gitlab).aliases.is_empty());
+        }
     }
 }
 

@@ -238,8 +238,8 @@ pub struct PluginLayer {
     /// [`Effective::plugins`] only while it decides (see
     /// [`Effective::strict_resolution_of`]).
     pub strict_resolution: Option<bool>,
-    /// Plugin options without a toolkit field (helm `aliases`): validated,
-    /// unused until a kind reads them.
+    /// Plugin options without a toolkit field (helm `aliases`): validated
+    /// when read, taken into the selection ([`crate::enable::selection`]).
     pub options: Option<toml::Table>,
 }
 

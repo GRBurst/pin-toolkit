@@ -120,7 +120,7 @@ Acceptance:
 
 ### Lane C — configuration (`.worktrees/m8b-c`; target `.target-m8b-c`; ∥ H; crates/pin-toolkit only)
 
-- [ ] M8b.T21: Aliases reach the plugin. RED: `aliases_reach_the_selection` in `enable.rs` `helm_tests` (repo table → `Selection.aliases`; none → empty; `gitlab-ci` → always empty). GREEN: `selection()` reads `PluginLayer.options["aliases"]`. Planted: (a) hand them to every plugin -> red.
+- [x] M8b.T21: Aliases reach the plugin. RED: `aliases_reach_the_selection` in `enable.rs` `helm_tests` (repo table → `Selection.aliases`; none → empty; `gitlab-ci` → always empty). GREEN: `selection()` reads `PluginLayer.options["aliases"]`. Planted: (a) hand them to every plugin -> red.
   files: crates/pin-toolkit/src/enable.rs · verify: TT aliases_reach && `cargo test --locked -p pin-toolkit --no-default-features` · check: `grep -q 'fn aliases_reach_the_selection' crates/pin-toolkit/src/enable.rs` · depends: T14
 - [ ] M8b.T22: `[hosts] kind = "helm-repo"` is consumed. RED: `helm_bindings_table` in `lib.rs` (both variables set → `Some(BasicAuth)`; one unset or empty → `None`, the key stays; `[hosts."H:443"]` binds `h`, because the stored key keeps its port and `RepoUrl::host_key` does not; other kinds absent; only the run-level (global) layer is read). GREEN: `helm_bindings(&run_eff, &p.env)` next to `bound_tokens` l.966, stored at l.304; keys through `registry_host::host_key`. Planted: (a) drop bindings with unset variables -> red (the http refusal needs them); (b) use the stored key -> the `:443` row red.
   files: crates/pin-toolkit/src/lib.rs · verify: TT helm_bindings · check: `grep -q 'fn helm_bindings' crates/pin-toolkit/src/lib.rs && grep -q 'renv.helm_repos' crates/pin-toolkit/src/lib.rs` · depends: T14
