@@ -699,7 +699,6 @@ impl Routed {
 /// Whether GitLab is asked before the local copy that has a file is read
 /// (VD58).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // build-up: V1e2b.T5
 pub(crate) enum Upstream {
     /// No: the switch is off, or the ref is a tag of the copy or a commit id.
     Local,
@@ -744,7 +743,6 @@ fn may_read(env: &ProjectEnv, host: &str, project: Option<&ProjectPath>) -> Resu
 
 /// The check of `check-upstream` for the file `l` that a copy has at the
 /// address `a` ([`Admitted::local`]), whose host is the copy's origin (VD59).
-#[allow(dead_code)] // build-up: V1e2b.T5
 pub(crate) fn upstream(env: &ProjectEnv, a: &Admitted, l: &Located) -> Upstream {
     if !env.check_upstream || !branch_like(a.git_ref(), l) {
         return Upstream::Local;

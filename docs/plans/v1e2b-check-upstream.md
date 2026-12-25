@@ -99,7 +99,7 @@ disjoint (§B.3).
   text, `false`, no-op. Planted: `unbound_refusal` = "starts with `HTTP 40`" → `unbound_refusal_iff_hint` red (400; a
   token with 404); always today's summary → `warn_follow_text_once_counts_in_cap` red. Size ≈ 48.
   files: crates/pin-core/src/{follow.rs,run.rs,run/remote.rs} · verify: TC upstream_texts && TC unbound_ && TC warn_follow_ && OPT0 · check: `grep -q 'fn unbound_refusal_iff_hint' crates/pin-core/src/run/remote.rs` · depends: T3
-- [ ] V1e2b.T5: The phase asks GitLab first (D670, D687; §F.4). The batch holds a `Read` per slot, from `first_read`: a
+- [x] V1e2b.T5: The phase asks GitLab first (D670, D687; §F.4). The batch holds a `Read` per slot, from `first_read`: a
   `Via::Local` read goes through `upstream`: `Ask(u)` → `Read::Request`, sent with `ctx.gitlab_file(&u)`, the copy
   unread; `Refused(why)` → `Read::Copy`, and, once the copy gave a text, the `verbose` note `upstream_refused` for a run
   file's include only (D672, D676); `Local` → `Read::Copy`, as 2a. GitLab's text is used as the file's text: no read

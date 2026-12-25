@@ -9,9 +9,11 @@ use tokio::sync::Semaphore;
 use crate::files::Followed;
 use crate::follow::{
     Admitted, External, LIMIT, LocalCopy, MAX_WANTS_PER_FILE, MOVED, NO_LOCAL_COPY, NotRead,
-    PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope, SourceEntry, Via, Want, admit_as, entry_failed,
-    limit_summary, limit_summary_cut, not_used, read_local, relocal, route, same_copy, same_source,
+    PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope, SourceEntry, Upstream, Via, Want, admit_as,
+    entry_failed, limit_summary, limit_summary_cut, not_used, read_local, relocal, route,
+    same_copy, same_source, upstream, upstream_refused,
 };
+use crate::git::read_at::Located;
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
@@ -115,7 +117,7 @@ pub(super) async fn phase<'a, P: Plugin>(
         while !open.is_empty() {
             let mut batch = Vec::new();
             for (w, mut at) in std::mem::take(&mut open) {
-                let (read, r) = next_read(env, ctx, &f, &via, &w, &mut at);
+                let (read, mut r) = next_read(env, ctx, &f, &via, &w, &mut at);
                 // Once per text, what was passed over.
                 for (class, text) in &r.warns {
                     ctx.warn_local_once(*class, text);
@@ -128,7 +130,8 @@ pub(super) async fn phase<'a, P: Plugin>(
                     // (D478, D653).
                     Ok((a, v)) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
                         keys.insert(file_key(&a));
-                        batch.push((w, at, a, v, r))
+                        let read = first_read(env, &a, r.local.take());
+                        batch.push((w, at, a, v, r.used, read))
                     }
                     Ok(_) => {
                         full = true;
@@ -137,24 +140,42 @@ pub(super) async fn phase<'a, P: Plugin>(
                     Err(why) => not_read(ctx, &mut f, &w, &w.alternatives[at.stage], why),
                 }
             }
-            let reads = batch.iter().map(|(_, _, a, _, r)| {
-                // Before any request is under way: it blocks.
-                let local = r.local.as_ref().map(|(c, l)| ctx.local_file(c, l));
+            let reads = batch.iter().map(|(.., read)| {
+                let first = match read {
+                    // Before any request is under way: it blocks.
+                    Read::Copy { copy: (c, l), .. } => Ok(ctx.local_file(c, l)),
+                    Read::Request { a, .. } => Err(a),
+                };
                 async move {
-                    if let Some(text) = local {
-                        return text;
+                    match first {
+                        Ok(text) => text,
+                        Err(a) => {
+                            let _permit = sem.acquire().await.expect("semaphore is never closed");
+                            ctx.gitlab_file(a).await
+                        }
                     }
-                    let _permit = sem.acquire().await.expect("semaphore is never closed");
-                    ctx.gitlab_file(a).await
                 }
             });
             let reads = join_all(reads.collect()).await;
-            for ((w, mut at, a, v, r), text) in batch.into_iter().zip(reads) {
+            for ((w, mut at, a, v, used, read), text) in batch.into_iter().zip(reads) {
                 let e = &w.alternatives[at.stage];
-                let (used, copy) = (r.used, r.local);
+                // `copy`: the copy that has the file, for its own includes
+                // (D652, D678); `from_copy`: `text` is the copy's.
+                let (copy, from_copy) = match read {
+                    Read::Copy { copy, refused } => {
+                        // Not for a nested include, as the read note below;
+                        // and only a copy that gave a text was read (D676).
+                        if let (false, Ok(_), Some(why)) = (w.in_followed_file, &text, refused) {
+                            ctx.note_follow_text_once(&upstream_refused(&a, &copy.1, &why));
+                        }
+                        (Some(copy), true)
+                    }
+                    Read::Request { copy, .. } => (copy, false),
+                };
+                let from = copy.as_ref().filter(|_| from_copy);
                 // Not a nested one: its label is text of a followed file that
                 // no request carried (VD62, as D563).
-                if let (false, Ok(_), Some((c, l))) = (w.in_followed_file, &text, &copy) {
+                if let (false, Ok(_), Some((c, l))) = (w.in_followed_file, &text, from) {
                     ctx.note_follow_once(&w.label, &read_local(c, used.as_ref(), l));
                 }
                 match text {
@@ -175,7 +196,7 @@ pub(super) async fn phase<'a, P: Plugin>(
                             // holding for every later key, per text of an
                             // address: the API's, and each a copy has there.
                             None => {
-                                let blob = copy.as_ref().map(|(_, l)| l.blob.clone());
+                                let blob = from.map(|(_, l)| l.blob.clone());
                                 let checked =
                                     charged.entry((file_key(&a), blob)).or_insert_with(|| {
                                         let left =
@@ -254,6 +275,43 @@ pub(super) async fn phase<'a, P: Plugin>(
     }
     ctx.flush_follow_overflow();
     f
+}
+
+/// A copy, and the file found in it.
+type Found = (LocalCopy, Located);
+
+/// Where the text of a read that got a slot comes from (D687).
+enum Read {
+    /// GitLab, for an address that passed the host test. `copy`: the copy
+    /// that has the file too, for a read that `check-upstream` sends (VD58).
+    Request { a: Admitted, copy: Option<Found> },
+    /// The copy. `refused`: why GitLab is not asked, though the ref can move
+    /// (D672).
+    Copy {
+        copy: Found,
+        refused: Option<String>,
+    },
+}
+
+/// The read of the address `a` that the route decided on. `local`: its copy,
+/// for a [`Via::Local`] read, whose `a` passed no host test: it is sent only
+/// if [`upstream`] admits it.
+fn first_read(env: &ProjectEnv, a: &Admitted, local: Option<Found>) -> Read {
+    let Some(copy) = local else {
+        return Read::Request {
+            a: a.clone(),
+            copy: None,
+        };
+    };
+    let refused = match upstream(env, a, &copy.1) {
+        Upstream::Local => None,
+        Upstream::Ask(a) => {
+            let copy = Some(copy);
+            return Read::Request { a, copy };
+        }
+        Upstream::Refused(why) => Some(why),
+    };
+    Read::Copy { copy, refused }
 }
 
 /// Where the route of a want stands (D660).
@@ -2359,6 +2417,203 @@ mod tests {
             let f = run(&fake, &ctx, &env, &files).await;
             assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
             assert_eq!(bytes(lib.0.root()), before);
+        }
+
+        // `check-upstream` (VD58, D670): `lib` is a stale copy of `a/b` or
+        // `teama/lib` with `l: 1`, GitLab serves `i: 1`.
+
+        /// `offline()` with `check-upstream` on and `HOST` allowed.
+        fn check_env() -> ProjectEnv {
+            let mut env = ProjectEnv {
+                check_upstream: true,
+                ..offline()
+            };
+            env.remote_reads.hosts.insert(HOST.into(), None);
+            env
+        }
+
+        /// `teama/ci-lib@HEAD`-like lines: what was read of `project`, and
+        /// what is said of GitLab.
+        fn copy_line(project: &str, commit: &str, says: &str) -> String {
+            format!("{project}@HEAD: read from the local copy at {commit}; GitLab {says}")
+        }
+
+        /// VD58: a file that a copy has at a branch is asked of GitLab, and
+        /// GitLab's text is the file's; nothing is said.
+        #[tokio::test]
+        async fn phase_upstream_text_wins() {
+            let lib = Checkout::new("up-wins", &[("x.yml", "l: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("i: 1\n".into())));
+            assert_eq!(paths(&server).await, [files_api("a%2Fb", "x.yml")]);
+            assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+        }
+
+        /// VD66: with the switch off, no request, though the host is allowed.
+        #[tokio::test]
+        async fn phase_upstream_off_no_request() {
+            let lib = Checkout::new("up-off", &[("x.yml", "l: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            for api_includes in [false, true] {
+                let mut env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                (env.check_upstream, env.api_includes) = (false, api_includes);
+                let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
+            }
+            assert!(paths(&server).await.is_empty());
+        }
+
+        /// D671: a tag of the copy and a commit id are read from it; the
+        /// branch beside them is asked.
+        #[tokio::test]
+        async fn phase_upstream_tag_sha_no_request() {
+            let lib = at_v1("up-tag", &[("x.yml", "l: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let commit = head(&lib);
+            let refs = ["v1", commit.as_str(), "main"];
+            let wants = (refs.iter().enumerate())
+                .map(|(i, r)| want_of(&format!("a/b@{r}"), vec![at_ref(r, "x.yml")], i));
+            let fake = FakeModel::new(vec![]).wants(wants.collect());
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            for (r, text) in refs.into_iter().zip(["l: 1\n", "l: 1\n", "i: 1\n"]) {
+                assert_eq!(rec(&f, &at_ref(r, "x.yml")), Some(Ok(text.into())), "{r}");
+            }
+            let reqs = server.received_requests().await.expect("recorded");
+            let asked: Vec<_> = reqs.iter().map(|r| r.url.query()).collect();
+            assert_eq!(asked, [Some("ref=main")]);
+            assert_eq!(warnings(&diag), Vec::<String>::new());
+        }
+
+        /// VD59 rev. 5, row 74: the copy of a `sources` path is checked at its
+        /// origin's host, for its origin's project; the include's host is not
+        /// asked.
+        #[tokio::test]
+        async fn phase_upstream_asks_origin_host_only() {
+            let lib = Checkout::new("up-origin", &[("x.yml", "l: 1\n")]);
+            let (include, origin) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("o: 1\n")).await);
+            let diag = Arc::default();
+            let mut env = check_env();
+            env.gitlab_hosts = vec![MIRROR.into()];
+            env.remote_reads.hosts.insert(MIRROR.into(), None);
+            let env = with_path(env, "teama/lib", Ok(lib.copy("", MIRROR, "TeamA/Lib")));
+            let fake = FakeModel::new(vec![]).wants(vec![want_in("teama/lib", "x.yml", 0)]);
+            let (ctx, files) = (ctx2(&include, &origin, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert!(paths(&include).await.is_empty());
+            assert_eq!(paths(&origin).await, [files_api("TeamA%2FLib", "x.yml")]);
+            let e = of("teama/lib", "x.yml");
+            assert_eq!(rec(&f, &e), Some(Ok("o: 1\n".into())));
+            assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+        }
+
+        /// D672, D676 (VD71): a host that may not be asked: no request, the
+        /// copy's text, and one note says why, no warning; what a followed
+        /// file includes gets none (D655 rev. 2).
+        #[tokio::test]
+        async fn phase_upstream_refused_note() {
+            let nested = "include: project:teama/shared:z.yml\n";
+            let lib = Checkout::new("up-refused", &[("x.yml", nested)]);
+            let shared = Checkout::new("up-refused-2", &[("z.yml", "s: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let copies = vec![
+                lib.copy("lib", HOST, "a/b"),
+                shared.copy("shared", HOST, "teama/shared"),
+            ];
+            let mut env = with_copies(check_env(), copies);
+            env.remote_reads.hosts.clear();
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert!(paths(&server).await.is_empty());
+            assert_eq!(rec(&f, &ext("x.yml")), Some(Ok(nested.into())));
+            let z = of("teama/shared", "z.yml");
+            assert_eq!(nested_rec(&f, &z), Some(Ok("s: 1\n".into())));
+            let why = format!("was not asked (remote reads to {HOST} are not allowed)");
+            let notes = vec![
+                copy_line("a/b", &head(&lib), &why),
+                read_note(&label("x.yml"), &format!("lib {MAIN}"), &head(&lib)),
+            ];
+            assert_eq!(notes_warnings(&diag), (notes, vec![]));
+        }
+
+        /// V §6.1: a `sources` URL that is used is not this switch's: one
+        /// request, to its host, though a copy has the file; passed over, it
+        /// leaves the include to the copy, which is checked at its origin.
+        #[tokio::test]
+        async fn phase_upstream_url_entry_unaffected() {
+            let lib = Checkout::new("up-url", &[("x.yml", "l: 1\n")]);
+            for api_sources in [true, false] {
+                let (include, url) = (serve(|_| ok("i: 1\n")).await, serve(|_| ok("u: 1\n")).await);
+                let diag = Arc::default();
+                let env = ProjectEnv {
+                    api_sources,
+                    api_includes: false,
+                    check_upstream: true,
+                    ..url_env()
+                };
+                let env = with_copies(env, vec![lib.copy("lib", HOST, "a/b")]);
+                let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                let (ctx, files) = (ctx2(&include, &url, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                let (text, to_url, to_origin, notes) = if api_sources {
+                    (
+                        "u: 1\n",
+                        vec![files_api("m%2Flib", "x.yml")],
+                        vec![],
+                        vec![],
+                    )
+                } else {
+                    let notes = vec![passed_over("api-sources = false")];
+                    ("i: 1\n", vec![], vec![files_api("a%2Fb", "x.yml")], notes)
+                };
+                assert_eq!(rec(&f, &ext("x.yml")), Some(Ok(text.into())));
+                assert_eq!(paths(&url).await, to_url);
+                assert_eq!(paths(&include).await, to_origin);
+                assert_eq!(notes_warnings(&diag), (notes, vec![]));
+            }
+        }
+
+        /// Property (VD66, P §9.8, D685): with `api-includes` off, GitLab is
+        /// asked iff the switch is on and a copy has the file, with at most
+        /// 1 MiB; a larger one stays unreadable, as with the switch off.
+        #[tokio::test]
+        async fn phase_upstream_requests_iff_copy_has_file() {
+            let large = "x".repeat(crate::git::read_at::BLOB_CAP as usize + 1);
+            for case in ["has", "large", "no file", "no ref", "unusable", "no copy"] {
+                let file = if case == "no file" { "y.yml" } else { "x.yml" };
+                let text = if case == "large" { &large } else { "l: 1\n" };
+                let lib = Checkout::new("up-iff", &[(file, text)]);
+                if case == "unusable" {
+                    lib.0.config("extensions.refStorage", "reftable");
+                }
+                let git_ref = if case == "no ref" { "gone" } else { "main" };
+                let e = at_ref(git_ref, "x.yml");
+                for on in [false, true] {
+                    let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+                    let copies = (case != "no copy").then(|| lib.copy("lib", HOST, "a/b"));
+                    let mut env = with_copies(check_env(), copies.into_iter().collect());
+                    env.check_upstream = on;
+                    let fake = FakeModel::new(vec![]).wants(vec![want_of("x", vec![e.clone()], 0)]);
+                    let (ctx, files) = (ctx(&server, &diag), files());
+                    let f = run(&fake, &ctx, &env, &files).await;
+                    let requests = paths(&server).await.len();
+                    assert_eq!(requests, usize::from(on && case == "has"), "{case} {on}");
+                    let got = rec(&f, &e).expect("recorded");
+                    match case {
+                        "has" => assert_eq!(got.as_deref(), Ok(["l: 1\n", "i: 1\n"][on as usize])),
+                        "large" => assert_eq!(got, Err("could not be read (too large)".into())),
+                        _ => assert!(got.is_err_and(|t| t.starts_with(NOTE_PREFIX)), "{case}"),
+                    }
+                }
+            }
         }
 
         // Includes of a file read from a copy (D652).
