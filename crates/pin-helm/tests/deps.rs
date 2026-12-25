@@ -5,14 +5,31 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use pin_core::edit::{Splice, apply};
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
 use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
 use pin_core::report::{ReasonClass, Status};
-use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::run::{BasicAuth, Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::ver::semver::Constraint;
 use pin_helm::{CHART_DEPENDENCY, Helm, KINDS};
-use wiremock::MockServer;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The repository `https://r/x`.
+/// Out of order, as an index may be.
+const REDIS: [&str; 5] = ["1.2.5", "2.0.0", "1.3.0-rc.1", "1.2.7", "1.9.0"];
+
+/// The `index.yaml` of a repository with these charts.
+fn index(charts: &[(&str, &[&str])]) -> String {
+    let entries = charts.iter().map(|(name, versions)| {
+        let items = versions
+            .iter()
+            .map(|v| format!("  - {{name: {name}, version: \"{v}\", urls: [a]}}\n"));
+        format!("  {name}:\n{}", items.collect::<String>())
+    });
+    format!("apiVersion: v1\nentries:\n{}", entries.collect::<String>())
+}
+
+/// The repository `https://r/x`; every other path answers 404.
 struct Repo {
     server: MockServer,
 }
@@ -20,6 +37,16 @@ struct Repo {
 impl Repo {
     async fn start() -> Self {
         let server = MockServer::start().await;
+        let charts = index(&[("redis", &REDIS), ("odd", &["1.1.0", "1.2"])]);
+        for (at, body) in [
+            ("/x/index.yaml", charts),
+            ("/bad/index.yaml", "a: [".into()),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
         Self { server }
     }
 
@@ -138,6 +165,152 @@ async fn deps_rows_make_no_request() {
         assert_eq!(f.reason_class, Some(ReasonClass::Off));
     }
     assert_eq!(repo.requests().await, 0);
+}
+
+fn edited(text: &str, found: &[Finding]) -> String {
+    let edits: Vec<Splice> = found.iter().flat_map(|f| f.edits.clone()).collect();
+    apply(text, &edits)
+}
+
+/// B1–B4, B8, B36: a range becomes the version Helm takes for it, and the
+/// comment keeps the range.
+#[tokio::test]
+async fn a_range_is_pinned() {
+    let repo = Repo::start().await;
+    for (written, pinned) in [
+        ("~1.2", "1.2.7  # ~1.2"),
+        ("\"~1.2\"", "\"1.2.7\"  # ~1.2"),
+        ("'~1.2'", "'1.2.7'  # ~1.2"),
+        ("1.2", "1.2.7  # 1.2"),
+        ("1", "1.9.0  # 1"),
+        ("\"*\"", "\"2.0.0\"  # *"),
+        ("\">=1 <2\"", "\"1.9.0\"  # >=1 <2"),
+        ("1.x", "1.9.0  # 1.x"),
+        ("^1 || ^3", "1.9.0  # ^1 || ^3"),
+        ("1.2 - 1.4", "1.2.7  # 1.2 - 1.4"),
+        ("\">=1.3.0-0 <1.4.0\"", "\"1.3.0-rc.1\"  # >=1.3.0-0 <1.4.0"),
+    ] {
+        let text = redis(written);
+        let found = repo.plan(&text).await;
+        let [f] = &found[..] else { panic!("{found:?}") };
+        assert_eq!((f.status, &f.reason), (Status::Pinned, &None), "{written}");
+        assert_eq!(edited(&text, &found), redis(pinned), "{written}");
+        let (new, range) = pinned.split_once("  # ").unwrap();
+        assert_eq!((f.old.as_str(), f.new.as_deref()), (written, Some(new)));
+        assert_eq!(f.reference, format!("https://r/x/redis:{range}"));
+        assert!(
+            Constraint::parse(new.trim_matches(['"', '\'']))
+                .unwrap()
+                .is_exact()
+        );
+    }
+}
+
+/// B14, B38, and a file with Windows line ends or without a last one.
+#[tokio::test]
+async fn a_range_is_pinned_wherever_it_is_written() {
+    let repo = Repo::start().await;
+    for (text, want) in [
+        (
+            "dependencies:\n- {name: redis, version: ~1.2, repository: https://r/x}\nx: 1\n",
+            "dependencies:\n- {name: redis, version: 1.2.7, repository: https://r/x}  # ~1.2\nx: 1\n",
+        ),
+        (
+            "dependencies:\r\n- name: redis\r\n  version: ~1.2\r\n  repository: \"@stable\"\r\n",
+            "dependencies:\r\n- name: redis\r\n  version: 1.2.7  # ~1.2\r\n  repository: \"@stable\"\r\n",
+        ),
+        (
+            "dependencies:\n- name: redis\n  repository: alias:stable\n  version: ~1.2",
+            "dependencies:\n- name: redis\n  repository: alias:stable\n  version: 1.2.7  # ~1.2",
+        ),
+    ] {
+        let found = repo.plan(text).await;
+        assert_eq!(edited(text, &found), want);
+        assert_eq!(found[0].reference, "https://r/x/redis:~1.2");
+    }
+}
+
+/// B9, B10, B26, B32, B36: the reason of a range that has no version, next to
+/// a dependency that is pinned all the same.
+#[tokio::test]
+async fn an_unresolved_range_does_not_stop_the_others() {
+    let repo = Repo::start().await;
+    for (name, version, url, reason) in [
+        (
+            "redis",
+            "~9",
+            "https://r/x",
+            "no version of redis matches ~9",
+        ),
+        (
+            "redis",
+            "\"1.10\"",
+            "https://r/x",
+            "no version of redis matches 1.10",
+        ),
+        (
+            "other",
+            "~1.2",
+            "https://r/x",
+            "chart other not in index.yaml",
+        ),
+        ("odd", "~1", "https://r/x", "index version is not N.N.N"),
+        (
+            "redis",
+            "~1.2",
+            "https://r/none",
+            "index.yaml: 404 Not Found",
+        ),
+        ("redis", "~1.2", "https://r/bad", "index.yaml: "),
+    ] {
+        let bad = format!("name: {name}\nversion: {version}\nrepository: {url}");
+        let text = format!(
+            "{}{}",
+            dependency(&bad),
+            redis("~1.2").trim_start_matches("dependencies:\n")
+        );
+        let found = repo.plan(&text).await;
+        let [f, good] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(f.status, Status::Unresolved, "{bad}");
+        assert!(f.reason.as_deref().unwrap().starts_with(reason), "{f:?}");
+        assert_eq!(f.reason_class, Some(ReasonClass::Error));
+        assert!(f.edits.is_empty() && f.new.is_none(), "{f:?}");
+        assert_eq!(good.status, Status::Pinned, "{bad}");
+    }
+}
+
+/// B23: what the client refuses, without a request.
+#[tokio::test]
+async fn credentials_are_not_sent_over_http() {
+    let repo = Repo::start().await;
+    let mut env = repo.env();
+    let auth = BasicAuth {
+        user: "u".into(),
+        password: "p".into(),
+    };
+    env.helm_repos.insert("r".into(), Some(auth));
+    let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, env);
+    let found = plan(&ctx, &redis("~1.2").replace("https:", "http:")).await;
+    assert_eq!(found[0].status, Status::Unresolved);
+    assert_eq!(
+        found[0].reason.as_deref(),
+        Some("http repository with a credential binding: credentials are never sent over http")
+    );
+    assert_eq!(repo.requests().await, 0);
+}
+
+#[tokio::test]
+async fn second_run_is_ok_without_request() {
+    let repo = Repo::start().await;
+    let text = redis("\">=1 <2\"");
+    let once = edited(&text, &repo.plan(&text).await);
+    let requests = repo.requests().await;
+    assert_eq!(requests, 1);
+    let found = repo.plan(&once).await;
+    assert_eq!((found[0].status, found[0].edits.len()), (Status::Ok, 0));
+    assert_eq!(repo.requests().await, requests);
 }
 
 /// The name of a file says what is looked for in it (D727).

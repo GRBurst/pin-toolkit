@@ -28,20 +28,22 @@ pub enum Repo {
     Oci(ChartRef),
 }
 
-/// One dependency the scan found.
+/// A dependency with the version token `text[start..end]` (quotes included).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dep {
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+    pub repo: Repo,
+    /// The version as written, without quotes.
+    pub constraint: Constraint,
+}
+
+/// One entry of `dependencies`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DepTarget {
-    /// The version token `text[start..end]` (quotes included).
-    Dep {
-        line: usize,
-        start: usize,
-        end: usize,
-        name: String,
-        repo: Repo,
-        /// As written, without quotes.
-        version: String,
-        constraint: Constraint,
-    },
+    Dep(Dep),
     /// Reported `skipped (<reason>)`, never resolved.
     Skip {
         line: usize,
@@ -57,12 +59,7 @@ impl DepTarget {
     /// What reports and `ignore` patterns name (D736).
     pub fn reference(&self) -> String {
         match self {
-            DepTarget::Dep {
-                name,
-                repo,
-                version,
-                ..
-            } => reference(Some(repo), name, version),
+            DepTarget::Dep(d) => reference(Some(&d.repo), &d.name, d.constraint.as_str()),
             DepTarget::Skip { reference, .. } => reference.clone(),
         }
     }
@@ -100,7 +97,7 @@ pub fn discover(
         .chain(aliased_items(&nodes).filter_map(|n| file.aliased(n)))
         .collect();
     found.sort_by_key(|t| match t {
-        DepTarget::Dep { start, .. } | DepTarget::Skip { start, .. } => *start,
+        DepTarget::Dep(Dep { start, .. }) | DepTarget::Skip { start, .. } => *start,
     });
     Ok(found)
 }
@@ -216,14 +213,16 @@ impl File<'_> {
         };
         let reference = reference(repo.as_ref().ok(), &name, &part(version));
         let old = version.map_or("", |n| first_line(self.token(n)));
-        let dep = self.dep(item, name, repo);
-        Some(dep.unwrap_or_else(|reason| DepTarget::Skip {
-            line,
-            start,
-            reference,
-            old: old.to_string(),
-            reason,
-        }))
+        Some(match self.dep(item, name, repo) {
+            Ok(dep) => DepTarget::Dep(dep),
+            Err(reason) => DepTarget::Skip {
+                line,
+                start,
+                reference,
+                old: old.to_string(),
+                reason,
+            },
+        })
     }
 
     /// A node as written.
@@ -238,12 +237,7 @@ impl File<'_> {
     }
 
     /// The dependency, or why it is skipped.
-    fn dep(
-        &self,
-        item: &Item,
-        name: String,
-        repo: Result<Repo, Reason>,
-    ) -> Result<DepTarget, Reason> {
+    fn dep(&self, item: &Item, name: String, repo: Result<Repo, Reason>) -> Result<Dep, Reason> {
         let used = || item.fields.iter().flatten();
         if self.anchors.merges(item.path) {
             return Err("merge key".into());
@@ -283,13 +277,12 @@ impl File<'_> {
         if !is_exact(&repo, &constraint) {
             self.comment_place(version)?;
         }
-        Ok(DepTarget::Dep {
+        Ok(Dep {
             line: version.line,
             start: version.span.start,
             end: version.span.end,
             name,
             repo,
-            version: value.to_string(),
             constraint,
         })
     }
@@ -320,8 +313,14 @@ impl File<'_> {
 }
 
 /// Helm takes this version without looking for others (D728).
-pub(crate) fn is_exact(repo: &Repo, c: &Constraint) -> bool {
+fn is_exact(repo: &Repo, c: &Constraint) -> bool {
     c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(c.as_str())
+}
+
+impl Dep {
+    pub fn is_exact(&self) -> bool {
+        is_exact(&self.repo, &self.constraint)
+    }
 }
 
 /// `{repo}/{name}:{version}`, or `{name}:{version}` when the written
@@ -387,21 +386,13 @@ mod tests {
         found(text)
             .into_iter()
             .map(|t| match t {
-                DepTarget::Dep {
-                    line,
-                    start,
-                    end,
-                    name,
-                    repo,
-                    version,
-                    constraint,
-                } => {
-                    assert_eq!(constraint.as_str(), version);
-                    let repo = match repo {
+                DepTarget::Dep(d) => {
+                    let version = d.constraint.as_str().to_string();
+                    let repo = match d.repo {
                         Repo::Index(url) => url.to_string(),
                         Repo::Oci(chart) => chart.to_string(),
                     };
-                    (line, &text[start..end], name, repo, version)
+                    (d.line, &text[d.start..d.end], d.name, repo, version)
                 }
                 DepTarget::Skip { .. } => panic!("{text:?}: {t:?}"),
             })
@@ -590,7 +581,7 @@ mod tests {
             let why: Vec<_> = (found.iter())
                 .map(|t| match t {
                     DepTarget::Skip { reason, .. } => &**reason,
-                    DepTarget::Dep { .. } => "none",
+                    DepTarget::Dep(_) => "none",
                 })
                 .collect();
             assert_eq!(why, reasons, "{text:?}");
@@ -677,7 +668,7 @@ mod tests {
             let text = format!("dependencies: {dependencies}");
             let got: Vec<String> = (found(&text).into_iter())
                 .map(|t| match t {
-                    DepTarget::Dep { .. } => "ok".to_string(),
+                    DepTarget::Dep(_) => "ok".to_string(),
                     DepTarget::Skip { reason, .. } => reason.into(),
                 })
                 .collect();
