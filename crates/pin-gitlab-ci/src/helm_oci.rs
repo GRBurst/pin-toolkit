@@ -3,11 +3,12 @@
 
 use pin_core::edit::{Splice, apply, requote};
 use pin_core::oci::chart::{is_helm_exact, tag_of, version_of};
-use pin_core::oci::{ChartDecision, ChartRef, decide_chart, decide_chart_pin};
+use pin_core::oci::{ChartDecision, ChartRef, decide_chart, decide_chart_pin, decide_chart_range};
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
+use pin_core::ver::semver::Constraint;
 use pin_core::yaml::{self, Node, ScalarRef, ScanOpts};
 
 use crate::discover::PinTarget;
@@ -82,7 +83,23 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &PinTarget) -> Findi
     }
     let wanted = ver.map(str::to_string).or(c.tag.as_deref().map(version_of));
     if let Some(v) = wanted.filter(|v| !is_helm_exact(v)) {
-        return f.skipped(Skip::new(ReasonClass::Policy, format!("version range {v}")));
+        // D742: a range is resolved iff `--version` can be rewritten and the
+        // chart word names no version of its own.
+        let editable = version.as_ref().is_some_and(|t| t.span.is_some());
+        let free = editable && c.tag.is_none() && c.digest.is_none();
+        let Some(range) = free.then(|| Constraint::parse(&v)).flatten() else {
+            return f.skipped(Skip::new(ReasonClass::Policy, format!("version range {v}")));
+        };
+        return match decide_chart_range(ctx, &c, &range).await {
+            Err(s) => f.unresolved(s),
+            Ok((p, digest)) => {
+                let new = ChartRef {
+                    digest: Some(digest),
+                    ..c
+                };
+                written(f, src, t, &new, Done::Pinned, Some((v, p)))
+            }
+        };
     }
     let tag = c.tag.clone().or(ver.map(tag_of));
     // L1: an update needs the `--version` token; without a span the row is
@@ -226,7 +243,8 @@ fn strip_quote(s: &str, q: Option<char>, first: bool) -> Option<&str> {
     }
 }
 
-/// (b) Every replacement is `^["']?[A-Za-z0-9._:/@_-]+["']?$`, with a
+/// (b) Every replacement is `^["']?[A-Za-z0-9._:/@_+-]+["']?$` (`+`: build
+/// metadata of a `--version`), with a
 /// quote at an end only where the replaced token has the same one.
 fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
     for e in edits {
@@ -239,7 +257,7 @@ fn guard_charset(text: &str, edits: &[Splice]) -> Result<(), &'static str> {
         else {
             return Err("replacement outside the charset");
         };
-        let ok = |c: char| c.is_ascii_alphanumeric() || "._:/@-".contains(c) || c == '_';
+        let ok = |c: char| c.is_ascii_alphanumeric() || "._:/@-+".contains(c) || c == '_';
         if core.is_empty() || !core.chars().all(ok) {
             return Err("replacement outside the charset");
         }
@@ -436,11 +454,11 @@ mod tests {
         assert_eq!(scalar_at(text, &other_doc), None);
     }
 
-    /// (b) the charset check alone refuses `+`: the re-scan passes.
+    /// (b) the charset check alone refuses `~`: the re-scan passes.
     #[test]
     fn guard_charset_alone_refuses_a_row() {
         let doc = "j:\n  script:\n    - helm pull oci://h.io/c\n";
-        let (t, edits, words) = pin_of(doc, "oci://h.io/c+x", None);
+        let (t, edits, words) = pin_of(doc, "oci://h.io/c~x", None);
         assert!(guard_charset(doc, &edits).is_err());
         assert_eq!(guard_rescan(doc, &t, &edits, &words), Ok(()));
         assert!(guard_edits(doc, &t, &edits, &words).is_err());
@@ -580,10 +598,11 @@ mod tests {
         assert_eq!(f.status, Status::Skipped, "{f:?}");
         assert_eq!(f.reason_class, Some(ReasonClass::Policy), "{f:?}");
 
-        // a version range: policy.
-        let text = "j:\n  script:\n    - helm install r oci://h.io/c --version '>=1.0'\n";
-        let t = discover(text).unwrap().remove(0);
-        let src = Source::new(Path::new("a.yml"), text);
+        // a version range on a chart with a digest: policy.
+        let text =
+            format!("j:\n  script:\n    - helm install r oci://h.io/c@{SHA} --version '>=1.0'\n");
+        let t = discover(&text).unwrap().remove(0);
+        let src = Source::new(Path::new("a.yml"), &text);
         let f = resolve(&ctx, &src, &t).await;
         assert_eq!(f.status, Status::Skipped, "{f:?}");
         assert_eq!(f.reason_class, Some(ReasonClass::Policy), "{f:?}");

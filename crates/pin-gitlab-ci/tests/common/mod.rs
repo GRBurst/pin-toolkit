@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pin_core::edit::{Splice, apply, coalesce_comments, version_comment};
 use pin_core::gitlab::GitLabClient;
+use pin_core::oci::chart::is_helm_exact;
 use pin_core::oci::{ChartRef, ImageRef, RegistryClient, manifest_digest};
 use pin_core::plugin::{DynPlugin, Finding, KindSet};
 use pin_core::report::{Report, Row, Status};
@@ -638,22 +639,28 @@ fn comment_item_replaced(o_line: &str, l: &str, rows: &[&Row]) -> bool {
         })
 }
 
-/// The `(new, old)` version swaps of the `updated` helm-oci rows, from their
-/// reasons: `--version {old} -> {new}`, or the moved form
+/// The `(new, old)` version swaps of the helm-oci rows, from their reasons:
+/// `--version {old} -> {new}` of an `updated` row, or of a `pinned` one whose
+/// `old` is a version range (C5, M8b); or, `updated` only, the moved form
 /// `tag moved: {old} was …; updated to {new}` (M7.T23: the moved reason
 /// replaces the `--version` one).
 pub fn helm_version_swaps(rows: &[&Row]) -> Vec<(String, String)> {
     rows.iter()
-        .filter(|r| r.kind == pin_gitlab_ci::HELM_OCI && r.status == Status::Updated)
+        .filter(|r| r.kind == pin_gitlab_ci::HELM_OCI)
         .filter_map(|r| {
             let reason = r.reason.as_deref()?;
-            let (old, new) = match reason.strip_prefix("--version ") {
-                Some(rest) => rest.split_once(" -> ")?,
-                None => {
+            let flag = reason
+                .strip_prefix("--version ")
+                .and_then(|rest| rest.split_once(" -> "));
+            let (old, new) = match (r.status, flag) {
+                (Status::Updated, Some(swap)) => swap,
+                (Status::Updated, None) => {
                     let rest = reason.strip_prefix("tag moved: ")?;
                     let (old, _) = rest.split_once(" was ")?;
                     (old, rest.rsplit_once("; updated to ")?.1)
                 }
+                (Status::Pinned, Some((old, new))) if !is_helm_exact(old) => (old, new),
+                _ => return None,
             };
             Some((new.to_string(), old.to_string()))
         })
@@ -972,5 +979,20 @@ mod swap_tests {
             "--version 1.0.0 -> 1.2.0",
         )];
         assert!(check_lines(o, e, &rows).is_err());
+    }
+
+    /// M8b: a `pinned` row rewrites `--version` only for a range.
+    #[test]
+    fn version_swap_of_a_pinned_row_needs_a_range() {
+        let o = "helm pull oci://h/c --version ~1.2\n";
+        let e = "helm pull oci://h/c@sha256:1 --version 1.2.0\n";
+        let pinned = |reason| {
+            let new = "oci://h/c@sha256:1";
+            [row(1, Status::Pinned, "oci://h/c", new, reason)]
+        };
+        let range = pinned("--version ~1.2 -> 1.2.0");
+        assert_eq!(check_lines(o, e, &range).map(|_| ()), Ok(()));
+        let o = o.replace("~1.2", "1.0.0");
+        assert!(check_lines(&o, e, &pinned("--version 1.0.0 -> 1.2.0")).is_err());
     }
 }

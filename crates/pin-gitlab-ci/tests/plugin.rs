@@ -2177,6 +2177,126 @@ fn helm_ctx(fakes: &Fakes) -> Ctx {
         .with_oci(Ok(registry_client(fakes)))
 }
 
+/// C5 (M8b, rows B28–B31): a `--version` range becomes the highest matching
+/// version of the tag list, and the chart word gets its digest.
+#[tokio::test]
+async fn helm_range_resolves() {
+    let fakes = start_fakes().await;
+    let ctx = helm_ctx(&fakes);
+    let a = format!("{HC}/app");
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let with_reason = |mut row: HRow, reason: &str| {
+        row.4 = Some(reason.to_string());
+        row
+    };
+    // B30 first: these send no request
+    let skipped = [
+        (
+            "not editable",
+            format!("helm pull {a} --version ~1.'2'"),
+            "~1.2",
+        ),
+        (
+            "digest",
+            format!("helm pull {a}@{zero} --version ~1.2"),
+            "~1.2",
+        ),
+        (
+            "no range",
+            format!("helm pull {a} --version nightly"),
+            "nightly",
+        ),
+    ]
+    .map(|(name, item, range)| {
+        let row = hrow(name, item, Status::Skipped, &[]);
+        with_reason(row, &format!("version range {range}"))
+    });
+    check_helm_rows(&ctx, skipped.to_vec()).await;
+    assert!(fakes.registry.received_requests().await.unwrap().is_empty());
+
+    // (row, item, --version token, its replacement, range, picked version, tag)
+    let rows = [
+        (
+            "28",
+            "helm install r CHART --version ~1.2",
+            "~1.2",
+            "1.2.0",
+            "~1.2",
+            "1.2.0",
+            "1.2.0",
+        ),
+        (
+            "29 quoted",
+            "helm install r CHART --version '>=1 <2'",
+            "'>=1 <2'",
+            "'1.2.0'",
+            ">=1 <2",
+            "1.2.0",
+            "1.2.0",
+        ),
+        (
+            "29 equals",
+            "helm install r CHART --version=^1",
+            "^1",
+            "1.2.0",
+            "^1",
+            "1.2.0",
+            "1.2.0",
+        ),
+        (
+            "29 double",
+            "helm pull --version \"1.x\" CHART",
+            "\"1.x\"",
+            "\"1.2.0\"",
+            "1.x",
+            "1.2.0",
+            "1.2.0",
+        ),
+        (
+            "star",
+            "helm pull CHART --version '*'",
+            "'*'",
+            "'2.0.0'",
+            "*",
+            "2.0.0",
+            "2.0.0",
+        ),
+        (
+            "31",
+            "helm pull CHART --version ~1.1",
+            "~1.1",
+            "1.1.1+build.5",
+            "~1.1",
+            "1.1.1+build.5",
+            "1.1.1_build.5",
+        ),
+    ];
+    for (name, item, old, new, range, picked, tag) in rows {
+        let item = item.replace("CHART", &a);
+        let edits = [
+            (a.clone(), format!("{a}@{}", d(tag))),
+            (old.to_string(), new.to_string()),
+        ];
+        let row = hrow(name, item.clone(), Status::Pinned, &edits);
+        let reason = format!("--version {range} -> {picked}");
+        check_helm_rows(&ctx, vec![with_reason(row, &reason)]).await;
+        // the result is settled: `ok`, no edit
+        assert_eq!(
+            assert_helm_edits_exact(&ctx, name, &script_item(&item)).await,
+            1
+        );
+    }
+
+    let none = hrow(
+        "no match",
+        format!("helm pull {a} --version ~9"),
+        Status::Unresolved,
+        &[],
+    );
+    let why = "no version of org/charts/app matches ~9";
+    check_helm_rows(&ctx, vec![with_reason(none, why)]).await;
+}
+
 /// §D rows 14, 16, 18, 21–24, 34, 44, 49, 52 (+ review nit n1): skips that
 /// send no request.
 #[tokio::test]
@@ -2187,31 +2307,6 @@ async fn helm_skips_without_request() {
     let push_pull = "a:\n  script:\n    - helm push app.tgz oci://ghcr.io/org/built\nb:\n  script:\n    - helm pull oci://ghcr.io/org/built/app --version 1.0.0\n".to_string();
     let one = |item: String| script_item(&item);
     let rows: Vec<(&str, String, Vec<&str>)> = vec![
-        (
-            "14 ~",
-            one(format!("helm install r {HC}/app --version ~1.2")),
-            vec!["version range ~1.2"],
-        ),
-        (
-            "14 ^",
-            one(format!("helm install r {HC}/app --version ^1")),
-            vec!["version range ^1"],
-        ),
-        (
-            "14 >=",
-            one(format!("helm install r {HC}/app --version \">=1.0.0\"")),
-            vec!["version range >=1.0.0"],
-        ),
-        (
-            "14 x",
-            one(format!("helm install r {HC}/app --version 1.x")),
-            vec!["version range 1.x"],
-        ),
-        (
-            "14 *",
-            one(format!("helm install r {HC}/app --version '*'")),
-            vec!["version range *"],
-        ),
         (
             "14 :range tag",
             one(format!("helm install r {HC}/app:1.1.0 --version ~1.2")),
