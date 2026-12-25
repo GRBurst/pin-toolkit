@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use pin_core::edit::{Splice, requote, trailing_comment};
+use pin_core::oci::chart::chart_versions;
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{ReasonClass, Skip, Status};
@@ -73,9 +74,15 @@ async fn pin(ctx: &Ctx, src: &Source<'_>, dep: &Dep) -> Result<(String, Vec<Spli
 
 /// The versions Helm chooses from.
 async fn versions(ctx: &Ctx, dep: &Dep) -> Result<Vec<Dated>, Skip> {
-    let found = match &dep.repo {
-        Repo::Index(url) => ctx.helm_versions(url, &dep.name).await,
-        Repo::Oci(_) => Err("internal: not resolved yet".to_string()),
+    let versions = match &dep.repo {
+        Repo::Index(url) => ctx.helm_versions(url, &dep.name).await.map_err(error)?,
+        Repo::Oci(c) => {
+            let tags = ctx.oci_tags(&c.image_ref(None)).await;
+            let tags = tags.map_err(|e| error(format!("tag list: {e}")))?;
+            // a registry's tag list has no dates
+            let versions = chart_versions(&tags).into_iter();
+            versions.map(|v| (v, None)).collect()
+        }
     };
-    found.map(|v| Dated::list(&v)).map_err(error)
+    Ok(Dated::list(&versions))
 }

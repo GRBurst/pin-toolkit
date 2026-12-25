@@ -1,11 +1,12 @@
 //! The dependencies of a chart through `DynPlugin::plan` (M8b): a fake
 //! classic repository behind `Ctx` (D38).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
 use pin_core::edit::{Splice, apply};
+use pin_core::oci::RegistryClient;
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
 use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
 use pin_core::report::{ReasonClass, Status};
@@ -29,7 +30,8 @@ fn index(charts: &[(&str, &[&str])]) -> String {
     format!("apiVersion: v1\nentries:\n{}", entries.collect::<String>())
 }
 
-/// The repository `https://r/x`; every other path answers 404.
+/// The repository `https://r/x`, and the registry `h.example` with the chart
+/// `p/redis`; every other path answers 404.
 struct Repo {
     server: MockServer,
 }
@@ -47,6 +49,13 @@ impl Repo {
                 .mount(&server)
                 .await;
         }
+        let tags = [&REDIS[..], &["latest", "v1.2.9", "1.2"]].concat();
+        Mock::given(path("/v2/p/redis/tags/list"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "tags": tags })),
+            )
+            .mount(&server)
+            .await;
         Self { server }
     }
 
@@ -57,7 +66,9 @@ impl Repo {
     }
 
     fn ctx(&self, update: UpdatePolicy) -> Ctx {
-        Ctx::new(update, 0, self.env())
+        let hosts = HashMap::from([("h.example".to_string(), self.server.uri())]);
+        let client = RegistryClient::new(Default::default(), hosts);
+        Ctx::new(update, 0, self.env()).with_oci(Ok(client))
     }
 
     async fn plan(&self, text: &str) -> Vec<Finding> {
@@ -228,6 +239,75 @@ async fn a_range_is_pinned_wherever_it_is_written() {
         assert_eq!(edited(text, &found), want);
         assert_eq!(found[0].reference, "https://r/x/redis:~1.2");
     }
+}
+
+/// A Chart.yaml whose only dependency is redis from `oci://h.example/p`.
+fn oci(version: &str) -> String {
+    redis(version).replace("https://r/x", "oci://h.example/p")
+}
+
+/// B6; no manifest request, because no digest is written (H1).
+#[tokio::test]
+async fn oci_dependency_requests_only_the_tag_list() {
+    let repo = Repo::start().await;
+    for (written, pinned) in [
+        ("~1.2", "1.2.7  # ~1.2"),
+        ("\"^1.2\"", "\"1.9.0\"  # ^1.2"),
+        ("1.x", "1.9.0  # 1.x"),
+    ] {
+        let found = repo.plan(&oci(written)).await;
+        assert_eq!(found[0].status, Status::Pinned, "{found:?}");
+        assert_eq!(edited(&oci(written), &found), oci(pinned), "{written}");
+    }
+    let found = repo.plan(&oci("~1.2")).await;
+    assert_eq!(found[0].reference, "oci://h.example/p/redis:~1.2");
+    let requests = repo.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    for r in &requests {
+        assert_eq!(r.url.path(), "/v2/p/redis/tags/list");
+    }
+}
+
+#[tokio::test]
+async fn an_unresolved_oci_range_has_a_reason() {
+    let repo = Repo::start().await;
+    for (text, reason) in [
+        (oci("~9"), "no version of redis matches ~9"),
+        (
+            oci("~1.2").replace("name: redis", "name: other"),
+            "tag list: ",
+        ),
+    ] {
+        let found = repo.plan(&text).await;
+        let [f] = &found[..] else { panic!("{found:?}") };
+        assert_eq!((f.status, f.edits.len()), (Status::Unresolved, 0), "{f:?}");
+        assert!(f.reason.as_deref().unwrap().starts_with(reason), "{f:?}");
+    }
+}
+
+/// B7: Helm takes such a version as the tag, without a list.
+#[tokio::test]
+async fn oci_version_with_missing_parts_is_exact() {
+    let repo = Repo::start().await;
+    for version in ["1.2", "1", "v1.2", "1.2.7", "\"=1.2.7\""] {
+        let found = repo.plan(&oci(version)).await;
+        assert_eq!(
+            (found[0].status, found[0].edits.len()),
+            (Status::Ok, 0),
+            "{found:?}"
+        );
+    }
+    assert_eq!(repo.requests().await, 0);
+}
+
+#[tokio::test]
+async fn oci_name_with_tag_is_unparseable() {
+    let repo = Repo::start().await;
+    let text = oci("~1.2").replace("name: redis", "name: \"app:1.0\"");
+    let found = repo.plan(&text).await;
+    assert_eq!(found[0].status, Status::Skipped);
+    assert_eq!(found[0].reason.as_deref(), Some("unparseable reference"));
+    assert_eq!(repo.requests().await, 0);
 }
 
 /// B9, B10, B26, B32, B36: the reason of a range that has no version, next to
