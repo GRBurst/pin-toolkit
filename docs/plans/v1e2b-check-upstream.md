@@ -154,7 +154,7 @@ disjoint (§B.3).
   tests, all green, before and after (both runs in the commit body). Planted: `may_read` skips `remote-read-paths` →
   `admit_prefix_segment_bounded` and `route_prefix_passed_over` red. Size ≈ 25.
   files: crates/pin-core/src/follow.rs · verify: TC route_ && TC admit && TC phase_ && OPT0 · check: `test "$(grep -c 'remote_reads.host_allowed(' crates/pin-core/src/follow.rs)" -eq 1` · depends: T8
-- [ ] V1e2b.T9: N1 widening in the route (D682; amends VD44/D40; §F.5). `host_enabled(env, slot, key)`: the resolve set,
+- [x] V1e2b.T9: N1 widening in the route (D682; amends VD44/D40; §F.5). `host_enabled(env, slot, key)`: the resolve set,
   or `Slot::Trusted` and a host the global `[hosts]` allows for remote reads; `may_read` gains the slot. `try_url` takes
   it from `found`; `upstream` passes `Repo` (Q1 (a)); `admit_on` takes it too: `Trusted` for a same-source read of a
   URL-read file (D477), `Repo` for every other. RED: `route_trusted_host_widened`, `route_repo_entry_not_widened` (the

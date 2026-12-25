@@ -398,7 +398,8 @@ pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead>
 /// `admit` when the local sources did not serve `e`: `local` says why (the
 /// `<local>` of the reasons, D654).
 fn admit_with(env: &ProjectEnv, e: &External, local: &str) -> Result<Admitted, NotRead> {
-    admit_on(env, e, env.api_includes, &not_read_off(local), local)
+    let off = not_read_off(local);
+    admit_on(env, e, env.api_includes, &off, local, Slot::Repo)
 }
 
 /// `admit` with the switch of `via` (`Url`: `api_sources`, `SOURCES_OFF`),
@@ -407,7 +408,12 @@ fn admit_with(env: &ProjectEnv, e: &External, local: &str) -> Result<Admitted, N
 pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admitted, NotRead> {
     match via {
         Via::Api | Via::Local => admit(env, e),
-        Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF, NO_LOCAL_COPY),
+        // The file that names `e` was itself read from this host, project and
+        // ref, so its entry has passed the test for its slot (D682).
+        Via::Url => {
+            let slot = Slot::Trusted;
+            admit_on(env, e, env.api_sources, SOURCES_OFF, NO_LOCAL_COPY, slot)
+        }
     }
 }
 
@@ -435,13 +441,15 @@ pub(crate) fn same_source(file: &External, e: &External) -> bool {
     host && p1.eq_ignore_ascii_case(p2) && r1 == r2
 }
 
-/// `admit_with` with the switch `on` (else the note `off`).
+/// `admit_with` with the switch `on` (else the note `off`), for a host that
+/// an entry of `slot` may name.
 fn admit_on(
     env: &ProjectEnv,
     e: &External,
     on: bool,
     off: &str,
     local: &str,
+    slot: Slot,
 ) -> Result<Admitted, NotRead> {
     let (host, project, git_ref, file) = match e {
         External::Refused(Refusal::NotFollowed) => return Err(NotRead::NotFollowed),
@@ -455,7 +463,7 @@ fn admit_on(
         } => (host, project, git_ref, file),
     };
     let parsed = ProjectPath::parse(project);
-    let key = may_read(env, host, parsed.as_ref()).map_err(|why| match (why, &parsed) {
+    let key = may_read(env, slot, host, parsed.as_ref()).map_err(|why| match (why, &parsed) {
         (Denied::NotEnabled, _) => NotRead::Unreadable(unknown_host(host)),
         (Denied::Path(h), Some(p)) => NotRead::Note(not_allowed_for(local, &h, p)),
         (Denied::Host(h) | Denied::Path(h), _) => NotRead::Note(not_allowed(local, &h)),
@@ -532,10 +540,12 @@ pub(crate) fn route(
             },
         ) => {
             let at = (git_ref.as_deref(), file.as_str());
-            let entry = env.sources.entry(project, in_followed_file);
-            if let Some(entry) = entry.filter(|_| !matches!(pass, Pass::Moved)) {
+            let entry = env.sources.found(project, in_followed_file);
+            if let Some((slot, entry)) = entry.filter(|_| !matches!(pass, Pass::Moved)) {
                 match &entry.source {
-                    Source::GitLab { host, project } => r.try_url(env, entry, host, project, at),
+                    Source::GitLab { host, project } => {
+                        r.try_url(env, (slot, entry), host, project, at)
+                    }
                     Source::Local { .. } => r.try_path(loc, entry, env.local.entry(project), at),
                 }
             }
@@ -569,11 +579,11 @@ type RefFile<'a> = (Option<&'a str>, &'a str);
 impl Routed {
     /// The URL of `entry` (D473): an off switch, a host not allowed or a
     /// prefix not covering `project` passes the entry over (a note); a host
-    /// outside the resolve set ends the route (VD44).
+    /// that is not enabled for its slot ends the route (VD44, D682).
     fn try_url(
         &mut self,
         env: &ProjectEnv,
-        entry: &SourceEntry,
+        (slot, entry): (Slot, &SourceEntry),
         host: &str,
         project: &ProjectPath,
         (git_ref, file): RefFile<'_>,
@@ -582,7 +592,7 @@ impl Routed {
         if !env.api_sources {
             return passed(SOURCES_OFF);
         }
-        let key = match may_read(env, host, Some(project)) {
+        let key = match may_read(env, slot, host, Some(project)) {
             Ok(key) => key,
             Err(Denied::NotEnabled) => {
                 let why = entry_host_unknown(entry, host);
@@ -712,7 +722,8 @@ fn branch_like(git_ref: Option<&str>, l: &Located) -> bool {
 
 /// Why no request may go to a host.
 enum Denied {
-    /// It is outside the resolve set.
+    /// It is outside the resolve set, and no entry of the user's own config
+    /// that names it is allowed to.
     NotEnabled,
     /// Remote reads to this host (`host_key` form) are not allowed.
     Host(String),
@@ -720,13 +731,25 @@ enum Denied {
     Path(String),
 }
 
-/// The one host test before a request (D444's order, D687): the resolve set,
-/// the allowed host, its path prefixes. The host in `host_key` form.
+/// VD44 as D682 amends it: `key` (a `host_key` form) is in the resolve set, or
+/// an entry of the user's own config names it and the global `[hosts]` allows
+/// remote reads to it.
+fn host_enabled(env: &ProjectEnv, slot: Slot, key: &str) -> bool {
+    in_resolve_set(env, key) || (slot == Slot::Trusted && env.remote_reads.host_allowed(key))
+}
+
+/// The one host test before a request (D444's order, D687): the host enabled
+/// for `slot`, allowed, and its path prefixes. The host in `host_key` form.
 /// `project`: `None` when it does not parse; only the host is judged then, and
 /// the caller refuses.
-fn may_read(env: &ProjectEnv, host: &str, project: Option<&ProjectPath>) -> Result<String, Denied> {
+fn may_read(
+    env: &ProjectEnv,
+    slot: Slot,
+    host: &str,
+    project: Option<&ProjectPath>,
+) -> Result<String, Denied> {
     let key = host_key(host)
-        .filter(|k| in_resolve_set(env, k))
+        .filter(|k| host_enabled(env, slot, k))
         .ok_or(Denied::NotEnabled)?;
     if !env.remote_reads.host_allowed(&key) {
         return Err(Denied::Host(key));
@@ -744,7 +767,8 @@ pub(crate) fn upstream(env: &ProjectEnv, a: &Admitted, l: &Located) -> Upstream 
         return Upstream::Local;
     }
     let project = a.project();
-    match may_read(env, a.host(), Some(project)) {
+    // `Repo`: the widening is for `sources` URLs only (D682, §L Q1 (a)).
+    match may_read(env, Slot::Repo, a.host(), Some(project)) {
         Ok(_) => Upstream::Ask(a.clone()),
         Err(Denied::NotEnabled) => Upstream::Refused(unknown_host(a.host())),
         Err(Denied::Host(h)) => Upstream::Refused(reads_not_allowed(&h)),
@@ -1512,6 +1536,98 @@ mod tests {
         let why = entry_host_unknown(&entry, "unknown.example");
         assert_eq!(r.read, Err(NotRead::Unreadable(why)));
         assert_eq!((r.note, r.used), (None, None));
+    }
+
+    /// `env()` with `api-sources` on and the entry of `teama/lib` in `slot`
+    /// naming `MIRROR`, which the global `[hosts]` allows (`paths`) but the
+    /// repository does not list.
+    fn widened_env(slot: Slot, paths: Option<Option<Vec<PathPrefix>>>) -> ProjectEnv {
+        let mut env = ProjectEnv {
+            api_sources: true,
+            ..env()
+        };
+        let layer = match slot {
+            Slot::Repo => "repository",
+            Slot::Trusted => "global",
+        };
+        let entry = src("teamA/lib", layer, url(MIRROR, "m/lib"));
+        env.sources.insert(slot, &path("teama/lib"), entry);
+        let hosts = &mut env.remote_reads.hosts;
+        hosts.extend(paths.map(|ps| (MIRROR.into(), ps)));
+        env
+    }
+
+    /// D682 (N1, option B): an entry of the user's own config may name any
+    /// host that the global `[hosts]` allows, for a want of a run file and of
+    /// a followed file.
+    #[test]
+    fn route_trusted_host_widened() {
+        let env = widened_env(Slot::Trusted, Some(None));
+        for followed in [false, true] {
+            let r = route(&env, &on(PRIMARY, "teama/lib"), followed);
+            let (a, via) = r.read.expect("read");
+            assert_eq!((a.host(), via), (MIRROR, Via::Url));
+            assert_eq!(a.project().as_str(), "m/lib");
+            assert_eq!(r.note, None);
+        }
+    }
+
+    /// D682, VD44: the same entry of a repository gets no new right.
+    #[test]
+    fn route_repo_entry_not_widened() {
+        let env = widened_env(Slot::Repo, Some(None));
+        let r = route(&env, &on(PRIMARY, "teama/lib"), false);
+        let why = "sources entry teamA/lib (repository config): host not enabled: mirror.example";
+        assert_eq!(r.read, Err(NotRead::Unreadable(why.into())));
+        assert_eq!((r.note, r.used), (None, None));
+    }
+
+    /// VD44: a host that the global `[hosts]` does not allow is not enabled,
+    /// whoever names it.
+    #[test]
+    fn route_trusted_host_not_in_hosts() {
+        let env = widened_env(Slot::Trusted, None);
+        let r = route(&env, &on(PRIMARY, "teama/lib"), false);
+        let why = "sources entry teamA/lib (global config): host not enabled: mirror.example";
+        assert_eq!(r.read, Err(NotRead::Unreadable(why.into())));
+    }
+
+    /// D682: the widened host's `remote-read-paths` still hold.
+    #[test]
+    fn route_trusted_widened_prefix_kept() {
+        let prefix = |p| Some(vec![PathPrefix::parse(p).expect("prefix")]);
+        let w = on(PRIMARY, "teama/lib");
+        let env = widened_env(Slot::Trusted, Some(prefix("other")));
+        let r = route(&env, &w, false);
+        let entry = src("teamA/lib", "global", url(MIRROR, "m/lib"));
+        assert_eq!(r.note, Some(not_used(&entry, PATH_NOT_ALLOWED)));
+        assert_eq!(r.read, api(&env, &w));
+        let env = widened_env(Slot::Trusted, Some(prefix("m")));
+        assert_eq!(route(&env, &w, false).used, Some(entry));
+    }
+
+    /// Property (D682, U10): a URL entry is read iff its host is allowed and
+    /// is in the resolve set, or the entry is the user's own; and no other
+    /// read is wider: the include's own host needs the resolve set.
+    #[test]
+    fn route_widened_iff() {
+        for slot in [Slot::Repo, Slot::Trusted] {
+            for listed in [false, true] {
+                for allowed in [false, true] {
+                    let mut env = widened_env(slot, allowed.then_some(None));
+                    env.gitlab_hosts.extend(listed.then(|| MIRROR.into()));
+                    let r = route(&env, &on(PRIMARY, "teama/lib"), false);
+                    let by_entry = r.read.is_ok_and(|(_, via)| via == Via::Url);
+                    let want = allowed && (listed || slot == Slot::Trusted);
+                    assert_eq!(by_entry, want, "{slot:?} {listed} {allowed}");
+                    let other = admit(&env, &on(MIRROR, "teama/other"));
+                    assert_eq!(other.is_ok(), allowed && listed, "{slot:?}");
+                    env.check_upstream = true;
+                    let asks = matches!(check_main(&env, MIRROR), Upstream::Ask(_));
+                    assert_eq!(asks, allowed && listed, "{slot:?}: Q1 (a)");
+                }
+            }
+        }
     }
 
     /// Row 91: a URL host not allowed for remote reads passes the entry

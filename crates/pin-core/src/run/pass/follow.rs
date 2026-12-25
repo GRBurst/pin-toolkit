@@ -1756,6 +1756,65 @@ mod tests {
         assert_eq!(notes_warnings(&diag), (vec![], vec![]));
     }
 
+    /// `env()` with `api-sources` on and the global entry `a/b` =
+    /// `https://mirror.example/m/lib`; `MIRROR` is allowed in the global
+    /// `[hosts]` and not in the resolve set.
+    fn widened_env() -> ProjectEnv {
+        use crate::follow::{Slot, SourceEntry};
+        let mut env = ProjectEnv {
+            api_sources: true,
+            ..env()
+        };
+        env.remote_reads.hosts.insert(MIRROR.into(), None);
+        let project = crate::policy::ProjectPath::parse("a/b").expect("path");
+        let (key, layer) = ("a/b".into(), "global");
+        let source = gitlab(MIRROR, "m/lib");
+        let entry = SourceEntry { key, layer, source };
+        env.sources.insert(Slot::Trusted, &project, entry);
+        env
+    }
+
+    /// D682, D477: a file read through the user's own entry includes further
+    /// files of its project and ref from the same host.
+    #[tokio::test]
+    async fn phase_widened_nested_same_source() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = url_x("include: y.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let f = run(&fake, &ctx, &widened_env(), &files).await;
+        let asked = [files_api("m%2Flib", "x.yml"), files_api("m%2Flib", "y.yml")];
+        assert_eq!(paths(&url).await, asked);
+        assert!(paths(&include).await.is_empty());
+        assert_eq!(nested_rec(&f, &at_url("y.yml")), Some(Ok("u: 1\n".into())));
+        assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+    }
+
+    /// D682, Q1 (b): another project on that host stays `host not enabled`,
+    /// with `api-includes` on too: no request for it.
+    #[tokio::test]
+    async fn phase_widened_nested_other_project() {
+        let include = serve(|_| ok("i: 1\n")).await;
+        let url = url_x("include: project:other/x:s.yml\n").await;
+        let diag = Arc::default();
+        let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+        let (ctx, files) = (ctx2(&include, &url, &diag), files());
+        let env = widened_env();
+        assert!(env.api_includes);
+        let f = run(&fake, &ctx, &env, &files).await;
+        assert_eq!(paths(&url).await, [files_api("m%2Flib", "x.yml")]);
+        assert!(paths(&include).await.is_empty());
+        let other = External::Project {
+            host: MIRROR.into(),
+            project: "other/x".into(),
+            git_ref: None,
+            file: "s.yml".into(),
+        };
+        let why = "could not be read (host not enabled: mirror.example)";
+        assert_eq!(nested_rec(&f, &other), Some(Err(why.into())));
+    }
+
     /// D474, D477: a same-source read that gets a 3xx used no entry: `is
     /// not read (no local copy; project moved)`, no other source.
     #[tokio::test]
