@@ -185,12 +185,13 @@ async fn slow_index_is_refused() {
 }
 
 /// While one index is parsed, the only thread of the runtime serves the
-/// others: the parse of `x` here ends after the answer of `y`.
+/// others: the parse of `x` here ends after the answer to `y`, which has
+/// nothing to parse.
 #[tokio::test]
 async fn a_long_parse_holds_up_no_other_request() {
     let server = serving(ok(INDEX)).await;
     Mock::given(path("/y/index.yaml"))
-        .respond_with(ok(INDEX))
+        .respond_with(ResponseTemplate::new(404))
         .mount(&server)
         .await;
     let parsing = Arc::new(tokio::sync::Notify::new());
@@ -229,7 +230,7 @@ async fn a_long_parse_holds_up_no_other_request() {
     };
     let (slow, other) = tokio::join!(slow, other);
     assert!(wait.lock().unwrap().is_none(), "no look at the time");
-    assert_eq!(other, index_versions());
+    assert_eq!(other, Err("index.yaml: 404 Not Found".into()));
     assert_eq!(slow, index_versions());
 }
 

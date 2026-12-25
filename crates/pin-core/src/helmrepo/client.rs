@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_ENCODING;
+use tokio::sync::Semaphore;
 
 use super::RepoUrl;
 use super::index::{self, Index};
@@ -24,6 +25,8 @@ pub(crate) struct HelmRepoClient {
     limits: Limits,
     /// [`ResolverEnv::helm_repos`].
     logins: BTreeMap<String, Option<BasicAuth>>,
+    /// One index is parsed at a time.
+    parser: Arc<Semaphore>,
     /// [`BaseUrls::helm`](crate::run::BaseUrls::helm).
     #[cfg(feature = "test-support")]
     bases: BTreeMap<String, String>,
@@ -37,6 +40,7 @@ impl HelmRepoClient {
             clock: Arc::clone(&env.net.clock),
             limits: env.limits,
             logins: env.helm_repos.clone(),
+            parser: Arc::new(Semaphore::new(1)),
             #[cfg(feature = "test-support")]
             bases: env.base_urls.helm.clone(),
         })
@@ -48,12 +52,21 @@ impl HelmRepoClient {
             .body(repo, login)
             .await
             .map_err(|e| format!("index.yaml: {e}"))?;
+        self.parsed(body).await
+    }
+
+    async fn parsed(&self, body: String) -> Result<Index, String> {
         let clock = Arc::clone(&self.clock);
+        let permit = Arc::clone(&self.parser).acquire_owned().await;
         // The runtime has one thread: a long parse on it would hold up every
         // other request, up to its timeout.
-        tokio::task::spawn_blocking(move || index::parse(&body, &clock.stopwatch()))
-            .await
-            .unwrap_or_else(|_| Err("index.yaml: the parser failed".into()))
+        tokio::task::spawn_blocking(move || {
+            // Goes with the parse, which runs on if its caller gives up.
+            let _permit = permit.expect("never closed");
+            index::parse(&body, &clock.stopwatch())
+        })
+        .await
+        .unwrap_or_else(|_| Err("index.yaml: the parser failed".into()))
     }
 
     /// The login that `repo` gets: only over https, and only that of exactly
@@ -117,5 +130,81 @@ impl HelmRepoClient {
             BodyError::TooLarge(m) => m,
         })?;
         String::from_utf8(body).map_err(|_| "not a repository index".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Waker};
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+    use crate::net::{Stopwatch, SystemClock};
+
+    /// Counts the parses that start, and notes what each finds of the permit.
+    #[derive(Default)]
+    struct Parses {
+        parser: OnceLock<Arc<Semaphore>>,
+        started: AtomicUsize,
+        free_permits: Arc<AtomicUsize>,
+    }
+
+    impl Clock for Parses {
+        fn now(&self) -> SystemTime {
+            SystemClock.now()
+        }
+
+        fn sleep(&self, d: Duration) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            SystemClock.sleep(d)
+        }
+
+        fn jitter(&self) -> f64 {
+            0.0
+        }
+
+        fn stopwatch(&self) -> Stopwatch {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let parser = Arc::clone(self.parser.get().expect("set by the test"));
+            let free = Arc::clone(&self.free_permits);
+            Box::new(move || {
+                free.fetch_max(parser.available_permits(), Ordering::SeqCst);
+                Duration::ZERO
+            })
+        }
+    }
+
+    /// The time limit and the memory are those of one parse: none starts, and
+    /// no time of it runs, beside another.
+    #[test]
+    fn one_index_is_parsed_at_a_time() {
+        // With one blocking thread, whatever was handed to it before a later
+        // task has run when that task ends.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let parses = Arc::new(Parses::default());
+            let mut env =
+                ResolverEnv::from_vars(&BTreeMap::new(), None, Default::default()).unwrap();
+            env.net.clock = Arc::clone(&parses) as Arc<dyn Clock>;
+            let client = HelmRepoClient::new(&env, &Tls::bundled().unwrap()).unwrap();
+            parses.parser.set(Arc::clone(&client.parser)).unwrap();
+
+            let another = client.parser.acquire().await.unwrap();
+            let mut parse = std::pin::pin!(client.parsed("apiVersion: v1\n".into()));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(parse.as_mut().poll(&mut cx).is_pending());
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(parses.started.load(Ordering::SeqCst), 0);
+
+            drop(another);
+            assert_eq!(parse.await, Ok(Index::default()));
+            assert_eq!(parses.started.load(Ordering::SeqCst), 1);
+            assert_eq!(parses.free_permits.load(Ordering::SeqCst), 0);
+        });
     }
 }
