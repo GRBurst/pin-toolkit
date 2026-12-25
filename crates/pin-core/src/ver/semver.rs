@@ -1,5 +1,28 @@
 //! Helm versions and version ranges: Masterminds semver v3.4.0 (M8b, D724).
 
+// The constraint grammar and checks, the version order and the upstream test
+// tables are ported from https://github.com/Masterminds/semver v3.4.0:
+//
+// Copyright (C) 2014-2019, Matt Butcher and Matt Farina
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
@@ -218,6 +241,101 @@ fn comparison(s: &str) -> Option<Cmp> {
     })
 }
 
+/// Upstream's eight check functions.
+impl Cmp {
+    fn check(&self, v: &Version, pre: bool) -> bool {
+        if !v.is_stable() && !pre {
+            return false;
+        }
+        let order = v.precedence(&self.con);
+        match self.op {
+            Op::TildeOrEqual if self.dirty => self.tilde(v),
+            Op::TildeOrEqual => order.is_eq(),
+            Op::Not => self.not_equal(v),
+            Op::Gt => self.greater(v),
+            Op::Lt => order.is_lt(),
+            Op::Ge => order.is_ge(),
+            Op::Le => self.less_or_equal(v),
+            Op::Tilde => self.tilde(v),
+            Op::Caret => self.caret(v),
+        }
+    }
+
+    fn not_equal(&self, v: &Version) -> bool {
+        let con = &self.con;
+        if self.dirty {
+            if con.major != v.major {
+                return true;
+            }
+            if con.minor != v.minor && !self.minor_dirty {
+                return true;
+            } else if self.minor_dirty {
+                return false;
+            } else if con.patch != v.patch && !self.patch_dirty {
+                return true;
+            } else if self.patch_dirty {
+                return (!v.pre.is_empty() || !con.pre.is_empty())
+                    && compare_prerelease(&v.pre, &con.pre).is_ne();
+            }
+        }
+        v.precedence(con).is_ne()
+    }
+
+    fn greater(&self, v: &Version) -> bool {
+        let con = &self.con;
+        if !self.dirty {
+            return v.precedence(con).is_gt();
+        }
+        if v.major != con.major {
+            v.major > con.major
+        } else if self.minor_dirty {
+            // `>11` is not satisfied by 11.1.0
+            false
+        } else if self.patch_dirty {
+            v.minor > con.minor
+        } else {
+            v.precedence(con).is_gt()
+        }
+    }
+
+    fn less_or_equal(&self, v: &Version) -> bool {
+        let con = &self.con;
+        if !self.dirty {
+            return v.precedence(con).is_le();
+        }
+        v.major < con.major
+            || (v.major == con.major && (v.minor <= con.minor || self.minor_dirty))
+    }
+
+    fn tilde(&self, v: &Version) -> bool {
+        let con = &self.con;
+        if v.precedence(con).is_lt() {
+            return false;
+        }
+        // `~0.0.0` is satisfied by every version
+        if (con.major, con.minor, con.patch) == (0, 0, 0) && !self.minor_dirty && !self.patch_dirty
+        {
+            return true;
+        }
+        v.major == con.major && (v.minor == con.minor || self.minor_dirty)
+    }
+
+    fn caret(&self, v: &Version) -> bool {
+        let con = &self.con;
+        if v.precedence(con).is_lt() {
+            false
+        } else if con.major > 0 || self.minor_dirty {
+            v.major == con.major
+        } else if v.major > 0 {
+            false
+        } else if con.minor > 0 || self.patch_dirty {
+            v.minor == con.minor
+        } else {
+            v.minor == 0 && con.patch == v.patch
+        }
+    }
+}
+
 impl Constraint {
     /// Upstream `NewConstraint`, for texts up to 256 bytes.
     pub fn parse(s: &str) -> Option<Constraint> {
@@ -243,6 +361,14 @@ impl Constraint {
             any,
             text: s.to_string(),
         })
+    }
+
+    /// Upstream `Check` (v3.4.0): one OR group is satisfied as a whole; it
+    /// admits prereleases iff one of its comparisons names one (D725).
+    pub fn matches(&self, v: &Version) -> bool {
+        self.any
+            .iter()
+            .any(|g| g.all.iter().all(|c| c.check(v, g.pre)))
     }
 
     /// It names one version: a single bare or `=` comparison of a full one.
@@ -527,6 +653,277 @@ mod tests {
             "1.2.3 - 1.2.3",
         ] {
             assert!(!c(s).is_exact(), "{s}");
+        }
+    }
+
+    /// Upstream `TestConstraintsCheck`: range, version, satisfied.
+    const GROUP_CHECK: [(&str, &str, bool); 126] = [
+        ("*", "1.2.3", true),
+        ("~0.0.0", "1.2.3", true),
+        ("0.x.x", "1.2.3", false),
+        ("0.0.x", "1.2.3", false),
+        ("0.0.0", "1.2.3", false),
+        ("*", "1.2.3", true),
+        ("^0.0.0", "1.2.3", false),
+        ("= 2.0", "1.2.3", false),
+        ("= 2.0", "2.0.0", true),
+        ("4.1", "4.1.0", true),
+        ("4.1.x", "4.1.3", true),
+        ("1.x", "1.4", true),
+        ("!=4.1", "4.1.0", false),
+        ("!=4.1-alpha", "4.1.0-alpha", false),
+        ("!=4.1-alpha", "4.1.1-alpha", false),
+        ("!=4.1-alpha", "4.1.0", true),
+        ("!=4.1", "5.1.0", true),
+        ("!=4.x", "5.1.0", true),
+        ("!=4.x", "4.1.0", false),
+        ("!=4.1.x", "4.2.0", true),
+        ("!=4.2.x", "4.2.3", false),
+        (">1.1", "4.1.0", true),
+        (">1.1", "1.1.0", false),
+        ("<1.1", "0.1.0", true),
+        ("<1.1", "1.1.0", false),
+        ("<1.1", "1.1.1", false),
+        ("<1.x", "1.1.1", false),
+        ("<1.x", "0.1.1", true),
+        ("<1.x", "2.0.0", false),
+        ("<1.1.x", "1.2.1", false),
+        ("<1.1.x", "1.1.500", false),
+        ("<1.1.x", "1.0.500", true),
+        ("<1.2.x", "1.1.1", true),
+        (">=1.1", "4.1.0", true),
+        (">=1.1", "4.1.0-beta", false),
+        (">=1.1", "1.1.0", true),
+        (">=1.1", "0.0.9", false),
+        ("<=1.1", "0.1.0", true),
+        ("<=1.1", "0.1.0-alpha", false),
+        ("<=1.1-a", "0.1.0-alpha", true),
+        ("<=1.1", "1.1.0", true),
+        ("<=1.x", "1.1.0", true),
+        ("<=2.x", "3.0.0", false),
+        ("<=1.1", "1.1.1", true),
+        ("<=1.1.x", "1.2.500", false),
+        ("<=4.5", "3.4.0", true),
+        ("<=4.5", "3.7.0", true),
+        ("<=4.5", "4.6.3", false),
+        (">1.1, <2", "1.1.1", false),
+        (">1.1, <2", "1.2.1", true),
+        (">1.1, <3", "4.3.2", false),
+        (">=1.1, <2, !=1.2.3", "1.2.3", false),
+        (">1.1 <2", "1.1.1", false),
+        (">1.1 <2", "1.2.1", true),
+        (">1.1    <3", "4.3.2", false),
+        (">=1.1    <2    !=1.2.3", "1.2.3", false),
+        (">=1.1, <2, !=1.2.3 || > 3", "4.1.2", true),
+        (">=1.1, <2, !=1.2.3 || > 3", "3.1.2", false),
+        (">=1.1, <2, !=1.2.3 || >= 3", "3.0.0", true),
+        (">=1.1, <2, !=1.2.3 || > 3", "3.0.0", false),
+        (">=1.1, <2, !=1.2.3 || > 3", "1.2.3", false),
+        (">=1.1 <2 !=1.2.3", "1.2.3", false),
+        (">=1.1 <2 !=1.2.3 || > 3", "4.1.2", true),
+        (">=1.1 <2 !=1.2.3 || > 3", "3.1.2", false),
+        (">=1.1 <2 !=1.2.3 || >= 3", "3.0.0", true),
+        (">=1.1 <2 !=1.2.3 || > 3", "3.0.0", false),
+        (">=1.1 <2 !=1.2.3 || > 3", "1.2.3", false),
+        ("> 1.1, <     2", "1.1.1", false),
+        (">   1.1, <2", "1.2.1", true),
+        (">1.1, <  3", "4.3.2", false),
+        (">= 1.1, <     2, !=1.2.3", "1.2.3", false),
+        ("> 1.1 < 2", "1.1.1", false),
+        (">1.1 < 2", "1.2.1", true),
+        ("> 1.1    <3", "4.3.2", false),
+        (">=1.1    < 2    != 1.2.3", "1.2.3", false),
+        (">= 1.1, <2, !=1.2.3 || > 3", "4.1.2", true),
+        (">= 1.1, <2, != 1.2.3 || > 3", "3.1.2", false),
+        (">= 1.1, <2, != 1.2.3 || >= 3", "3.0.0", true),
+        (">= 1.1, <2, !=1.2.3 || > 3", "3.0.0", false),
+        (">= 1.1, <2, !=1.2.3 || > 3", "1.2.3", false),
+        (">= 1.1 <2 != 1.2.3", "1.2.3", false),
+        (">= 1.1 <2 != 1.2.3 || > 3", "4.1.2", true),
+        (">= 1.1 <2 != 1.2.3 || > 3", "3.1.2", false),
+        (">= 1.1 <2 != 1.2.3 || >= 3", "3.0.0", true),
+        (">= 1.1 < 2 !=1.2.3 || > 3", "3.0.0", false),
+        (">=1.1 < 2 !=1.2.3 || > 3", "1.2.3", false),
+        (">= 1.0.0  <= 2.0.0-beta", "1.0.1-beta", true),
+        (">= 1.0.0  <= 2.0.0-beta", "1.0.1", true),
+        (">= 1.0.0  <= 2.0.0-beta", "3.0.0", false),
+        (">= 1.0.0  <= 2.0.0-beta || > 3", "1.0.1-beta", true),
+        (">= 1.0.0  <= 2.0.0-beta || > 3", "3.0.1-beta", false),
+        (">= 1.0.0  <= 2.0.0-beta != 1.0.1 || > 3", "1.0.1-beta", true),
+        (">= 1.0.0  <= 2.0.0-beta != 1.0.1-beta || > 3", "1.0.1-beta", false),
+        (">= 1.0.0-0  <= 2.0.0", "1.0.1-beta", true),
+        ("1.1 - 2", "1.1.1", true),
+        ("1.5.0 - 4.5", "3.7.0", true),
+        ("1.1-3", "4.3.2", false),
+        ("^1.1", "1.1.1", true),
+        ("^1.1", "4.3.2", false),
+        ("^1.x", "1.1.1", true),
+        ("^2.x", "1.1.1", false),
+        ("^1.x", "2.1.1", false),
+        ("^1.x", "1.1.1-beta1", false),
+        ("^1.1.2-alpha", "1.2.1-beta1", true),
+        ("^1.2.x-alpha", "1.1.1-beta1", false),
+        ("^0.0.1", "0.0.1", true),
+        ("^0.0.1", "0.3.1", false),
+        ("~*", "2.1.1", true),
+        ("~1", "2.1.1", false),
+        ("~1", "1.3.5", true),
+        ("~1", "1.4", true),
+        ("~1.x", "2.1.1", false),
+        ("~1.x", "1.3.5", true),
+        ("~1.x", "1.4", true),
+        ("~1.1", "1.1.1", true),
+        ("~1.1", "1.1.1-alpha", false),
+        ("~1.1-alpha", "1.1.1-beta", true),
+        ("~1.1.1-beta", "1.1.1-alpha", false),
+        ("~1.1.1-beta", "1.1.1", true),
+        ("~1.2.3", "1.2.5", true),
+        ("~1.2.3", "1.2.2", false),
+        ("~1.2.3", "1.3.2", false),
+        ("~1.1", "1.2.3", false),
+        ("~1.3", "2.4.5", false),
+        ("1.0.0 - 2.0.0 <=2.0.0", "1.5.0", true),
+        ("1.0.0 - 2.0.0, <=2.0.0", "1.5.0", true),
+    ];
+
+    /// Upstream `TestConstraintCheck` (one comparison), without its rows for
+    /// the empty range, which `NewConstraint` refuses.
+    const ONE_CHECK: [(&str, &str, bool); 115] = [
+        ("=2.0.0", "1.2.3", false),
+        ("=2.0.0", "2.0.0", true),
+        ("=2.0", "1.2.3", false),
+        ("=2.0", "2.0.0", true),
+        ("=2.0", "2.0.1", true),
+        ("4.1", "4.1.0", true),
+        ("!=4.1.0", "4.1.0", false),
+        ("!=4.1.0", "4.1.1", true),
+        ("!=4.1", "4.1.0", false),
+        ("!=4.1", "4.1.1", false),
+        ("!=4.1", "5.1.0-alpha.1", false),
+        ("!=4.1.0", "5.1.0-alpha.1", false),
+        ("!=4.1-alpha", "4.1.0", true),
+        ("!=4.1", "5.1.0", true),
+        ("<11", "0.1.0", true),
+        ("<11", "11.1.0", false),
+        ("<1.1", "0.1.0", true),
+        ("<1.1", "1.1.0", false),
+        ("<1.1", "1.1.1", false),
+        ("<=11", "1.2.3", true),
+        ("<=11", "12.2.3", false),
+        ("<=11", "11.2.3", true),
+        ("<=1.1", "1.2.3", false),
+        ("<=1.1", "0.1.0", true),
+        ("<=1.1", "1.1.0", true),
+        ("<=1.1", "1.1.1", true),
+        (">1.1", "4.1.0", true),
+        (">1.1", "1.1.0", false),
+        (">0", "0", false),
+        (">0", "1", true),
+        (">0", "0.0.1-alpha", false),
+        (">0.0", "0.0.1-alpha", false),
+        (">0-0", "0.0.1-alpha", false),
+        (">0.0-0", "0.0.1-alpha", false),
+        (">0", "0.0.0-alpha", false),
+        (">0-0", "0.0.0-alpha", false),
+        (">0.0.0-0", "0.0.0-alpha", true),
+        (">1.2.3-alpha.1", "1.2.3-alpha.2", true),
+        (">1.2.3-alpha.1", "1.3.3-alpha.2", true),
+        (">11", "11.1.0", false),
+        (">11.1", "11.1.0", false),
+        (">11.1", "11.1.1", false),
+        (">11.1", "11.2.1", true),
+        (">=11", "11.1.2", true),
+        (">=11.1", "11.1.2", true),
+        (">=11.1", "11.0.2", false),
+        (">=1.1", "4.1.0", true),
+        (">=1.1", "1.1.0", true),
+        (">=1.1", "0.0.9", false),
+        (">=0", "0.0.1-alpha", false),
+        (">=0.0", "0.0.1-alpha", false),
+        (">=0-0", "0.0.1-alpha", true),
+        (">=0.0-0", "0.0.1-alpha", true),
+        (">=0", "0.0.0-alpha", false),
+        (">=0-0", "0.0.0-alpha", true),
+        (">=0.0.0-0", "0.0.0-alpha", true),
+        (">=0.0.0-0", "1.2.3", true),
+        (">=0.0.0-0", "3.4.5-beta.1", true),
+        ("<0", "0.0.0-alpha", false),
+        ("<0-z", "0.0.0-alpha", true),
+        (">=0", "0", true),
+        ("=0", "1", false),
+        ("*", "1", true),
+        ("*", "4.5.6", true),
+        ("*", "1.2.3-alpha.1", false),
+        ("*-0", "1.2.3-alpha.1", true),
+        ("2.*", "1", false),
+        ("2.*", "3.4.5", false),
+        ("2.*", "2.1.1", true),
+        ("2.1.*", "2.1.1", true),
+        ("2.1.*", "2.2.1", false),
+        ("2", "1", false),
+        ("2", "3.4.5", false),
+        ("2", "2.1.1", true),
+        ("2.1", "2.1.1", true),
+        ("2.1", "2.2.1", false),
+        ("~1.2.3", "1.2.4", true),
+        ("~1.2.3", "1.3.4", false),
+        ("~1.2", "1.2.4", true),
+        ("~1.2", "1.3.4", false),
+        ("~1", "1.2.4", true),
+        ("~1", "2.3.4", false),
+        ("~0.2.3", "0.2.5", true),
+        ("~0.2.3", "0.3.5", false),
+        ("~1.2.3-beta.2", "1.2.3-beta.4", true),
+        ("~1.2.3-beta.2", "1.2.4-beta.2", true),
+        ("~1.2.3-beta.2", "1.3.4-beta.2", false),
+        ("^1.2.3", "1.8.9", true),
+        ("^1.2.3", "2.8.9", false),
+        ("^1.2.3", "1.2.1", false),
+        ("^1.1.0", "2.1.0", false),
+        ("^1.2.0", "2.2.1", false),
+        ("^1.2.0", "1.2.1-alpha.1", false),
+        ("^1.2.0-alpha.0", "1.2.1-alpha.1", true),
+        ("^1.2.0-alpha.0", "1.2.1-alpha.0", true),
+        ("^1.2.0-alpha.2", "1.2.0-alpha.1", false),
+        ("^1.2", "1.8.9", true),
+        ("^1.2", "2.8.9", false),
+        ("^1", "1.8.9", true),
+        ("^1", "2.8.9", false),
+        ("^0.2.3", "0.2.5", true),
+        ("^0.2.3", "0.5.6", false),
+        ("^0.2", "0.2.5", true),
+        ("^0.2", "0.5.6", false),
+        ("^0.0.3", "0.0.3", true),
+        ("^0.0.3", "0.0.4", false),
+        ("^0.0", "0.0.3", true),
+        ("^0.0", "0.1.4", false),
+        ("^0.0", "1.0.4", false),
+        ("^0", "0.2.3", true),
+        ("^0", "1.1.4", false),
+        ("^0.2.3-beta.2", "0.2.3-beta.4", true),
+        ("^0.2.3-beta.2", "0.2.4-beta.2", true),
+        ("^0.2.3-beta.2", "0.3.4-beta.2", false),
+        ("^0.2.3-beta.2", "0.2.3-beta.2", true),
+    ];
+
+    #[test]
+    fn upstream_check_table() {
+        // where Helm's answer is not the obvious one
+        let traps = [
+            ("^*", "0.0.0", true),
+            ("^*", "0.0.1", false),
+            ("^*", "1.0.0", false),
+            ("~0.0.0", "99.1.2", true),
+            (">11", "11.1.0", false),
+            (">11", "12.0.0", true),
+            // one comparison naming a prerelease admits them for its group only
+            (">=1.0.0-0 <2.0.0", "1.5.0-rc.1", true),
+            (">=1.0.0 <2.0.0", "1.5.0-rc.1", false),
+            (">=1.0.0-0 <2.0.0 || >=3.0.0", "3.5.0-rc.1", false),
+            ("^1.2", "1.2.0+build", true),
+        ];
+        for (range, version, want) in GROUP_CHECK.iter().chain(&ONE_CHECK).chain(&traps) {
+            assert_eq!(c(range).matches(&v(version)), *want, "{range:?} {version}");
         }
     }
 }
