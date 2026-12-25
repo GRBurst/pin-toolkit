@@ -29,6 +29,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::oci::chart::is_helm_exact;
+use crate::run::{AgePolicy, UpdatePolicy};
+use crate::ver::age::{blocked_reason, is_old_enough};
 
 /// The longest text read as a version or a constraint.
 const MAX_LEN: usize = 256;
@@ -385,12 +387,101 @@ impl Constraint {
     }
 }
 
+/// A published version and its creation time (unix seconds; `None`: unknown).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dated {
+    pub version: Version,
+    pub created: Option<i64>,
+}
+
+impl Dated {
+    /// The entries of `vs` that are versions, in list order.
+    pub fn list(vs: &[(String, Option<i64>)]) -> Vec<Dated> {
+        vs.iter()
+            .filter_map(|(v, created)| {
+                Some(Dated {
+                    version: Version::parse(v)?,
+                    created: *created,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The highest of `vs` by precedence; of equal ones the first (D726).
+fn highest<'a>(vs: impl Iterator<Item = &'a Dated>) -> Option<&'a Dated> {
+    vs.reduce(|best, d| {
+        if d.version.precedence(&best.version).is_gt() {
+            d
+        } else {
+            best
+        }
+    })
+}
+
+/// The version Helm takes for `c`: the highest match, whatever the order of
+/// the list.
+pub fn highest_match<'a>(c: &Constraint, vs: &'a [Dated]) -> Option<&'a Version> {
+    highest(vs.iter().filter(|d| c.matches(&d.version))).map(|d| &d.version)
+}
+
+/// What `--update` does with one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bump {
+    Keep,
+    To(Version),
+    /// A newer version exists but the release-age guard blocks it (reason).
+    Blocked(String),
+}
+
+/// The `--update` pick from `cur`, never a downgrade: inside the `recorded`
+/// range when `cur` satisfies it (D733), else a stable version of the same
+/// major, or of any with `allow_major` (D734). The age guard and its texts are
+/// those of `age::pick_dated`; `host` names the reason.
+pub fn pick_update(
+    cur: &Version,
+    recorded: Option<&Constraint>,
+    vs: &[Dated],
+    u: &UpdatePolicy,
+    now_unix: i64,
+    host: &str,
+) -> Bump {
+    let recorded = recorded.filter(|c| c.matches(cur));
+    let candidate = |d: &&Dated| {
+        let v = &d.version;
+        v.precedence(cur).is_gt()
+            && match recorded {
+                Some(c) => c.matches(v),
+                None => v.is_stable() && (u.allow_major || v.major == cur.major),
+            }
+    };
+    let Some(newest) = highest(vs.iter().filter(candidate)) else {
+        return Bump::Keep;
+    };
+    if u.min_age_days == 0 {
+        return Bump::To(newest.version.clone());
+    }
+    let days = u64::from(u.min_age_days);
+    let old = |d: &&Dated| {
+        d.created.map_or(u.unknown_age == AgePolicy::Allow, |t| {
+            is_old_enough(t, now_unix, days)
+        })
+    };
+    match highest(vs.iter().filter(candidate).filter(old)) {
+        Some(d) => Bump::To(d.version.clone()),
+        None => Bump::Blocked(blocked_reason(newest.created.is_none(), days, host)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;
+    use std::collections::BTreeSet;
 
     use super::*;
     use crate::oci::chart::is_helm_exact;
+    use crate::run::{AgePolicy, UpdatePolicy};
+    use crate::ver::age::{Pick, pick_dated};
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap_or_else(|| panic!("version {s:?}"))
@@ -925,5 +1016,168 @@ mod tests {
         for (range, version, want) in GROUP_CHECK.iter().chain(&ONE_CHECK).chain(&traps) {
             assert_eq!(c(range).matches(&v(version)), *want, "{range:?} {version}");
         }
+    }
+
+    fn undated(vs: &[&str]) -> Vec<Dated> {
+        let list: Vec<_> = vs.iter().map(|v| (v.to_string(), None)).collect();
+        Dated::list(&list)
+    }
+
+    fn permutations(items: &[&'static str]) -> Vec<Vec<&'static str>> {
+        if items.len() < 2 {
+            return vec![items.to_vec()];
+        }
+        let mut out = Vec::new();
+        for (i, first) in items.iter().enumerate() {
+            let mut rest = items.to_vec();
+            rest.remove(i);
+            for mut tail in permutations(&rest) {
+                tail.insert(0, first);
+                out.push(tail);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn dated_list_keeps_versions_in_order() {
+        let got = undated(&["2.0.0", "latest", "", "1.2", "1.0.0.0", "1.0.0"]);
+        let texts: Vec<&str> = got.iter().map(|d| d.version.as_str()).collect();
+        assert_eq!(texts, ["2.0.0", "1.2", "1.0.0"]);
+    }
+
+    #[test]
+    fn highest_match_ignores_list_order() {
+        let list = ["1.2.0", "1.10.0", "1.9.0", "2.0.0-rc.1", "0.9.0", "2.0.0"];
+        let rows = [
+            ("^1", Some("1.10.0")),
+            ("*", Some("2.0.0")),
+            ("~1.9", Some("1.9.0")),
+            (">=2.0.0-0 <2.0.0", Some("2.0.0-rc.1")),
+            ("^3", None),
+        ];
+        let orders = permutations(&list);
+        assert_eq!(orders.len(), 720);
+        for (range, want) in rows {
+            for order in &orders {
+                let vs = undated(order);
+                let got = highest_match(&c(range), &vs).map(Version::as_str);
+                assert_eq!(got, want, "{range} {order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn highest_match_tie_takes_first_listed() {
+        let rows = [
+            (["1.2.0+a", "1.2.0+b", "1.1.0"], "1.2.0+a"),
+            (["1.1.0", "1.2.0+b", "1.2.0+a"], "1.2.0+b"),
+            (["1.2", "1.2.0", "1.0.0"], "1.2"),
+        ];
+        for (list, want) in rows {
+            let vs = undated(&list);
+            let got = highest_match(&c("^1"), &vs).map(Version::as_str);
+            assert_eq!(got, Some(want), "{list:?}");
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn update(min_age_days: u32, unknown_age: AgePolicy, allow_major: bool) -> UpdatePolicy {
+        UpdatePolicy {
+            enabled: true,
+            allow_major,
+            min_age_days,
+            unknown_age,
+            ..UpdatePolicy::for_tests()
+        }
+    }
+
+    #[test]
+    fn pick_update_table() {
+        let vs = undated(&[
+            "2.0.0",
+            "1.2.7",
+            "1.0.0",
+            "1.9.0",
+            "1.2.5",
+            "1.3.0-rc.1",
+        ]);
+        // (current, recorded range, --update-major, the pick)
+        let rows = [
+            ("1.2.5", Some("~1.2"), false, Some("1.2.7")),
+            ("1.2.7", Some("~1.2"), false, None),
+            ("1.2.5", None, false, Some("1.9.0")),
+            ("1.2.5", None, true, Some("2.0.0")),
+            // never a downgrade, never the same precedence
+            ("2.0.0", None, true, None),
+            ("3.0.0", None, true, None),
+            ("1.9.0", None, false, None),
+            ("1.9.0+b", None, false, None),
+            // a recorded range the current version is outside of is ignored
+            ("1.9.0", Some("~1.2"), false, None),
+            ("1.3.0", Some("~1.2"), false, Some("1.9.0")),
+            // the recorded range decides about majors and prereleases
+            ("1.2.5", Some("^1.2 || ^2"), false, Some("2.0.0")),
+            ("1.2.5", Some(">=1.0.0-0 <1.4.0-0"), false, Some("1.3.0-rc.1")),
+            // from a prerelease to a stable one
+            ("1.3.0-rc.1", None, false, Some("1.9.0")),
+        ];
+        for (cur, recorded, major, want) in rows {
+            let recorded = recorded.map(c);
+            let u = update(0, AgePolicy::Allow, major);
+            let got = pick_update(&v(cur), recorded.as_ref(), &vs, &u, NOW, "h.example");
+            let want = want.map_or(Bump::Keep, |w| Bump::To(v(w)));
+            assert_eq!(got, want, "{cur} {recorded:?} {major}");
+        }
+    }
+
+    /// The guard and its texts are those of `age::pick_dated`.
+    #[test]
+    fn pick_update_age() {
+        let (old, young) = (Some(NOW - 400 * DAY), Some(NOW - 3 * DAY));
+        let tags: Vec<(String, Option<i64>)> = [
+            ("1.0.0", old),
+            ("1.1.0", old),
+            ("1.2.0", None),
+            ("1.2.1", young),
+            ("2.0.0", old),
+            ("2.1.0", None),
+        ]
+        .into_iter()
+        .map(|(n, t)| (n.to_string(), t))
+        .collect();
+        let vs = Dated::list(&tags);
+        let mut blocked = BTreeSet::new();
+        for cur in ["1.0.0", "1.1.0", "1.2.1", "2.0.0", "9.9.9"] {
+            for days in [0, 14, 500] {
+                for age in [AgePolicy::Allow, AgePolicy::Block] {
+                    for major in [false, true] {
+                        let u = update(days, age, major);
+                        let want = match pick_dated(cur, &tags, &u, NOW, "h.example") {
+                            Pick::Keep => Bump::Keep,
+                            Pick::To(t) => Bump::To(v(&t)),
+                            Pick::Blocked(why) => {
+                                blocked.insert(why.clone());
+                                Bump::Blocked(why)
+                            }
+                        };
+                        let got = pick_update(&v(cur), None, &vs, &u, NOW, "h.example");
+                        assert_eq!(got, want, "{cur} {days} {age:?} {major}");
+                    }
+                }
+            }
+        }
+        for why in [
+            "release age: no candidate ≥ 14d",
+            "release age unknown (h.example; pin.release-age-unknown = block)",
+        ] {
+            assert!(blocked.contains(why), "{why}: {blocked:?}");
+        }
+        // the guard also covers a recorded range
+        let u = update(14, AgePolicy::Block, false);
+        let got = pick_update(&v("1.2.0"), Some(&c("~1.2")), &vs, &u, NOW, "h.example");
+        assert_eq!(got, Bump::Blocked("release age: no candidate ≥ 14d".into()));
     }
 }

@@ -140,7 +140,6 @@ pub fn pick_dated(
     now_unix: i64,
     host: &str,
 ) -> Pick {
-    use crate::keys::name;
     use crate::ver::docker::pick_latest_stable;
     let names: Vec<String> = tags.iter().map(|t| t.0.clone()).collect();
     let Some(c) = pick_latest_stable(cur, &names, u.allow_major).filter(|c| c != cur) else {
@@ -162,11 +161,23 @@ pub fn pick_dated(
         .collect();
     match pick_latest_stable(cur, &aged, u.allow_major) {
         Some(a) if a != cur => Pick::To(a),
-        _ if tags.iter().any(|t| t.0 == c && t.1.is_none()) => Pick::Blocked(format!(
+        _ => {
+            let undated = tags.iter().any(|t| t.0 == c && t.1.is_none());
+            Pick::Blocked(blocked_reason(undated, days, host))
+        }
+    }
+}
+
+/// Why the age guard of `days` blocks the newest candidate at `host`: its date
+/// is unknown (`undated`), or no candidate is old enough.
+pub(crate) fn blocked_reason(undated: bool, days: u64, host: &str) -> String {
+    if undated {
+        format!(
             "release age unknown ({host}; {} = block)",
-            name::PIN_RELEASE_AGE_UNKNOWN
-        )),
-        _ => Pick::Blocked(format!("release age: no candidate ≥ {days}d")),
+            crate::keys::name::PIN_RELEASE_AGE_UNKNOWN
+        )
+    } else {
+        format!("release age: no candidate ≥ {days}d")
     }
 }
 
