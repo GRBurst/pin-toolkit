@@ -880,6 +880,16 @@ pub fn overflow_summary(n: usize) -> String {
     format!("{n} more follow warning(s) not shown; each skipped use names its include")
 }
 
+/// [`overflow_summary`] when a line of [`upstream_failed`] is among the
+/// dropped ones: after it nothing is skipped, so nothing else would tell of
+/// the old copy (D686).
+pub fn overflow_summary_upstream(n: usize) -> String {
+    format!(
+        "{n} more follow warning(s) not shown; some say that a file was read from the local copy, \
+         as GitLab could not be asked"
+    )
+}
+
 /// D464.
 pub fn catalog_version(v: &str) -> String {
     format!("{v} is a catalog version, not a ref")
@@ -1006,6 +1016,26 @@ pub fn read_local(c: &LocalCopy, entry: Option<&SourceEntry>, l: &Located) -> St
         None => format!("the local copy {}", c.shown),
     };
     format!("is read from {from} at {} ({})", l.refname, l.commit)
+}
+
+/// VD58, for the file `l` of a copy, whose address is `a`: `<project>@<ref>:
+/// read from the local copy at <commit>; GitLab could not be asked (<msg>)`.
+pub fn upstream_failed(a: &Admitted, l: &Located, msg: &str) -> String {
+    format!("{}; GitLab could not be asked ({msg})", copy_read(a, l))
+}
+
+/// VD71: as [`upstream_failed`], without a request: `…; GitLab was not asked
+/// (<why>)`.
+pub fn upstream_refused(a: &Admitted, l: &Located, why: &str) -> String {
+    format!("{}; GitLab was not asked ({why})", copy_read(a, l))
+}
+
+/// The ref is the want's text, which a followed file may have written: escaped
+/// and cut (D669). The project is the copy's.
+fn copy_read(a: &Admitted, l: &Located) -> String {
+    let git_ref = escape(&clip(a.git_ref().unwrap_or("HEAD"), TEXT_MAX)).into_owned();
+    let (project, commit) = (a.project().as_str(), &l.commit);
+    format!("{project}@{git_ref}: read from the local copy at {commit}")
 }
 
 /// D648, a `trust` warning: `local copy <dir> is owned by another user; it
@@ -2332,6 +2362,39 @@ mod tests {
             format!(
                 "is read from sources entry teamA/lib (global config) at refs/tags/v1 ({commit})"
             )
+        );
+    }
+
+    /// §F.3 (VD58, VD71, D673): both lines name the copy's project, the ref
+    /// as wanted and the whole commit; the ref can be a followed file's text:
+    /// escaped and cut.
+    #[test]
+    fn upstream_texts_as_in_f3() {
+        let c = "c".repeat(40);
+        let line = |git_ref, says: fn(&Admitted, &Located, &str) -> String| {
+            says(&in_copy(PRIMARY, git_ref), &located(), "why")
+        };
+        let read = |r: &str| format!("teama/lib@{r}: read from the local copy at {c}; GitLab");
+        let long = "r".repeat(10_000);
+        for (git_ref, shown) in [
+            (None, "HEAD".to_owned()),
+            (Some("main"), "main".into()),
+            (
+                Some("m\u{1b}[31m\u{202e}\n1"),
+                "m\\u{1b}[31m\\u{202e}\\u{a}1".into(),
+            ),
+            (Some(long.as_str()), format!("{}…", "r".repeat(TEXT_MAX))),
+        ] {
+            let read = read(&shown);
+            let failed = format!("{read} could not be asked (why)");
+            assert_eq!(line(git_ref, upstream_failed), failed);
+            let refused = format!("{read} was not asked (why)");
+            assert_eq!(line(git_ref, upstream_refused), refused);
+        }
+        assert_eq!(
+            overflow_summary_upstream(3),
+            "3 more follow warning(s) not shown; some say that a file was read from the local \
+             copy, as GitLab could not be asked"
         );
     }
 

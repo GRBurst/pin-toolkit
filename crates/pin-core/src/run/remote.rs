@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::PoisonError;
 
 use super::{Ctx, FileKey};
-use crate::follow::{Admitted, LocalCopy, Locate, NotRead, unread};
+use crate::follow::{Admitted, HINT_BIND, LocalCopy, Locate, NotRead, unread};
 #[cfg(not(feature = "local"))]
 use crate::git::read_at::Miss;
 #[cfg(feature = "local")]
@@ -29,6 +29,15 @@ pub(super) fn file_key(a: &Admitted) -> FileKey {
         a.git_ref().unwrap_or("HEAD").to_string(),
         a.file().to_string(),
     )
+}
+
+/// `text`, why a file is unreadable, says that a read without a credential was
+/// refused (401, 403, 404): it ends in the hint to bind one (D453; r4 L3).
+#[allow(dead_code)] // build-up: V1e2b.T6
+pub(crate) fn unbound_refusal(text: &str) -> bool {
+    text.split_once("; ")
+        .and_then(|(_, hint)| hint.strip_prefix(HINT_BIND))
+        .is_some_and(|path| path.starts_with(' '))
 }
 
 impl Ctx {
@@ -49,7 +58,7 @@ impl Ctx {
     #[cfg(feature = "gitlab")]
     async fn read_file(&self, a: &Admitted) -> Result<Arc<str>, NotRead> {
         use super::{DEFAULT_GLOBAL_CONFIG, GitlabAuth};
-        use crate::follow::{HINT_BIND, HINT_JOB_TOKEN, MOVED, NOT_UTF8, TOO_LARGE};
+        use crate::follow::{HINT_JOB_TOKEN, MOVED, NOT_UTF8, TOO_LARGE};
         use crate::gitlab::{GitLabClient, files_api::FileRead};
         let g = &self.env.gitlab;
         let auth = g.auth_for_key(a.host());
@@ -378,6 +387,33 @@ mod tests {
             ctx.gitlab_file(&file(CI)).await,
             Err(NotRead::Unreadable(format!("HTTP 404; {HINT_JOB_TOKEN}")))
         );
+    }
+
+    /// Property (D674, r4 L3): over statuses and credentials, a refusal is
+    /// told from its text exactly when no credential was sent.
+    #[tokio::test]
+    async fn unbound_refusal_iff_hint() {
+        for code in [400, 401, 403, 404, 409, 500] {
+            let s = servers(ResponseTemplate::new(code)).await;
+            for cred in ["none", "private", "job"] {
+                let ctx = ctx(&s, |g| match cred {
+                    "private" => drop(g.bound.insert(CI.into(), "bt".into())),
+                    "job" => {
+                        g.ci_job_token = Some("jt".into());
+                        g.ci_server_host = Some(CI.into());
+                    }
+                    _ => {}
+                });
+                let Err(NotRead::Unreadable(text)) = ctx.gitlab_file(&file(CI)).await else {
+                    panic!("{code} {cred}");
+                };
+                let want = matches!(code, 401 | 403 | 404) && cred == "none";
+                assert_eq!(unbound_refusal(&text), want, "{cred}: {text}");
+            }
+        }
+        for text in [TOO_LARGE, NOT_UTF8, "", "bind it in", "x; y"] {
+            assert!(!unbound_refusal(text), "{text}");
+        }
     }
 
     #[tokio::test]

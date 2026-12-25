@@ -88,7 +88,7 @@ disjoint (§B.3).
   conditions). Stub: T1's `Local`. Planted: skip the allowed-host test → `upstream_ask_iff` red; test the host before
   the switch → `upstream_off_is_local` red (off with a host that is not allowed: `Refused`). Size ≈ 35.
   files: crates/pin-core/src/follow.rs · verify: TC upstream_ && OPT0 · check: `grep -q 'fn upstream_ask_iff' crates/pin-core/src/follow.rs` · depends: T2
-- [ ] V1e2b.T4: The lines (D673, D674; VD58, r4 L3; §F.3). `follow.rs`: `upstream_failed`, `upstream_refused`.
+- [x] V1e2b.T4: The lines (D673, D674; VD58, r4 L3; §F.3). `follow.rs`: `upstream_failed`, `upstream_refused`.
   `run/remote.rs`: `unbound_refusal(text) -> bool`, next to the code that writes the hint. `run.rs`:
   `Ctx::warn_follow_text_once(text)`: one `follow` warning per text and run, counted by D505's cap of 50; when the cap
   hides one, the summary has D686's wording. RED:

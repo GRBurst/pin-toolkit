@@ -14,13 +14,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::diag::{Diagnostics, WarnClass};
 use crate::edit::{Splice, apply, coalesce_comments};
 use crate::files::Overlay;
-use crate::follow::{NotRead, include_line, overflow_summary};
+use crate::follow::{NotRead, include_line, overflow_summary, overflow_summary_upstream};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 use crate::moved::MovedPolicy;
@@ -863,6 +863,9 @@ pub struct Ctx {
     project_name: Option<String>,
     /// The distinct `follow` warnings of the current pass (D505).
     in_pass: AtomicUsize,
+    /// The cap of the current pass hid a line about a copy that was read
+    /// after GitLab could not be asked (D686).
+    fallback_hidden: AtomicBool,
     /// The untrusted hosts followed text was sent to (D448, L5).
     followed_sent: Mutex<BTreeSet<String>>,
     /// One read per `(host, project, ref as sent, file)` and run (§F.4).
@@ -916,6 +919,7 @@ impl Ctx {
             noted_text: Mutex::default(),
             project_name: s.name,
             in_pass: AtomicUsize::new(0),
+            fallback_hidden: AtomicBool::new(false),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
             #[cfg(feature = "local")]
@@ -940,6 +944,23 @@ impl Ctx {
         let new = warned.insert((label.to_string(), text.to_string()));
         if new && self.in_pass.fetch_add(1, Ordering::Relaxed) < FOLLOW_WARNINGS {
             diag.warn(WarnClass::Follow, None, None, include_line(label, text));
+        }
+    }
+
+    /// One `follow` warning `text`, a line of
+    /// [`upstream_failed`](crate::follow::upstream_failed), per text and run,
+    /// counted as [`Ctx::warn_follow_once`]'s are (D505).
+    #[allow(dead_code)] // build-up: V1e2b.T6
+    pub(crate) fn warn_follow_text_once(&self, text: &str) {
+        let Some(diag) = &self.diag else { return };
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        if !warned.insert((String::new(), text.to_string())) {
+            return;
+        }
+        if self.in_pass.fetch_add(1, Ordering::Relaxed) < FOLLOW_WARNINGS {
+            diag.warn(WarnClass::Follow, None, None, text);
+        } else {
+            self.fallback_hidden.store(true, Ordering::Relaxed);
         }
     }
 
@@ -981,11 +1002,15 @@ impl Ctx {
     }
 
     /// Ends a pass's `follow` warnings: one summary of those not shown
-    /// (D505).
+    /// (D505, D686).
     pub(crate) fn flush_follow_overflow(&self) {
         let n = self.in_pass.swap(0, Ordering::Relaxed);
+        let summary = match self.fallback_hidden.swap(false, Ordering::Relaxed) {
+            true => overflow_summary_upstream,
+            false => overflow_summary,
+        };
         if n > FOLLOW_WARNINGS {
-            self.warn_follow(overflow_summary(n - FOLLOW_WARNINGS));
+            self.warn_follow(summary(n - FOLLOW_WARNINGS));
         }
     }
 
@@ -3293,6 +3318,40 @@ mod tests {
         ctx.warn_follow_once("project:a/b:x.yml", "could not be read (x)");
         ctx.flush_follow_overflow();
         assert_eq!(take(), ["include project:a/b:x.yml could not be read (x)"]);
+    }
+
+    /// D674, D686: the lines about a copy that was read after GitLab could
+    /// not be asked count in the same 50, once per text and run; the summary
+    /// speaks of them only when it hides one. The next pass starts anew.
+    #[test]
+    fn warn_follow_text_once_counts_in_cap() {
+        use crate::follow::{overflow_summary, overflow_summary_upstream};
+        let diag = Arc::new(Diagnostics::default());
+        let ctx = Ctx::new(UpdatePolicy::for_tests(), 0, ResolverEnv::default())
+            .with_diagnostics(Arc::clone(&diag));
+        let pass = |fallbacks: std::ops::Range<usize>, includes: std::ops::Range<usize>| {
+            for i in fallbacks.clone().chain(fallbacks) {
+                ctx.warn_follow_text_once(&format!("a/b@{i}: read"));
+            }
+            for i in includes {
+                ctx.warn_follow_once(&format!("{i}.yml"), "could not be read (x)");
+            }
+            ctx.flush_follow_overflow();
+            let got = diag.take();
+            assert!(got.iter().all(|d| d.class == WarnClass::Follow));
+            got.into_iter().map(|d| d.message).collect::<Vec<_>>()
+        };
+        let got = pass(0..51, 0..0);
+        assert_eq!((got.len(), got[49].as_str()), (51, "a/b@49: read"));
+        assert_eq!(got[50], overflow_summary_upstream(1));
+        let got = pass(0..0, 0..51);
+        assert_eq!((got.len(), got[50].as_str()), (51, &*overflow_summary(1)));
+        // Those shown are not hidden.
+        let got = pass(100..150, 100..101);
+        assert_eq!((got.len(), got[50].as_str()), (51, &*overflow_summary(1)));
+        assert_eq!(pass(200..201, 200..201).len(), 2);
+        // Seen in an earlier pass of the run: not again.
+        assert_eq!(pass(0..51, 0..0), Vec::<String>::new());
     }
 
     /// D448: the hosts followed text was sent to, sorted, once each.
