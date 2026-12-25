@@ -19,7 +19,8 @@ pub const TEXT_MAX: usize = 200;
 /// `text` cut to `max` chars, with `…` when cut.
 pub fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", &text[..end]),
+        // Of the exact size: a hostile file may have many of them kept.
+        Some((end, _)) => [&text[..end], "…"].concat(),
         None => text.to_string(),
     }
 }

@@ -201,7 +201,8 @@ impl FakeModel {
 /// `<file>` of the same project on the same host, at `HEAD`;
 /// `include: project:<project>:<file>` names another project on the same
 /// host; `include: component:<host>/<path>` stands for a component on
-/// another host, refused as the file-host rule does (VD59, S47).
+/// another host, refused as the file-host rule does (VD59, S47);
+/// `include: either:<file>,<file>` is one want with two alternatives.
 fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
     let Some(f) = files.file(id) else {
         return vec![];
@@ -219,19 +220,23 @@ fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
                 git_ref: None,
                 file: file.into(),
             };
-            let (label, alternative) = if let Some(c) = file.strip_prefix("component:") {
+            let (label, alternatives) = if let Some(c) = file.strip_prefix("component:") {
                 let other = External::Refused(Refusal::Unreadable(OTHER_HOST.into()));
-                (format!("component:{c}"), other)
+                (format!("component:{c}"), vec![other])
+            } else if let Some(either) = file.strip_prefix("either:") {
+                let all = either.split(',').map(|file| at_host(project, file));
+                (format!("either:{either}"), all.collect())
             } else if let Some((p, file)) =
                 (file.strip_prefix("project:")).and_then(|r| r.split_once(':'))
             {
-                (format!("project:{p}:{file}"), at_host(p, file))
+                (format!("project:{p}:{file}"), vec![at_host(p, file)])
             } else {
-                (format!("project:{project}:{file}"), at_host(project, file))
+                let label = format!("project:{project}:{file}");
+                (label, vec![at_host(project, file)])
             };
             out.push(Want {
                 label,
-                alternatives: vec![alternative],
+                alternatives,
                 in_followed_file: true,
                 pos: (id, at),
             });

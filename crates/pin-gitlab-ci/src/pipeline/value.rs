@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use pin_core::origin::{FileId, Site, Skip};
 use pin_core::report::ReasonClass;
+use pin_core::share::{TEXT_MAX, clip};
 use pin_core::text::LineIndex;
 use pin_core::yaml::{Doc, PathSeg, ScalarRef, Style, Tree};
 
@@ -45,6 +46,7 @@ pub(crate) struct Scalar {
     pub value: String,
     pub style: Style,
     pub null: bool,
+    /// Shared by the scalars below that key (D632, D709).
     pub top: Option<Rc<str>>,
     pub doc: usize,
     pub aliased: bool,
@@ -57,6 +59,24 @@ impl Scalar {
     /// a reason names instead of the scalar's text; `None` elsewhere.
     pub(crate) fn followed_at(&self) -> Option<String> {
         (self.label.as_ref()).map(|l| format!("{l}:{}", self.site.line + 1))
+    }
+}
+
+/// The first mapping key of the scalar met last: as they come in the order of
+/// the file, those below one key share it (D632, D709).
+#[derive(Default)]
+struct Top(Option<Rc<str>>);
+
+impl Top {
+    fn of(&mut self, s: &ScalarRef) -> Option<Rc<str>> {
+        let key = s.path.iter().find_map(|seg| match seg {
+            PathSeg::Key(k) => Some(k.as_str()),
+            _ => None,
+        });
+        if self.0.as_deref() != key {
+            self.0 = key.map(Rc::from);
+        }
+        self.0.clone()
     }
 }
 
@@ -206,6 +226,7 @@ pub(crate) fn file_value_checked(
         file,
         lines: label.as_ref().map(|_| &ends.index),
         label,
+        top: Top::default(),
         text,
         doc,
         inside: &ends.inside,
@@ -214,7 +235,6 @@ pub(crate) fn file_value_checked(
         depth: 0,
         too_deep: None,
         check: false,
-        top: None,
     };
     let v = doc.root.as_ref().map(|t| {
         let (v, height) = cx.value(t);
@@ -236,6 +256,7 @@ pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
             file: FileId(0),
             label: None,
             lines: None,
+            top: Top::default(),
             text,
             doc,
             inside: &[],
@@ -244,7 +265,6 @@ pub(crate) fn too_deep(text: &str, docs: &[Doc]) -> Option<usize> {
             depth: 0,
             too_deep: None,
             check: true,
-            top: None,
         };
         doc.root.as_ref().map(|t| cx.value(t));
         cx.too_deep
@@ -294,6 +314,18 @@ pub(crate) mod steps {
         PROBES.with(|c| c.set(n));
     }
 
+    thread_local!(static LEXED: Cell<usize> = const { Cell::new(0) });
+
+    /// Counts the `n` bytes of a text split into tokens (`vars::lex`).
+    pub(crate) fn lexed(n: usize) {
+        LEXED.with(|c| c.set(c.get() + n));
+    }
+
+    /// The bytes split into tokens on this thread since the last call.
+    pub(crate) fn take_lexed() -> usize {
+        LEXED.with(|c| c.replace(0))
+    }
+
     /// One probe of a token span or a map entry.
     pub(crate) fn probe() {
         PROBES.with(|c| {
@@ -329,14 +361,15 @@ pub(crate) fn inherit(job: &Map, key: &str) -> Inherit {
     };
     match inh.get(key) {
         Some(Value::Scalar(s)) if s.is_false() => Inherit::Nothing,
-        Some(Value::Seq(xs)) => Inherit::Only(
-            xs.iter()
-                .filter_map(|x| match x {
-                    Value::Scalar(s) => Some(s.value.clone()),
-                    _ => None,
-                })
-                .collect(),
-        ),
+        Some(Value::Seq(xs)) => {
+            let names = xs.iter().filter_map(|x| match x {
+                Value::Scalar(s) => Some(&*s.value),
+                _ => None,
+            });
+            // Each name is copied once, however often it is listed (D703).
+            let names: BTreeSet<&str> = names.collect();
+            Inherit::Only(names.into_iter().map(String::from).collect())
+        }
         _ => Inherit::All,
     }
 }
@@ -383,6 +416,7 @@ struct Ctx<'a> {
     /// A followed file's label and line index (D550).
     label: Option<Rc<str>>,
     lines: Option<&'a LineIndex>,
+    top: Top,
     text: &'a str,
     doc: &'a Doc,
     /// Per line: its end lies inside a multi-line token.
@@ -391,7 +425,7 @@ struct Ctx<'a> {
     memo: HashMap<usize, (Value, usize)>,
     busy: Vec<usize>,
     /// Open collections above the node being built, counted from the root
-    /// of this build: the document's, or the anchor's node in `anchor`.
+    /// of this build: the document's, or the anchor's node in `shared`.
     depth: usize,
     /// D549: the 1-based line of the first alias whose value would nest
     /// past [`MAX_DEPTH`] there.
@@ -400,8 +434,6 @@ struct Ctx<'a> {
     /// a merge is still told from its value's kind, so every height, and
     /// `too_deep`, is the full build's.
     check: bool,
-    /// The `top` of the last scalar built (D632).
-    top: Option<Rc<str>>,
 }
 
 impl Ctx<'_> {
@@ -413,18 +445,34 @@ impl Ctx<'_> {
     /// (0 for a scalar). An alias that would put its value deeper than
     /// [`MAX_DEPTH`] is `Opaque` and noted in `too_deep` (D549), so no value
     /// is higher than that.
+    ///
+    /// Of each node there are at most two values: the one where it is written
+    /// and the one its aliases read (D705). So in a build for an alias, a node
+    /// with an anchor of its own is that anchor's value, not a copy more.
     fn value(&mut self, t: &Tree) -> (Value, usize) {
+        if let Some(anchor) = t.anchor().filter(|_| !self.busy.is_empty()) {
+            return match self.shared(anchor, || Some(t)) {
+                (v, h) if self.depth + h <= MAX_DEPTH => (v, h),
+                // Noted where the node is written, which is as deep or deeper.
+                _ => (Value::Opaque, 0),
+            };
+        }
+        self.build(t)
+    }
+
+    /// [`Ctx::value`] of a node that is not shared.
+    fn build(&mut self, t: &Tree) -> (Value, usize) {
         if !self.check {
-            budget::spend(budget::node_units());
+            budget::spend(budget::own_units(t));
         }
         let v = match t {
             Tree::Scalar(_) | Tree::Tagged { .. } if self.check => Value::Opaque,
             Tree::Scalar(s) => {
                 let comment_ok = self.comment_ok(s.line);
-                let label = self.label.as_ref();
-                let mut v = scalar(self.file, label, self.text, s, comment_ok, &mut self.top);
+                let of = (self.label.as_ref(), self.top.of(s));
+                let mut v = scalar(self.file, of, self.text, s, comment_ok);
                 if let Some(v) = Rc::get_mut(&mut v) {
-                    // Built for an alias (`anchor`): a copy, not the anchor's own.
+                    // Built for an alias (`shared`): a copy, not the anchor's own.
                     v.aliased = !self.busy.is_empty();
                 }
                 Value::Scalar(v)
@@ -492,10 +540,12 @@ impl Ctx<'_> {
                 while after.starts_with('#') {
                     after = after.split_once('\n').map_or("", |(_, r)| r).trim_start();
                 }
-                // D550: in a followed file the tag is named by label and line.
+                // D550: in a followed file the tag is named by label and line;
+                // each tag keeps that, so cut as a printer cuts it (D706).
                 let at = match (&self.label, &self.lines) {
                     (Some(l), Some(x)) => {
-                        Some(Rc::from(format!("{l}:{}", x.line_of(span.start) + 1)))
+                        let at = format!("{l}:{}", x.line_of(span.start) + 1);
+                        Some(Rc::from(clip(&at, TEXT_MAX)))
                     }
                     _ => None,
                 };
@@ -515,19 +565,28 @@ impl Ctx<'_> {
         (v, 0)
     }
 
-    /// The value of the node carrying `anchor` and its height, built once
-    /// from depth 0 (the height does not depend on where the alias is); an
-    /// alias that is still being built is `Opaque`.
+    /// The value that the aliases of `anchor` read.
     fn anchor(&mut self, anchor: usize) -> (Value, usize) {
+        let doc = self.doc;
+        self.shared(anchor, || doc.anchored(anchor))
+    }
+
+    /// The value of `target`, the node carrying `anchor`, and its height,
+    /// built once from depth 0 (the height does not depend on where the alias
+    /// is); one that is still being built is `Opaque`.
+    fn shared<'t>(
+        &mut self,
+        anchor: usize,
+        target: impl FnOnce() -> Option<&'t Tree>,
+    ) -> (Value, usize) {
         if let Some(v) = self.memo.get(&anchor) {
             return v.clone();
         }
-        let doc = self.doc;
-        match doc.anchored(anchor) {
+        match target() {
             Some(target) if !self.busy.contains(&anchor) => {
                 self.busy.push(anchor);
                 let depth = std::mem::take(&mut self.depth);
-                let v = self.value(target);
+                let v = self.build(target);
                 self.depth = depth;
                 self.busy.pop();
                 self.memo.insert(anchor, v.clone());
@@ -588,12 +647,12 @@ pub(crate) fn file_scalars<T>(
         return Vec::new();
     }
     let inside = ends_inside(&LineIndex::new(text), docs);
-    let (label, mut top) = (label_of(file, label), None);
+    let (label, mut top) = (label_of(file, label), Top::default());
     (picked.into_iter())
         .map(|(t, s)| {
             let comment_ok = !inside.get(s.line).copied().unwrap_or(false);
-            let s = scalar(file, label.as_ref(), text, s, comment_ok, &mut top);
-            (t, s)
+            let of = (label.as_ref(), top.of(s));
+            (t, scalar(file, of, text, s, comment_ok))
         })
         .collect()
 }
@@ -613,27 +672,13 @@ fn ends_inside(lines: &LineIndex, docs: &[Doc]) -> Vec<bool> {
     lines.ends_inside(tokens)
 }
 
-/// The first mapping key of a token's path. `last` is the previous token's:
-/// a run of tokens under one key holds one text (D632).
-fn top_of(s: &ScalarRef, last: &mut Option<Rc<str>>) -> Option<Rc<str>> {
-    let key = s.path.iter().find_map(|seg| match seg {
-        PathSeg::Key(k) => Some(k.as_str()),
-        _ => None,
-    })?;
-    if last.as_deref() != Some(key) {
-        *last = Some(Rc::from(key));
-    }
-    last.clone()
-}
-
-/// The scalar of one value token (`top` is its first mapping key, [`top_of`]).
-pub(crate) fn scalar(
+/// The scalar of one value token (`top` is its first mapping key).
+fn scalar(
     file: FileId,
-    label: Option<&Rc<str>>,
+    (label, top): (Option<&Rc<str>>, Option<Rc<str>>),
     text: &str,
     s: &ScalarRef,
     comment_ok: bool,
-    last: &mut Option<Rc<str>>,
 ) -> Rc<Scalar> {
     let null =
         s.style == Style::Plain && matches!(s.value.as_str(), "" | "~" | "null" | "Null" | "NULL");
@@ -642,7 +687,7 @@ pub(crate) fn scalar(
         value: s.value.clone(),
         style: s.style,
         null,
-        top: top_of(s, last),
+        top,
         doc: s.doc,
         aliased: false,
         label: label.cloned(),
@@ -831,6 +876,40 @@ mod tests {
             (Some(Value::Map(x)), Some(Value::Map(y))) => assert!(Rc::ptr_eq(x, y)),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// D705: in the value an alias reads, an anchor nested in it is the value
+    /// that anchor's own aliases read, and the values are as written.
+    #[test]
+    fn nested_anchor_is_shared_by_its_aliases() {
+        let m = parse_map("a: &a {k: &b {x: 1}, l: &c two}\nb: *a\nc: *b\nd: *c\n");
+        let inner = |key: &str| match (key, m.get(key)) {
+            ("c", Some(Value::Map(v))) => Rc::clone(v),
+            (_, Some(Value::Map(v))) => match v.get("k") {
+                Some(Value::Map(v)) => Rc::clone(v),
+                other => panic!("{other:?}"),
+            },
+            (_, other) => panic!("{other:?}"),
+        };
+        assert!(Rc::ptr_eq(&inner("b"), &inner("c")));
+        assert!(!Rc::ptr_eq(&inner("a"), &inner("c")));
+        assert!(!scalar_at(&m, &["a", "k", "x"]).aliased);
+        for path in [&["b", "k", "x"][..], &["c", "x"], &["b", "l"], &["d"]] {
+            assert!(scalar_at(&m, path).aliased, "{path:?}");
+        }
+        assert_eq!(scalar_at(&m, &["b", "l"]).value, "two");
+    }
+
+    /// D549, D705: an alias in a nested anchor that nests too deep is noted
+    /// where it is written, and no alias's value is higher than the cap.
+    #[test]
+    fn nested_anchor_too_deep_is_noted() {
+        let nest = |n: usize, inner: &str| format!("{}{inner}{}", "[".repeat(n), "]".repeat(n));
+        let a = nest(200, "&b [\n *d]");
+        let text = format!(".d: &d {}\n.a: &a {a}\nc: *a\n", nest(60, "x"));
+        let docs = pin_core::yaml::tree(&text).unwrap();
+        assert_eq!(too_deep(&text, &docs), Some(3));
+        assert!(height(&Value::Map(Rc::new(parse_map(&text)))) <= MAX_DEPTH);
     }
 
     /// D561: a `Value` stays two words; the merged tree holds millions of

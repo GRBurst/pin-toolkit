@@ -9,8 +9,8 @@ use pin_core::origin::FileId;
 use super::budget;
 use super::external::reads_of;
 use super::include::{
-    Cause, IncTarget, Include, NoMatch, Unfollowable, glob_targets, includes, local_targets,
-    server_of,
+    Cause, IncTarget, Include, NoMatch, TOO_LONG, Unfollowable, glob_targets, includes,
+    local_targets, server_of,
 };
 use super::load::{FileModel, LoadError, Loader};
 use super::value::{Map, Scalar, Value, deep_merge};
@@ -38,8 +38,9 @@ pub(crate) struct Shadowed {
     /// The replaced scalar sites, with the overriding rel (frozen).
     pub sites: BTreeMap<(FileId, usize), String>,
     /// H-2 (T45): each replaced value, with its top-level key and the
-    /// overriding rel; the occurrence scan reads it.
-    pub values: Vec<(String, Value, String)>,
+    /// overriding rel, which the values share (D703); the occurrence scan
+    /// reads it.
+    pub values: Vec<(Rc<str>, Value, Rc<str>)>,
     /// T45 R-1: the first rel that replaces an `extends` or a `!reference`,
     /// whose reads the scan cannot list; the pipeline is gated.
     pub opaque: Option<String>,
@@ -103,8 +104,9 @@ impl Walk<'_, '_> {
     /// Why an external include is not read (D457, D467, D513; §F.5 "plugin
     /// side"): `follow = false` first, `remote:`/`template:` never followed,
     /// else the tail the phase stored for the last alternative it tried; with
-    /// nothing stored, row 82's text when both `api-includes` and
-    /// `api-sources` are off, else the include limit (D483).
+    /// nothing stored, the include limit if the phase reached it (D695) or
+    /// one of `api-includes` and `api-sources` is on (D483), else row 82's
+    /// text.
     fn external_cause(&self, target: &IncTarget, alts: &[External], nested: bool) -> Cause {
         if !self.loader.follows() {
             return Cause::FollowOff;
@@ -112,12 +114,13 @@ impl Walk<'_, '_> {
         if matches!(target, IncTarget::Remote(_) | IncTarget::Template(_)) {
             return Cause::NotFollowed;
         }
-        match self.loader.unread_tail(alts, nested) {
+        let l = &self.loader;
+        match l.unread_tail(alts, nested) {
             Some(tail) => Cause::Phase(tail),
-            None if !(self.loader.api_includes() || self.loader.api_sources()) => {
-                Cause::Phase(format!("is not read ({NOT_READ_OFF})"))
+            None if l.limit_reached() || l.api_includes() || l.api_sources() => {
+                Cause::Phase(format!("could not be read ({LIMIT})"))
             }
-            None => Cause::Phase(format!("could not be read ({LIMIT})")),
+            None => Cause::Phase(format!("is not read ({NOT_READ_OFF})")),
         }
     }
 
@@ -160,6 +163,14 @@ impl Walk<'_, '_> {
                 IncTarget::Invalid => {
                     if self.count(&inc.written) {
                         self.broken(&inc.written, Cause::Invalid);
+                    }
+                    continue;
+                }
+                // Written in a run file: a followed one's is refused above.
+                IncTarget::TooLong { .. } => {
+                    if self.count(&inc.written) {
+                        let why = format!("could not be read ({TOO_LONG})");
+                        self.broken(&inc.written, Cause::Phase(why));
                     }
                     continue;
                 }
@@ -262,7 +273,13 @@ impl Walk<'_, '_> {
                 false => self.context(acc),
             };
             let out = &mut self.out.shadowed;
-            overridden(&base, &sub, (rel, None, ""), out, &mut HashSet::new());
+            overridden(
+                &base,
+                &sub,
+                (&rel.into(), None, ""),
+                out,
+                &mut HashSet::new(),
+            );
         }
         *acc = deep_merge(acc, &sub);
     }
@@ -324,13 +341,13 @@ impl Walk<'_, '_> {
 fn overridden(
     base: &Value,
     over: &Value,
-    (rel, top, key): (&str, Option<&str>, &str),
+    (rel, top, key): (&Rc<str>, Option<&Rc<str>>, &str),
     out: &mut Shadowed,
     seen: &mut HashSet<(*const Map, *const Map)>,
 ) {
     let mut put = |s: &Scalar| {
         let key = (s.site.file, s.site.span.start);
-        out.sites.entry(key).or_insert_with(|| rel.to_owned());
+        out.sites.entry(key).or_insert_with(|| rel.to_string());
     };
     match (base, over) {
         (Value::Map(b), Value::Map(o)) => {
@@ -339,7 +356,8 @@ fn overridden(
             }
             for (k, w) in o.iter() {
                 if let Some(v) = b.get(k) {
-                    overridden(v, w, (rel, Some(top.unwrap_or(k)), k), out, seen);
+                    let top = top.map_or_else(|| Rc::from(k), Rc::clone);
+                    overridden(v, w, (rel, Some(&top), k), out, seen);
                 }
             }
             return;
@@ -358,14 +376,14 @@ fn overridden(
         _ => false,
     };
     if key == "extends" || reference(base) || items {
-        out.opaque.get_or_insert_with(|| rel.to_owned());
+        out.opaque.get_or_insert_with(|| rel.to_string());
     }
     if budget::spend(budget::copy_units(0)) {
         if let Value::Scalar(o) = over {
             out.replaced.insert((o.site.file, o.site.span.start));
         }
-        let top = top.unwrap_or_default().to_owned();
-        out.values.push((top, base.clone(), rel.to_owned()));
+        let top = top.map_or_else(|| Rc::from(""), Rc::clone);
+        out.values.push((top, base.clone(), Rc::clone(rel)));
     }
 }
 

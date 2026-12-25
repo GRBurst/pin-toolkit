@@ -363,6 +363,8 @@ pub struct ProjectEnv {
     pub api_sources: bool,
     /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
     pub sources: crate::follow::Sources,
+    /// The local copies of the run (D640, V1e-2a).
+    pub local: crate::follow::LocalCopies,
     /// The trusted group folders: P §6.1 conditions 1–4 and 6, each one
     /// `trusted-groups` lists, innermost first, with or without a file,
     /// also under `--config` (D529, T35d D606, T39a D609). V1e-2 may treat
@@ -391,6 +393,7 @@ impl Default for ProjectEnv {
             remote_reads: RemoteReads::default(),
             api_sources: false,
             sources: crate::follow::Sources::default(),
+            local: crate::follow::LocalCopies::default(),
             group_dirs: Vec::new(),
             unseen_include: false,
         }
@@ -444,7 +447,10 @@ pub trait Plugin: PluginMeta {
         None
     }
     /// The external includes to read (D506): `Scope::Run` walks the run
-    /// files' includes, `Scope::Followed(ids)` only those followed files.
+    /// files' includes, `Scope::Followed(ids)` only those followed files, of
+    /// each at least the first
+    /// [`MAX_WANTS_PER_FILE`](crate::follow::MAX_WANTS_PER_FILE) and one more
+    /// (D701).
     fn externals(
         &self,
         _files: &dyn ProjectFiles,

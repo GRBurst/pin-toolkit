@@ -368,7 +368,7 @@ lib.mapAttrs' (n: v: lib.nameValuePair n (layout v)) plugins
     nativeBuildInputs = [ pkgs.clippy ];
     doInstallCargoArtifacts = false;
     buildPhaseCargoCommand = ''
-      for f in "" oci gitlab yaml oci,gitlab,test-support; do
+      for f in "" oci gitlab yaml local oci,gitlab,test-support; do
         cargo clippy --profile release --locked -p pin-core --no-default-features ''${f:+--features "$f"} --all-targets -- -D warnings
       done
       for f in "" helm gitlab-ci; do

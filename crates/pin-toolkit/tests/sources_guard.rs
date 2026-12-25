@@ -564,11 +564,11 @@ fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// VD62, D475 (T24): a passed-over `sources` entry's note names the entry's
-/// key as the config writes it, never the spelling of the followed want
-/// (`project: TEAMA/LIB` of a followed file, matched by the global key
-/// `teamA/lib`): in the `-v` note and in JSON; both for a URL whose host
-/// is not allowed and for a local path.
+/// VD62, D475, D650 (T24): a passed-over `sources` entry's note or warning
+/// names the entry's key as the config writes it, never the spelling of the
+/// followed want (`project: TEAMA/LIB` of a followed file, matched by the
+/// global key `teamA/lib`): on stderr and in JSON; both for a URL whose host
+/// is not allowed and for a local path that is no checkout.
 #[tokio::test]
 async fn guard_sources_note_no_followed_spelling() {
     let run_file = "include:\n  - project: teama/ci-lib\n    file: spelled.yml\n\
@@ -591,11 +591,15 @@ async fn guard_sources_note_no_followed_spelling() {
     let cases = [
         (
             "https://evil.example.com/teama/lib",
-            "remote reads to evil.example.com are not allowed",
+            "note: sources entry teamA/lib (global config) is not used \
+             (remote reads to evil.example.com are not allowed)",
         ),
-        ("some/local", "local paths are not read in this version"),
+        (
+            "some/local",
+            "warning: sources entry teamA/lib (global config): not a checkout of teamA/lib",
+        ),
     ];
-    for (value, why) in cases {
+    for (value, said) in cases {
         let global = format!(
             "{}[hosts.\"evil.example.com\"]\nkind = \"gitlab\"\n\
              [plugins.gitlab-ci.sources]\n\"teamA/lib\" = \"{value}\"\n",
@@ -618,12 +622,9 @@ async fn guard_sources_note_no_followed_spelling() {
             assert_no_marker(&r.run);
             // The followed file was read, and its nested want reached the entry.
             assert_eq!(r.files_api().len(), 2, "{what}: {:?}", r.seen);
-            let note = format!(
-                "pin-toolkit: note: sources entry teamA/lib (global config) is not used ({why})"
-            );
             assert_eq!(
                 lines_with(r.stderr(), "sources entry"),
-                std::slice::from_ref(&note),
+                [format!("pin-toolkit: {said}")],
                 "{what}: {}",
                 r.stderr()
             );
@@ -631,7 +632,9 @@ async fn guard_sources_note_no_followed_spelling() {
                 let json: serde_json::Value = serde_json::from_str(r.stdout()).unwrap();
                 let mut all = Vec::new();
                 strings(&json, &mut all);
-                let notes: Vec<_> = all.iter().filter(|t| t.contains("is not used")).collect();
+                let of_entry =
+                    |t: &&String| t.contains("is not used") || t.contains("not a checkout");
+                let notes: Vec<_> = all.iter().filter(of_entry).collect();
                 assert!(
                     notes.iter().all(|t| !t.contains("TEAMA")),
                     "{what}: {notes:?}"

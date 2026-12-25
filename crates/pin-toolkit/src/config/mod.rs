@@ -176,6 +176,10 @@ pub struct Layer {
     /// `[plugins.gitlab-ci.sources]` (global, repository; D479): folded key
     /// → (key as written, value).
     pub sources: BTreeMap<String, (String, value::SourceValue)>,
+    /// The folder of the global or group file read, as opened (its lexical
+    /// parent, not canonical): the base of its relative `sources` paths
+    /// (D649).
+    pub dir: Option<PathBuf>,
     /// `send-followed-text` (global, env, CLI; P §11.5).
     pub send_followed_text: Option<bool>,
     /// `repo-remote-reads.mode` (global, env, CLI; P §9.10, D250).
@@ -568,6 +572,14 @@ impl Layer {
         Self { origin, ..self }
     }
 
+    /// This layer as read from the file opened at `path`: its folder is
+    /// the path's lexical parent. Never canonical: a linked global file
+    /// (D255) would give the store's folder (D649).
+    fn opened_at(self, path: &Path) -> Self {
+        let dir = path.parent().map(Path::to_path_buf);
+        Self { dir, ..self }
+    }
+
     /// The `[pin]` scalars and style this layer sets.
     fn base_settings(&self) -> Settings {
         Settings {
@@ -923,6 +935,9 @@ pub fn state_path(env: &BTreeMap<String, String>) -> Option<(PathBuf, Origin)> {
 pub struct EffSources {
     pub repo: BTreeMap<String, (String, value::SourceValue)>,
     pub trusted: BTreeMap<String, (String, value::SourceValue, Origin)>,
+    /// Folded key → [`Layer::dir`] of the layer whose trusted entry won
+    /// (D649).
+    pub bases: BTreeMap<String, PathBuf>,
 }
 
 /// The `[plugins.gitlab-ci.sources]` slot of a layer of `origin` (D472);
@@ -938,8 +953,9 @@ fn slot_of(o: Origin) -> Option<Slot> {
 }
 
 /// The effective `sources` of `layers` (lowest first): per slot and folded
-/// key the nearest layer's entry (V §9 "merge per key", D472); the layer at
-/// `repo_at` are in the repository slot, the nearest winning (D592, D601).
+/// key the nearest layer's entry (V §9 "merge per key", D472), a trusted
+/// one with its layer's folder (D649); the layers at `repo_at` are in the
+/// repository slot, the nearest winning (D592, D601).
 fn fold_sources(layers: &[Layer], repo_at: &BTreeSet<usize>) -> EffSources {
     let mut out = EffSources::default();
     for (i, l) in layers.iter().enumerate().rev() {
@@ -954,8 +970,14 @@ fn fold_sources(layers: &[Layer], repo_at: &BTreeSet<usize>) -> EffSources {
                     out.repo.entry(key.clone()).or_insert(entry);
                 }
                 Some(Slot::Trusted) => {
+                    if out.trusted.contains_key(key) {
+                        continue;
+                    }
                     let entry = (written.clone(), v.clone(), l.origin);
-                    out.trusted.entry(key.clone()).or_insert(entry);
+                    out.trusted.insert(key.clone(), entry);
+                    if let Some(dir) = &l.dir {
+                        out.bases.insert(key.clone(), dir.clone());
+                    }
                 }
                 None => {}
             }
@@ -1564,8 +1586,9 @@ pub struct RunConfig {
     pub ignored_gitlab_host: Option<String>,
     /// See [`Loaded::global`].
     pub source: GlobalSource,
-    /// `trusted-groups`, canonical (P §6.1, D519).
-    pub trusted_groups: Vec<PathBuf>,
+    /// `trusted-groups`, canonical (P §6.1, D519), also where they do not
+    /// count: see [`RunConfig::listed_groups`].
+    trusted_groups: Vec<PathBuf>,
     /// The canonical `$HOME` groups lie below (D538: never `/`).
     pub home: Option<PathBuf>,
     /// `pin_core::ci::is_ci` of the run's env.
@@ -1583,6 +1606,16 @@ impl RunConfig {
             .cloned()
             .collect();
         Effective::fold(&layers)
+    }
+
+    /// The `trusted-groups` folders that count in this run (PD33): there a
+    /// checkout may be anyone's (D648).
+    pub fn listed_groups(&self) -> &[PathBuf] {
+        let opt_in = self.eff().group_config_in_ci;
+        match group::counts(self.ci, self.source.named(), opt_in) {
+            true => &self.trusted_groups,
+            false => &[],
+        }
     }
 
     /// Where the run's `repo-remote-reads.mode` comes from (D250: CLI >
@@ -1783,7 +1816,9 @@ pub fn git_entry(git: &Path) -> bool {
 
 /// Whether the git directory entry `dir` (a `.git` entry, a worktree's
 /// gitdir or common dir) is the current user's or root's, through the
-/// owner seam (D182; T38 M2: the origin is read only then).
+/// owner seam (D182). A project's own origin is read only then (T38 M2); a
+/// local copy's whoever owns it, but only to tell which project it is a
+/// checkout of (D648).
 pub fn git_trusted(p: &Process, dir: &Path) -> bool {
     p.owner_check
         .map_or_else(|| git_dir_trusted(dir), |seam| seam(dir).trusted())
@@ -1958,7 +1993,7 @@ fn group_layers(
             out.own.push(out.layers.len());
         }
         out.files.push(file);
-        out.layers.push(layer.tagged(Origin::Group));
+        out.layers.push(layer.tagged(Origin::Group).opened_at(path));
     }
     let at_root = |f: &PathBuf| f.parent() == Some(canonical.as_path());
     out.root_taken = loose.is_some()
@@ -2025,7 +2060,7 @@ pub(crate) fn global_layer(
         }
         Err(e) => return Err(read_error(&e, &display)),
     };
-    let layer = global::parse(&display, &text)?;
+    let layer = global::parse(&display, &text)?.opened_at(path);
     Ok(Some((layer, display.display().to_string())))
 }
 
@@ -3828,6 +3863,119 @@ mod tests {
             Some(PathBuf::from("/xdg/pin-toolkit/config.toml")),
             "an absolute XDG still applies"
         );
+    }
+
+    /// The folder each trusted local `sources` path of `eff` names, with
+    /// no `$HOME` (V1e2a.T10).
+    fn local_dirs(eff: &Effective) -> BTreeMap<&str, PathBuf> {
+        let s = &eff.sources;
+        (s.trusted.iter())
+            .map(|(key, (_, v, _))| match v {
+                value::SourceValue::Local(w) => {
+                    let base = s.bases.get(key).unwrap_or_else(|| panic!("no base: {key}"));
+                    (key.as_str(), value::local_dir(w, base, None))
+                }
+                value::SourceValue::Url { .. } => panic!("a URL: {key}"),
+            })
+            .collect()
+    }
+
+    /// A config file with the one `sources` entry `teama/ci-lib` = `to`.
+    fn lib_at(to: &str) -> String {
+        format!("version = 1\n[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{to}\"\n")
+    }
+
+    /// V1e2a.T10 (D649): a relative `sources` path of the global file is
+    /// relative to that file's folder, not to the cwd, however the file was
+    /// named.
+    #[test]
+    fn sources_base_global_file_dir() {
+        let root = scratch("sources-base-global");
+        write(&root, "xdg/pin-toolkit/config.toml", &lib_at("../ci-lib"));
+        write(&root, "cfg/g.toml", &lib_at("../ci-lib"));
+        write(&root, "cfg/sub/h.toml", &lib_at("./ci-lib"));
+        let named = root.join("cfg/sub/h.toml").display().to_string();
+        type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
+        let cases: [Case; 4] = [
+            (&[], &[], "xdg/ci-lib"),
+            (&["--global-config", "cfg/g.toml"], &[], "ci-lib"),
+            (&["--global-config", "xdg/../cfg/g.toml"], &[], "ci-lib"),
+            (
+                &[],
+                &[("PIN_TOOLKIT_GLOBAL_CONFIG", &named)],
+                "cfg/sub/ci-lib",
+            ),
+        ];
+        for (argv, vars, want) in cases {
+            let eff = sources(&root, argv, vars).unwrap().eff;
+            let want = [("teama/ci-lib", root.join(want))].into();
+            assert_eq!(local_dirs(&eff), want, "{argv:?} {vars:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// V1e2a.T10 (D649): an entry's base is the folder of the file whose
+    /// entry won: the nearest group's, an outer group's, the global file's.
+    #[test]
+    fn sources_base_nearest_group_wins() {
+        let s = scratch("sources-base-group");
+        let home = s.join("home");
+        std::fs::create_dir_all(home.join("G/x/app/.git")).unwrap();
+        let (home, xdg) = (home.canonicalize().unwrap(), s.join("xdg"));
+        let global = format!(
+            "version = 1\ntrusted-groups = [\"~/G\", \"~/G/x\"]\n{}\"a/b\" = \"b\"\n\"c/d\" = \"d\"\n",
+            lib_at("lib").trim_start_matches("version = 1\n")
+        );
+        write(&xdg, "pin-toolkit/config.toml", &global);
+        let outer = format!("{}\"A/b\" = \"b\"\n", lib_at("lib"));
+        write(&home, "G/.pin-toolkit.toml", &outer);
+        write(&home, "G/x/.pin-toolkit.toml", &lib_at("lib"));
+        let (mut p, cli) = process_in(&home, &[], &[]);
+        p.env = env_of(&[
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", xdg.to_str().unwrap()),
+        ]);
+        let run = load_run(&p, &cli).unwrap();
+        let loaded = load_project(&p, &run, &home.join("G/x/app"), &cli).unwrap();
+        let want = [
+            ("teama/ci-lib", home.join("G/x/lib")),
+            ("a/b", home.join("G/b")),
+            ("c/d", xdg.join("pin-toolkit/d")),
+        ];
+        assert_eq!(local_dirs(&loaded.eff), want.into());
+        let _ = std::fs::remove_dir_all(&s);
+    }
+
+    /// V1e2a.T10 (D649 rev. 2, D255): a linked global file (Home Manager)
+    /// and one in a linked folder keep the folder they were opened in: the
+    /// path resolves beside the link, never in the store it points into.
+    #[cfg(unix)]
+    #[test]
+    fn sources_base_symlinked_global_file() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("sources-base-link");
+        write(&root, "store/hm/config.toml", &lib_at("../ci-lib"));
+        for (folder_linked, dir) in [(false, "file"), (true, "folder")] {
+            let xdg = root.join(dir);
+            let folder = xdg.join("pin-toolkit");
+            if folder_linked {
+                std::fs::create_dir_all(&xdg).unwrap();
+                symlink(root.join("store/hm"), &folder).unwrap();
+            } else {
+                std::fs::create_dir_all(&folder).unwrap();
+                symlink(
+                    root.join("store/hm/config.toml"),
+                    folder.join("config.toml"),
+                )
+                .unwrap();
+            }
+            let (mut p, cli) = process_in(&root, &[], &[]);
+            p.env = env_of(&[("XDG_CONFIG_HOME", xdg.to_str().unwrap())]);
+            let eff = load_sources(&p, &root, &cli).unwrap().eff;
+            let want = [("teama/ci-lib", xdg.join("ci-lib"))].into();
+            assert_eq!(local_dirs(&eff), want, "{dir}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// D178: a file this process wrote is the current user's (seen

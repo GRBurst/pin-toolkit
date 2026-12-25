@@ -159,6 +159,11 @@ impl<'f> Loader<'f> {
         self.api_sources
     }
 
+    /// Whether the follow phase left includes unread at its limit (D695).
+    pub(crate) fn limit_reached(&self) -> bool {
+        self.files.limit_reached()
+    }
+
     /// The tail the follow phase stored for the last of `alts` (written in
     /// a followed file or not, D575) it recorded unread (D459: the first
     /// alternative a 404 sent on is overridden by the next one's answer).

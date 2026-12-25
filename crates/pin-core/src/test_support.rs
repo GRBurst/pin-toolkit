@@ -1,7 +1,10 @@
 //! Shared test code: the crates' `tree_parity` tests (V1a.T8, V1b.T5;
 //! D312), the `yaml::tree` / `yaml::scan` agreement over a fixtures
 //! directory; and the `ProjectFiles` contract every implementation runs
-//! (D358).
+//! (D358). `repo`: git repositories built in process (D659).
+
+#[cfg(feature = "local")]
+pub mod repo;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};

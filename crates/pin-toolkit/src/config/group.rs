@@ -151,11 +151,17 @@ fn reason(input: &ChainInput<'_>, dir: &Path) -> Option<Skip> {
         Some(Skip::Ci)
     } else if !trusted {
         Some(Skip::Untrusted)
-    } else if input.ci && !input.opt_in {
+    } else if !counts(input.ci, input.named_global, input.opt_in) {
         Some(Skip::Ci)
     } else {
         None
     }
+}
+
+/// Condition 6 (PD33, PD44): in CI the `trusted-groups` count only from a
+/// `named_global` file and with the opt-in.
+pub fn counts(ci: bool, named_global: bool, opt_in: bool) -> bool {
+    !ci || (named_global && opt_in)
 }
 
 /// `dir` (canonical) meets conditions 2–4 of a group folder (D530):

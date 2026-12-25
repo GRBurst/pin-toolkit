@@ -1044,7 +1044,8 @@ control them arrive in this version. What a run prints changes:
 - **Limits.** At most 150 included files are requested per project and plugin
   pass, in include order. Each include past that is `could not be read
   (include limit 150 reached)`, and one warning says `include limit 150 reached: <n> include(s)
-  not read, first <label>`. At most 50 distinct `follow` warnings are printed;
+  not read, first <label>`, with `at least <n>` when an included file has more
+  than 151 includes: the rest are not counted. At most 50 distinct `follow` warnings are printed;
   the rest end with `<n> more follow warning(s) not shown; each skipped use
   names its include`.
 - **Names in followed text.** A variable used in a followed file that nothing
@@ -1073,7 +1074,7 @@ control them arrive in this version. What a run prints changes:
   `repository` or `global`, and `<why>` is `api-sources = false`, `remote
   reads to <h> are not allowed` (the host from your config, in host-key form),
   `the URL's project is outside the host's remote-read-paths`, `project moved`
-  (a `3xx`: no second request) or `local paths are not read in this version`. The next source is tried. The notes name the key only, never
+  (a `3xx`: no second request). The next source is tried. The notes name the key only, never
   the URL or its path.
 - **Host not enabled.** A URL host that is neither the primary host nor in the
   repository's `gitlab-hosts` gives `include <label> could not be read
@@ -1207,8 +1208,8 @@ and one comment can list several tags.
 - **Memory.** Large projects use less memory. A heavy project may now reach
   `limits.project-units` earlier than before; its uses past the limit are
   skipped, and the run still exits `0`. Raise `limits.project-units` to lift it.
-  Each image and include entry counts 80 units, and 20 more for each part of its
-  value past the eighth.
+  Each image and include entry counts 80 units beside its texts, 2 for each part
+  of its value, and 10 more for each part past the eighth.
 
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
@@ -1244,8 +1245,7 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   `PIN_TOOLKIT_VARIABLES`), `strict-resolution` (global and
   `plugins.gitlab-ci.strict-resolution`; `--strict-resolution`) and
   `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000;
-  about 20 B of heap per unit, more for long variable values) now change
-  what is pinned.
+  about 20 B of heap per unit for usual files) now change what is pinned.
   `strict-resolution = true` (the default) blocks a pipeline whose include
   glob matches no file; a repository config that sets it to `false` prints a
   warning naming the file. There is no `--strict` flag: the setting is
@@ -1314,6 +1314,53 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
 
 The global file has a `[plugins]` table, which takes only
 `gitlab-ci.strict-resolution`; another key there is an error that names it.
+
+**Behaviour changes (V1e-2a).** Included files of other projects are now
+read from local checkouts (see [Project sources](#project-sources)).
+
+- **No switch needed.** A `project:` or `component:` include with a literal
+  address (see [Local checkouts](#local-checkouts)) is read from a local
+  checkout when one qualifies: a `sources` local path (global or trusted group
+  config), another repository of this run, or a checkout directly inside a
+  listed `trusted-groups` folder, in that order. No request is made.
+- **A default run can change.** Uses that were `skipped (include … is not read
+  …)` can now resolve, so a run can write new pins and make new registry
+  lookups, and `--check` can go from `0` to `1`.
+- **A local clone wins over the API.** With `api-includes` on, a qualifying
+  checkout is now read instead of GitLab (a `sources` URL that is used still
+  wins), with what it last fetched: a branch ref reads
+  `refs/remotes/origin/R`, which can lag behind both the server and your local
+  branch. Nothing checks it against the server yet, and only `-v` names the
+  copy that was read. A `sources` URL for the project (with `api-sources`)
+  still reads it from GitLab; `follow = false` (`--no-follow`) stops all
+  include reads, and the uses are then skipped.
+- **Read at the include's ref.** The text comes from the checkout's git objects
+  (`refs/tags/R`, `refs/remotes/origin/R`, `refs/heads/R` or a full SHA; with no
+  ref, `refs/remotes/origin/HEAD`), never from its working tree. `-v` names the
+  copy, the ref and the commit.
+- **Ownership.** The checkout's `origin` must be the included project (and, for
+  an automatic one, on the include's host), and it must be yours or root's, or
+  sit directly in a listed trusted folder. A foreign checkout elsewhere is not
+  read (a `trust` warning). A `sources` path that fails gets a warning that
+  names the entry, never the folder.
+- **Passed over.** A checkout that lacks the ref, uses reftable, is SHA-256 or
+  lacks an object is passed over; the reason names it (`local copy <dir> uses
+  reftable; api-includes = false`) instead of `no local copy`. With `-v`, an
+  unusable one also gets `local copy <dir> uses reftable; it is passed over`,
+  also when GitLab then serves the include.
+- **File host.** Files that a checkout's file includes are asked of the
+  checkout's `origin` host, not the include's.
+- **Global `sources` paths** are now read. A relative path is relative to the
+  config file's folder as you name it (a linked config file's own folder, not
+  the link target's).
+- **Components** try both template paths (`templates/<name>.yml`, then
+  `templates/<name>/template.yml`) in every local checkout before GitLab.
+- **More units.** With the charge per image of V1e-1d (above), a project needs
+  more units of `limits.project-units` than before. Measured: twice as many for
+  a template with four images merged into 6 000 jobs, up to four times as many
+  where 200 pipelines share one template. The largest such project measured, with
+  long image names, went from 44 % to 91 % of the default. A project near the
+  limit may now exceed it and must raise the setting.
 
 
 ## Configuration
@@ -1440,7 +1487,7 @@ trusted-registries = ["registry.example.com/shared"]   # = --trusted-registry, s
 trust-gitlab-registry = false                          # see Trust
 own-path-api = false     # = --own-path-api, see Remote reads
 
-trusted-groups = ["~/projects"]      # folders whose group .pin-toolkit.toml files apply, see Group config
+trusted-groups = ["~/projects"]      # folders whose group files apply and whose child checkouts serve includes, see Group config
 group-config-in-ci = false            # CI only with a named global file, see Group config
 
 [walk]
@@ -1515,6 +1562,10 @@ Such a file is a **group file**. Layers, lowest first:
 ```
 defaults < global < group files (outermost first) < repository < env < CLI
 ```
+
+A listed folder also gives [local checkouts](#local-checkouts): a checkout
+directly inside it can serve `project:` and `component:` includes, whoever owns
+it (in CI only with the opt-in below).
 
 - **Which folders.** A folder is a group folder when it is strictly below
   your home folder (`$HOME`), no folder from it up to `$HOME` holds a `.git`,
@@ -1999,8 +2050,9 @@ of the two keys decides, on the same layer the plugin key (so
 `--no-strict-resolution` beats a repository `plugins.gitlab-ci.strict-resolution = true`);
 `config show` lists it while it decides. `limits.project-units` (global
 file, environment and command line) caps the work units of one project
-model; a unit costs about 20 B of heap, more for long variable values, so the default
-(19 500 000) keeps two models alive within about 0.5 GB of heap for typical configs (long values or image names with many parts need more), and a larger
+model; a unit costs about 20 B of heap, so the default (19 500 000) keeps two
+models alive within about 0.5 GB of heap for usual files (a hostile followed file
+reaches about 40 B per unit, 1.3 GB for a run at the default), and a larger
 value is an informed opt-in for large configs. What each one changes is in
 [CI variables](#ci-variables). A weakening `strict-resolution` is named on
 stderr: the guard warning for an environment variable or flag, a warning for
@@ -2235,7 +2287,7 @@ with a short version of this section.
 | `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
 | `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, `own-path-api`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
 | `hosts.<host>.remote-read-paths` | remote reads to that host, only for projects below one of the prefixes | that GitLab host | `kind = "gitlab"` only; whole path segments, no globs or percent-decoding; an invalid entry, `[]` or `remote-reads = false` exits `2` without printing the entry; set, it implies `remote-reads = true` (shown as `# global (remote-read-paths)`); recommended on gitlab.com | G |
-| `trusted-groups` | nothing by itself: it names the folders whose group `.pin-toolkit.toml` files (outside a repository) configure the repositories below them, their `trusted-registries` and `trust-gitlab-registry` included | — | global file only (a repository file that sets it exits `2`); entries are folders below `$HOME`; group files are ignored in CI unless `group-config-in-ci` is on | G |
+| `trusted-groups` | nothing by itself: it names the folders whose group `.pin-toolkit.toml` files (outside a repository) configure the repositories below them, their `trusted-registries` and `trust-gitlab-registry` included, and whose direct child checkouts serve includes locally, whoever owns them | — | global file only (a repository file that sets it exits `2`); entries are folders below `$HOME`; group files are ignored in CI unless `group-config-in-ci` is on | G |
 | `group-config-in-ci` | nothing by itself: in CI it lets the group files of trusted folders above the checkout configure the run | — | off by default; needs a global config named with `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`; anyone who can write a `.pin-toolkit.toml` there configures your CI runs | G E C |
 | `trusted-registries` | registry lookups whose text comes from followed files (another project's files, possibly secrets) may go to these registry prefixes; their references count as own for `whose` rules | the listed registry prefixes | not settable in a repository file (exit `2`); an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the key or flag and the entry index, never its value | G F E C |
 | `trust-gitlab-registry` | the same as `trusted-registries`, for every path on the registry host of a self-managed GitLab's derived own path (other groups' images included) | that registry host | off by default; never adds a public registry (`registry.gitlab.com` stays per project); not settable in a repository file (exit `2`) | G F E |
@@ -2298,6 +2350,28 @@ with a short version of this section.
 - `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` go to Docker Hub only;
   `GITHUB_TOKEN` goes to `ghcr.io` only.
 - Every other registry is queried anonymously.
+
+### Local reads
+
+A local checkout can serve an include without any request, so what it holds is
+read as followed text (guarded like text from the API, never written):
+
+- Only git objects at a ref are read, never the working tree or the index, and
+  nothing is written to a checkout.
+- Symlinks: entries of a listed folder that are links are skipped, a `.git`
+  link is judged by the link's own owner, tree entries that are links are not
+  files.
+- Ownership follows git's `safe.directory` idea: your files and root's are
+  accepted; another user's only as a direct child of a listed `trusted-groups`
+  folder.
+- Repositories of the run are trusted as the run is: an unpacked archive inside
+  the run folder with a `.git` naming a project serves that project's includes.
+- Hostile git files: files that are not regular files are refused, replace
+  refs are ignored, objects are checked against their ids, git configs are read
+  isolated (no includes, nothing executed).
+- Residual: a git file swapped between its check and its read, and the time a
+  crafted or large pack can cost (also from a plain `git clone`), bounded by the
+  limits in [Project sources](#project-sources).
 
 ### Trust
 
@@ -3472,24 +3546,34 @@ from, instead of the GitLab API of the primary host:
 "teama/ci-lib" = "https://gitlab.example.com/teama/ci-lib"
 ```
 
+The global file and trusted group files may also name a local checkout:
+
+```toml
+[plugins.gitlab-ci.sources]
+"teama/ci-lib" = "~/projects/ci-lib"
+```
+
 - **Key.** The project path, compared case-insensitively.
 - **Value.** An `https` URL, `host[:port]/project/path`, with no credentials,
-  query, fragment or `.git` suffix. A local path is accepted in the global file
-  only; in a repository file it is a config error (exit `2`). A global local
-  path is noted and not read in this version (reading it comes with V1e-2).
+  query, fragment or `.git` suffix. Or a local path (absolute, `~/…`, or
+  relative to the folder of the file that sets it, as you name it): accepted in
+  the global file and in trusted group files; in any other repository file it is
+  a config error (exit `2`).
 - **Layers.** The repository's `.pin-toolkit.toml` and the global config can
   each name a project. An include written in the repository's own files uses the
   repository's entry if it has one, else the global one. An include written
   inside a followed file uses the global entry only, so a repository cannot
   point another project's nested includes at a host of its choice.
-- **Order.** An entry is tried before the API fallback. An entry that is not
-  used (the switch is off, the host is not allowed, the project is outside the
-  host's `remote-read-paths`, a `3xx`, a local path) is passed over: the include
-  goes to the next source, with a `-v` note (see Behaviour changes (V1e-1b)).
+- **Order.** The `sources` entry, then checkouts of this run, then checkouts in
+  listed folders, then the GitLab API (with `api-includes`). A URL entry that is
+  used wins over local checkouts. An entry that is not used (the switch is off,
+  the host is not allowed, the project is outside the host's
+  `remote-read-paths`, a `3xx`) is passed over: the include goes to the next
+  source, with a `-v` note (see Behaviour changes (V1e-1b)).
   A host that is not enabled is not read at all: the include fails with a
   warning and no request, and no other source is tried (see Behaviour changes
   (V1e-1b)).
-- **Switch.** The URL is read only with `api-sources` on (see
+- **Switch.** Local checkouts need no switch. The URL is read only with `api-sources` on (see
   [Remote reads](#remote-reads)).
 - **Host.** The URL's host must be the primary host or in the repository's
   `gitlab-hosts`, and allowed for remote reads. A global entry's host needs the
@@ -3501,6 +3585,55 @@ from, instead of the GitLab API of the primary host:
   host (`token-env` or `registry`), or `CI_JOB_TOKEN` when it is the CI server.
   `GITLAB_TOKEN` goes only to the primary host; any other host is read
   anonymously (see [Credentials](#credentials)).
+
+#### Local checkouts
+
+A `project:` or `component:` include is read from a local checkout when one
+qualifies, with no request and no switch: a `sources` local path, a repository
+of this run, or a checkout directly inside a folder listed in the global
+`trusted-groups`. Only listed folders give such siblings: not their parents,
+not deeper folders (at most 2 048 entries per folder are looked at).
+
+- **What qualifies.** A checkout with a `.git` entry whose `origin` is the
+  included project; for a checkout found on its own, the origin host is the
+  include's host too. It must be yours or root's (the folder, `.git` and every
+  git directory behind a `.git` file), or sit directly in a listed folder. A
+  symlinked entry of a listed folder is skipped. In CI,
+  `trusted-groups` gives no siblings and accepts no foreign checkout unless
+  `group-config-in-ci` is on with a named global config.
+- **Literal addresses only.** An include whose project, file, ref or component
+  reference holds a `$` (`component: $CI_SERVER_FQDN/…`, GitLab's usual
+  component form, or `project: $CI_PROJECT_NAMESPACE/…`) is read neither from
+  a checkout nor from GitLab, even with the checkout next door: it `is not read
+  (no local copy; api-includes = false)`, or, with `api-includes`, `could not
+  be read (its address is not literal (it uses a variable))`. Write the literal
+  host and path to have it read. Pinning the include itself is not affected
+  (see [Components and includes with a variable](#components-and-includes-with-a-variable)).
+- **Refs.** `refs/tags/R`, `refs/remotes/origin/R`, `refs/heads/R`, then a full
+  SHA. With no ref, `refs/remotes/origin/HEAD` (your checkout's idea of the
+  default branch, as of the last fetch or `git remote set-head`). `ref: HEAD`
+  is not read locally.
+- **Two clones of a project** in nested listed folders: a run over the outer
+  folder reads the clone that is a repository of that run; a run inside the
+  project reads the clone in the innermost listed folder. So the rows of the
+  two runs can differ.
+- **Unusable.** A checkout that uses reftable, is a SHA-256 repository, lacks an
+  object (for instance a partial clone) or cannot be opened is passed over. A
+  file over 1 MiB, or not UTF-8, is `could not be read (too large)` or
+  `(not UTF-8)`, and no other source is asked.
+- **Texts.** Reasons start with what was tried: `local copy <dir> has no <ref>`,
+  `local copy of sources entry <K> (<layer> config) …`. A `sources` path's
+  folder is never printed.
+- **Read notes.** `-v` names the copy, ref and commit of an include written in
+  a run file only, not of an include written inside a followed file.
+- **Limits.** One run decodes at most 1 GiB of git folders to find files and
+  takes at most 60 s to find and read them; a copy not searched says `is not
+  searched (limit of 1 GiB or 60 s for git folders per run reached)`, and one
+  found but not read `could not be read (limit of 60 s for git folders per run
+  reached)`. One object decodes in at most 64 MiB. Addresses are limited (host,
+  project and ref 255 bytes each; file path, component reference and URL
+  1 024). Of a followed file at most 152 includes are looked at (151 decided);
+  past that the warning says `at least <n> include(s) not read`.
 
 **Security.** A `sources` URL is a remote read. The host gets only its own
 credential, and a repository's entries serve only its own files. On a shared
@@ -3642,6 +3775,7 @@ common reasons:
 | `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `no safe place for comment; write one tag per image in the comment`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
 | `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
 | `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
+| `include <label> is not read (local copy <dir> has no <ref>; api-includes = false)`; in place of `has no <ref>` also `has no file <file> at <ref>`, `uses reftable`, `is a SHA-256 repository`, `lacks an object`, `lacks an object (partial clone)`, `cannot be opened`, `is owned by another user` or `is not searched (limit of 1 GiB or 60 s for git folders per run reached)`; `local copy of sources entry <K> (<layer> config) …` for a `sources` path | a checkout was tried and passed over; the text names the first one (class `follow`), see [Local checkouts](#local-checkouts) |
 | `include <label> is not read (no local copy; api-includes = false)`, `include <label> is not followed (follow = false)`, `include <label> could not be read (<why>)`, `$TAG is defined in <label>, an external include (read only)` | a followed include is not read (class `follow`), or a followed definition is not pinned (class `outside`); see Behaviour changes (V1e-1a) |
 | `the project model exceeds its limit (raise limits.project-units)` | see Limits |
 | `unresolved (internal: …)` | the tool's own check refused the edit: `edit changes another reference`, `uses route differently`, `overlapping edits`, `edit outside the run files` (a splice would land in a file the run does not write), `reference not modelled`; exit `1`, nothing is written for it |
@@ -3671,10 +3805,13 @@ Run files and their local includes are read from the local copy. A
 `remote:` or a `template:` item makes its pipeline incomplete in this version:
 the file may define or redefine variables, so every variable reference in that
 pipeline is `skipped (include <label> is not followed in this version)` (class
-`follow`). A `project:` or `component:` include is read only with
-`api-includes` (see [Remote reads](#remote-reads)); without it the references
-of its pipeline are `skipped (include <label> is not read (no local copy;
-api-includes = false))`. The include item itself is still pinned. An include
+`follow`). A `project:` or `component:` include is read from a `sources` entry
+or a local checkout (see [Local checkouts](#local-checkouts)) or, with
+`api-includes`, from the API (see [Remote reads](#remote-reads)). When none
+serves it, the references of its pipeline are skipped; without `api-includes`
+as `skipped (include <label> is not read (no local copy; api-includes =
+false))`, where a `local copy …` text replaces `no local copy` when a checkout
+was tried. The include item itself is still pinned. An include
 that cannot be read (`not found`, `empty file`, `not a mapping`, `include
 cycle`, more than 150 includes, `outside the repository`) skips the pipeline's
 variable references the same way, with `include <label> cannot be followed
@@ -3720,8 +3857,10 @@ include the template are not checked.
 
 `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000) caps
 the work of one project model: nodes, copies and recorded reads each cost
-units, about 20 B of heap per unit, more for long variable values. The default fits a 2 MB
-extends-heavy configuration (about two thirds of it), as one file or as many
+units, about 20 B of heap per unit for usual files (a hostile followed file
+reaches about 40 B per unit, 1.3 GB for a run at the default). Templates with
+many images need more units than before V1e-1d and V1e-2a. The default fits a 2 MB
+extends-heavy configuration (about 70 % of it), as one file or as many
 includes. A file reserves 9 units per byte before it is parsed, so one file
 above about 2.17 MB (the setting ÷ 9 bytes; it scales with the setting) is
 refused; GitLab itself allows 2 MiB. The scan for other readers has a step cap

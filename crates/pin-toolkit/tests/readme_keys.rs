@@ -864,3 +864,32 @@ fn readme_behaviour_changes_v1e1d() {
         assert!(entry.contains(phrase), "the V1e-1d entry lacks {phrase:?}");
     }
 }
+
+/// V1e-2a.T38: the README's "Behaviour changes (V1e-2a)" entry names the
+/// local reads and their limits, and no text still says a local `sources`
+/// path is not read.
+#[test]
+fn readme_behaviour_changes_v1e2a() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-2a).**")
+        .expect("V1e-2a entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n## ").unwrap_or(entry.len())];
+    for phrase in [
+        "`trusted-groups`",
+        "`origin`",
+        "`local copy <dir> uses",
+        "`templates/<name>/template.yml`",
+        "91 %",
+    ] {
+        assert!(entry.contains(phrase), "V1e-2a entry lacks {phrase}");
+    }
+    let all = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for stale in ["not read in this version", "comes with V1e-2"] {
+        assert!(!all.contains(stale), "README still says `{stale}`");
+    }
+    for limit in ["60 s", "1 GiB", "152 includes", "at least <n>"] {
+        assert!(all.contains(limit), "README lacks the limit {limit}");
+    }
+}
