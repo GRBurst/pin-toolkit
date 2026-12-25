@@ -699,7 +699,7 @@ impl Routed {
 /// Whether GitLab is asked before the local copy that has a file is read
 /// (VD58).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // build-up: V1e2b.T3
+#[allow(dead_code)] // build-up: V1e2b.T5
 pub(crate) enum Upstream {
     /// No: the switch is off, or the ref is a tag of the copy or a commit id.
     Local,
@@ -711,16 +711,54 @@ pub(crate) enum Upstream {
 
 /// The file `l`, wanted at `git_ref`, was found at a ref that can move (VD58,
 /// D671): neither a tag of the copy nor a commit id.
-#[allow(dead_code)] // build-up: V1e2b.T3
 fn branch_like(git_ref: Option<&str>, l: &Located) -> bool {
     !l.refname.starts_with("refs/tags/") && !git_ref.is_some_and(is_commit_sha)
+}
+
+/// Why no request may go to a host.
+enum Denied {
+    /// It is outside the resolve set.
+    NotEnabled,
+    /// Remote reads to this host (`host_key` form) are not allowed.
+    Host(String),
+    /// Nor, to this host, for the project.
+    Path(String),
+}
+
+/// The one host test before a request (D444's order, D687): the resolve set,
+/// the allowed host, its path prefixes. The host in `host_key` form.
+/// `project`: `None` when it does not parse; only the host is judged then, and
+/// the caller refuses.
+fn may_read(env: &ProjectEnv, host: &str, project: Option<&ProjectPath>) -> Result<String, Denied> {
+    let key = host_key(host)
+        .filter(|k| in_resolve_set(env, k))
+        .ok_or(Denied::NotEnabled)?;
+    if !env.remote_reads.host_allowed(&key) {
+        return Err(Denied::Host(key));
+    }
+    if project.is_some_and(|p| !env.remote_reads.allows(&key, p)) {
+        return Err(Denied::Path(key));
+    }
+    Ok(key)
 }
 
 /// The check of `check-upstream` for the file `l` that a copy has at the
 /// address `a` ([`Admitted::local`]), whose host is the copy's origin (VD59).
 #[allow(dead_code)] // build-up: V1e2b.T5
-pub(crate) fn upstream(_env: &ProjectEnv, _a: &Admitted, _l: &Located) -> Upstream {
-    Upstream::Local // build-up: V1e2b.T3
+pub(crate) fn upstream(env: &ProjectEnv, a: &Admitted, l: &Located) -> Upstream {
+    if !env.check_upstream || !branch_like(a.git_ref(), l) {
+        return Upstream::Local;
+    }
+    let project = a.project();
+    match may_read(env, a.host(), Some(project)) {
+        Ok(_) => Upstream::Ask(a.clone()),
+        Err(Denied::NotEnabled) => Upstream::Refused(unknown_host(a.host())),
+        Err(Denied::Host(h)) => Upstream::Refused(reads_not_allowed(&h)),
+        Err(Denied::Path(h)) => {
+            let why = reads_not_allowed(&h);
+            Upstream::Refused(format!("{why} for {}", project.as_str()))
+        }
+    }
 }
 
 /// `key` (a `host_key` form) is the primary or in `gitlab_hosts` (D99,
@@ -1587,6 +1625,158 @@ mod tests {
             let at = format!("refs/heads/{branch}");
             assert!(is(Some(branch), &at), "{branch}");
         }
+    }
+
+    /// `env()` with `check-upstream` on, and no other switch.
+    fn check_env() -> ProjectEnv {
+        ProjectEnv {
+            api_includes: false,
+            check_upstream: true,
+            ..env()
+        }
+    }
+
+    /// The address of `ci/a.yml` at `git_ref` in a copy of `teama/lib` on
+    /// `host`.
+    fn in_copy(host: &str, git_ref: Option<&str>) -> Admitted {
+        let c = copy(LocalKind::Run, "lib", host, "teama/lib");
+        Admitted::local(&c, git_ref, "ci/a.yml")
+    }
+
+    /// The check of a file that the copy has at the branch `main`.
+    fn check_main(env: &ProjectEnv, host: &str) -> Upstream {
+        let main = found_at("refs/remotes/origin/main");
+        upstream(env, &in_copy(host, Some("main")), &main)
+    }
+
+    /// D672, D444: the switch comes first; off, no reason is given for a host
+    /// that could not be asked anyway.
+    #[test]
+    fn upstream_off_is_local() {
+        let mut env = ProjectEnv {
+            check_upstream: false,
+            ..check_env()
+        };
+        env.api_includes = true;
+        for host in [PRIMARY, "evil.example"] {
+            assert_eq!(check_main(&env, host), Upstream::Local, "{host}");
+        }
+        env.remote_reads = RemoteReads::default();
+        assert_eq!(check_main(&env, PRIMARY), Upstream::Local);
+    }
+
+    /// D671, D672: a tag of the copy and a commit id are not expected to
+    /// move: no request, and no reason, whatever the host.
+    #[test]
+    fn upstream_tag_and_sha_local() {
+        let sha = "a".repeat(40);
+        for (git_ref, at) in [("v1", "refs/tags/v1"), (&sha, &sha)] {
+            for host in [PRIMARY, "evil.example"] {
+                let a = in_copy(host, Some(git_ref));
+                let got = upstream(&check_env(), &a, &found_at(at));
+                assert_eq!(got, Upstream::Local, "{at} {host}");
+            }
+        }
+    }
+
+    fn refused(why: &str) -> Upstream {
+        Upstream::Refused(why.into())
+    }
+
+    /// D672: a host outside the resolve set, though the user allows it.
+    #[test]
+    fn upstream_host_not_enabled() {
+        let mut env = check_env();
+        env.remote_reads.hosts.insert(MIRROR.into(), None);
+        let why = refused("host not enabled: mirror.example");
+        assert_eq!(check_main(&env, MIRROR), why);
+    }
+
+    /// VD71: a host of the resolve set that the user does not allow.
+    #[test]
+    fn upstream_host_not_allowed() {
+        let mut env = check_env();
+        env.remote_reads = RemoteReads::default();
+        let why = refused("remote reads to gitlab.example.com are not allowed");
+        assert_eq!(check_main(&env, PRIMARY), why);
+    }
+
+    /// Row 91: an allowed host whose paths do not cover the copy's project.
+    #[test]
+    fn upstream_path_not_covered() {
+        let env = ProjectEnv {
+            check_upstream: true,
+            ..with_paths(&["team"])
+        };
+        let why = "remote reads to gitlab.example.com are not allowed for teama/lib";
+        assert_eq!(check_main(&env, PRIMARY), refused(why));
+        let env = ProjectEnv {
+            check_upstream: true,
+            ..with_paths(&["TeamA"])
+        };
+        assert!(matches!(check_main(&env, PRIMARY), Upstream::Ask(_)));
+    }
+
+    /// D672 (VD59, row 74): what is asked is the address that a read of the
+    /// copy is recorded under, the copy's origin, not the include's host.
+    #[test]
+    fn upstream_asks_the_copys_address() {
+        let mut env = path_env(Some(Ok(lib_copy())));
+        env.check_upstream = true;
+        env.gitlab_hosts = vec!["other.example".into()];
+        for host in [PRIMARY, "other.example"] {
+            env.remote_reads.hosts.insert(host.into(), None);
+        }
+        let main = found_at("refs/heads/main");
+        let copies = Copies {
+            answers: vec![("/w/lib", Ok(main.clone()))],
+            ..Copies::default()
+        };
+        let e = project(PRIMARY, "teama/lib", Some("main"), "ci/a.yml");
+        let (a, _) = (local_pass(&env, &copies, &e).read)
+            .expect("decided")
+            .expect("read");
+        let at = project("other.example", "TeamA/Lib", Some("main"), "ci/a.yml");
+        assert_eq!(a.external(), at);
+        assert_eq!(upstream(&env, &a, &main), Upstream::Ask(a));
+    }
+
+    /// Property (U1, D672): GitLab is asked iff the switch is on, the ref can
+    /// move, the host is in the resolve set and allowed, and its paths cover
+    /// the project; a refusal has a reason only when the ref can move.
+    #[test]
+    fn upstream_ask_iff() {
+        let prefix = |p| Some(vec![PathPrefix::parse(p).expect("prefix")]);
+        let allowed = [None, Some(None), Some(prefix("teama")), Some(prefix("x"))];
+        let mut asked = 0;
+        for on in [false, true] {
+            for (git_ref, at) in refs_and_names() {
+                for enabled in [false, true] {
+                    for (n, paths) in allowed.iter().enumerate() {
+                        let mut env = check_env();
+                        env.check_upstream = on;
+                        env.gitlab_hosts.extend(enabled.then(|| MIRROR.into()));
+                        let hosts = &mut env.remote_reads.hosts;
+                        hosts.extend(paths.clone().map(|ps| (MIRROR.into(), ps)));
+                        let (a, l) = (in_copy(MIRROR, git_ref.as_deref()), found_at(&at));
+                        let moves = branch_like(git_ref.as_deref(), &l);
+                        let case = format!("{on} {git_ref:?} {at} {enabled} {n}");
+                        match upstream(&env, &a, &l) {
+                            Upstream::Ask(asks) => {
+                                assert!(on && moves && enabled && matches!(n, 1 | 2), "{case}");
+                                assert_eq!(asks, a);
+                                asked += 1;
+                            }
+                            Upstream::Refused(_) => {
+                                assert!(on && moves && !(enabled && matches!(n, 1 | 2)), "{case}");
+                            }
+                            Upstream::Local => assert!(!on || !moves, "{case}"),
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(asked, 2 * (refs_and_names().len() - 5 - 3));
     }
 
     /// Property (V §6.1): branch-like is "absent, or names no local tag and is

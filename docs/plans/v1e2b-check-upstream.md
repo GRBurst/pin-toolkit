@@ -78,7 +78,7 @@ disjoint (§B.3).
   the table: the result equals the definition of V §6.1, written out in the test). Stub: `true`. Planted: test the ref's
   text for `refs/tags/` instead of the copy's → red. Size ≈ 8.
   files: crates/pin-core/src/follow.rs · verify: TC branch_like && OPT0 · check: `grep -q 'fn branch_like_iff_no_tag_no_sha' crates/pin-core/src/follow.rs` · depends: T1
-- [ ] V1e2b.T3: Who may be asked (D672, D687; VD71, VD75, D444's order). `may_read`, the one host test, and `upstream`
+- [x] V1e2b.T3: Who may be asked (D672, D687; VD71, VD75, D444's order). `may_read`, the one host test, and `upstream`
   for real (§F.2): switch, then `branch_like`, then `may_read` (resolve set, allowed host, `remote-read-paths`); `Ask`
   holds the copy's own address. RED:
   `upstream_off_is_local`, `upstream_tag_and_sha_local`, `upstream_host_not_enabled`, `upstream_host_not_allowed`,
