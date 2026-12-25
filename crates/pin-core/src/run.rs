@@ -698,21 +698,30 @@ impl ResolverEnv {
     /// never the process env (PR-M2).
     #[cfg(feature = "oci")]
     pub(crate) fn creds(&self) -> Creds {
+        let mut loc = self.cred_locations.clone();
+        loc.helper_env = self.helper_env();
+        Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
+            .with_helper_timeout(self.net.helper_timeout)
+    }
+
+    /// What a credential helper sees of the environment.
+    #[cfg(feature = "oci")]
+    fn helper_env(&self) -> HelperEnv {
         // pin-toolkit's tokens never reach a helper, under any name
         // (`[hosts]` token-env variables included: only their values are
         // known here).
         let g = &self.gitlab;
         let registry = ["DOCKERHUB_TOKEN", "GITHUB_TOKEN"].map(|v| self.registry.get(v));
+        let helm = self.helm_repos.values().flatten();
         let tokens = [&g.gitlab_token, &g.ci_job_token]
             .into_iter()
             .chain(&registry)
             .flatten()
             .map(String::as_str)
-            .chain(g.bound.values().map(String::as_str));
-        let mut loc = self.cred_locations.clone();
-        loc.helper_env = loc.helper_env.without_values(tokens);
-        Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
-            .with_helper_timeout(self.net.helper_timeout)
+            .chain(g.bound.values().map(String::as_str))
+            .chain(helm.map(|login| login.password.as_str()));
+        let env = self.cred_locations.helper_env.clone();
+        env.without_values(tokens)
     }
 
     /// [`ResolverEnv::from_vars`] over the process environment (UTF-8
@@ -3601,6 +3610,26 @@ mod tests {
         };
         assert_eq!(user, "unset|unset|p");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// As [`helper_env_drops_pin_toolkit_tokens`], for the password of a
+    /// `[hosts]` helm-repo binding.
+    #[cfg(feature = "oci")]
+    #[test]
+    fn helper_env_never_gets_helm_passwords() {
+        let vars = vars(&[
+            ("AWS_HELM_PASSWORD", "SECRET-VALUE-H"),
+            ("AWS_PROFILE", "p"),
+        ]);
+        let mut env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
+        let login = BasicAuth {
+            user: "u".into(),
+            password: "SECRET-VALUE-H".into(),
+        };
+        env.helm_repos = BTreeMap::from([("h".into(), Some(login)), ("g".into(), None)]);
+        let helper = env.helper_env();
+        assert_eq!(helper.get("AWS_HELM_PASSWORD"), None);
+        assert_eq!(helper.get("AWS_PROFILE"), Some("p"));
     }
 
     /// O5/D111: `creds()` passes `net.helper_timeout` to the helper runner

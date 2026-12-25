@@ -55,9 +55,14 @@ impl RepoUrl {
         url
     }
 
+    /// Lowercase, without the port.
+    pub(crate) fn host(&self) -> &str {
+        self.0.host_str().unwrap_or_default()
+    }
+
     /// `host[:port]` as `[hosts]` keys are compared.
     pub fn host_key(&self) -> String {
-        let host = self.0.host_str().unwrap_or_default();
+        let host = self.host();
         let key = match self.0.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.to_string(),

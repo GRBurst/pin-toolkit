@@ -1,20 +1,26 @@
-//! Reads `index.yaml` of a classic Helm repository. No error holds a URL or
-//! text of the server.
+//! Reads `index.yaml` of a classic Helm repository. An error names at most
+//! the origin of a refused redirect, and holds no text of the server.
+
+use std::collections::BTreeMap;
 
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_ENCODING;
 
 use super::RepoUrl;
 use super::index::{self, Index};
-use crate::net::http::transport_error;
-use crate::net::http::{BodyError, Net, Redirects, client, read_capped, refused_redirect};
+use crate::net::http::{
+    BodyError, Net, Redirects, client, read_capped, refused_redirect, transport_error,
+};
 use crate::net::tls::Tls;
-use crate::run::{Limits, ResolverEnv};
+use crate::registry_host::HostName;
+use crate::run::{BasicAuth, Limits, ResolverEnv};
 
 pub(crate) struct HelmRepoClient {
     http: reqwest::Client,
     net: Net,
     limits: Limits,
+    /// [`ResolverEnv::helm_repos`].
+    logins: BTreeMap<String, Option<BasicAuth>>,
 }
 
 impl HelmRepoClient {
@@ -23,21 +29,45 @@ impl HelmRepoClient {
             http: client(Redirects::HelmRepo, tls)?,
             net: Net::new(env.net.clone()),
             limits: env.limits,
+            logins: env.helm_repos.clone(),
         })
     }
 
-    /// The index of `repo`; an error starts with `index.yaml: `.
     pub(crate) async fn index(&self, repo: &RepoUrl) -> Result<Index, String> {
+        let login = self.login(repo)?;
         let body = self
-            .body(repo)
+            .body(repo, login)
             .await
             .map_err(|e| format!("index.yaml: {e}"))?;
         index::parse(&body)
     }
 
-    async fn body(&self, repo: &RepoUrl) -> Result<String, String> {
+    /// The login that `repo` gets: only over https, and only that of exactly
+    /// its host and port (D738). An http repository on a host with any
+    /// binding is refused, because an anonymous request would hide the
+    /// mistake.
+    fn login(&self, repo: &RepoUrl) -> Result<Option<&BasicAuth>, String> {
+        if repo.is_https() {
+            return Ok(self.logins.get(&repo.host_key()).and_then(Option::as_ref));
+        }
+        let same_host =
+            |key: &String| HostName::parse(key).is_some_and(|key| key.host() == repo.host());
+        if self.logins.keys().any(same_host) {
+            return Err(
+                "http repository with a credential binding: credentials are never sent over http"
+                    .into(),
+            );
+        }
+        Ok(None)
+    }
+
+    async fn body(&self, repo: &RepoUrl, login: Option<&BasicAuth>) -> Result<String, String> {
         let transport = |e: reqwest::Error| transport_error(&e.without_url());
-        let request = self.http.get(repo.index_url());
+        let mut request = self.http.get(repo.index_url());
+        if let Some(BasicAuth { user, password }) = login {
+            // `Net::send` keeps it on this origin (D761).
+            request = request.basic_auth(user, Some(password));
+        }
         let resp = self.net.send(request).await.map_err(transport)?;
         match resp.status() {
             StatusCode::OK => {}
