@@ -350,7 +350,7 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
   `readme_keys.rs` `readme_behaviour_changes_v1e1d`. Permitted change: `readme_documents_stale_pin_row` loses the two D439
   strings.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-1d)' README.md` · depends: T30
-- [ ] V1e1d.T32: CLOSE-OUT. Main spec §12 rows D620–D633, D635–D639, §6.2 "Not covered" (D639); D418, D419, D420, D427, D429, D431, D439, D496, D499, D565 annotated;
+- [x] V1e1d.T32: CLOSE-OUT. Main spec §12 rows D620–D633, D635–D639, §6.2 "Not covered" (D639); D418, D419, D420, D427, D429, D431, D439, D496, D499, D565 annotated;
   §14.1 "V1e-1d close-out" (residuals of §K). V: S55 and S62 variants amended, S71–S75, rows 93–95 (§E), §5.4 step 6, §5.7,
   §5.9. `docs/plans/v1e1-outline.md` row ticked; `v1e2-outline.md`'s remark on 1d corrected if that file is on `main`.
   files: docs/superpowers/specs/{2026-11-09-pin-toolkit-design.md,2026-11-12-variable-resolution-design.md}, docs/plans/v1e1-outline.md · verify: `cargo test -p pin-toolkit --test readme_keys` · check: `grep -q 'V1e-1d close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T31
@@ -728,7 +728,8 @@ is a `budget_memory` shape, not a parity shape.
 - R-h A word comment (`# latest`, written by the tool when `TAG` was `latest`) stays after the variable changes to a tag with the
   same digest; the false alarm at a later bump remains for words. The price of never touching notes.
 - R-i One item over several images, all bumped, one of them blocked: the others are refused until the blocked one is settled.
-  Same for a moved re-pin under `warn` whose shared version comment is wrong for an `ok` neighbour (D625, H5): kept until a hand edit.
+  Same for a moved re-pin under `warn` whose shared version comment is wrong for an `ok` neighbour (D625, H5): kept until a hand edit. The same case: a wrong single comment that is no longer corrected (D637) blocks a neighbour's
+  bump until the comment lists one tag per image (`# 0.9, 0.9`; review 3 L2).
 - R-j A bump still replaces a word that is a tag serving the held digest (`# latest` → `# 3.13`), as since V1e-1c (S62, T26g).
 - R-k Follow-up (memory accounting): the 500 MB of D387 does not hold for uses with values (D638). Two models at the default cap: names of
   up to eight parts 521-738 MB (tested ≤ 750 MB; whole pass up to 949 MB VmHWM, target 700). Long texts cost one unit per 64 bytes, as
@@ -736,6 +737,8 @@ is a `budget_memory` shape, not a parity shape.
   a job name of 1 000 bytes 839 MB. No test holds a bound for these.
 - R-l A bump of a pin whose tag is followed writes that tag into the comment without case D, and `--accept-moved` adds it to a line
   without a comment, both as before this milestone (D637 stops the correction and the first pin beside it).
+- R-m Three YAML shapes hide a record behind a string (`{? "y # z" : 1}`, `{x: !t,"y # z": 1}`, a plain value starting
+  `:"`): a first pin beside them is `unresolved (internal: …)`; nothing wrong is written (review 3 L1).
 - R-g V1e-2a merges first: only `plugin.rs`, README, `readme_keys.rs` and the specs can conflict; T0 is repeated.
 
 ### §L Open for the owner (through main; recommended defaults)
