@@ -3527,9 +3527,9 @@ not deeper folders (at most 2 048 entries per folder are looked at).
   included project; for a checkout found on its own, the origin host is the
   include's host too. It must be yours or root's (the folder, `.git` and every
   git directory behind a `.git` file), or sit directly in a listed folder. A
-  symlinked entry of a listed folder is skipped. In CI without
-  `group-config-in-ci`, `trusted-groups` gives no siblings and accepts no
-  foreign checkout.
+  symlinked entry of a listed folder is skipped. In CI,
+  `trusted-groups` gives no siblings and accepts no foreign checkout unless
+  `group-config-in-ci` is on with a named global config.
 - **Refs.** `refs/tags/R`, `refs/remotes/origin/R`, `refs/heads/R`, then a full
   SHA. With no ref, `refs/remotes/origin/HEAD` (your checkout's idea of the
   default branch, as of the last fetch or `git remote set-head`). `ref: HEAD`
