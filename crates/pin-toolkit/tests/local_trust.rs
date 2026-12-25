@@ -8,13 +8,14 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pin_core::run::ResolverEnv;
 use pin_core::test_support::repo::Repo;
+use pin_toolkit::config::Owner;
 use support::{
     Run, STUB_GITLAB, STUB_HOSTS, Scratch, assert_no_marker, digest_of, global_toml, home_env,
-    home_tree, origin, run_group, write,
+    home_tree, origin, run_group, run_group_seamed, write,
 };
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -48,6 +49,8 @@ impl Respond for Stub {
 struct Scene {
     home: PathBuf,
     _dir: Scratch,
+    /// Whose each file is; the user's own by default.
+    owner: Option<fn(&Path) -> Owner>,
 }
 
 impl Scene {
@@ -56,17 +59,23 @@ impl Scene {
         let app = home.join("g/app");
         origin(&app, "https://gitlab.example.com/teama/app.git");
         write(&app, ".gitlab-ci.yml", APP);
-        Self { home, _dir: dir }
+        Self {
+            home,
+            _dir: dir,
+            owner: None,
+        }
     }
 
     /// The checkout `rel` of `project` on `gitlab.example.com` with
-    /// `build.yml` at the remote's default branch; that commit.
+    /// `build.yml` at the remote's default branch and, so that it is a
+    /// repository of a run above it, a pipeline; that commit.
     fn checkout(&self, rel: &str, project: &str) -> String {
         let repo = Repo::init(&self.home.join(rel));
         repo.origin(&format!("https://gitlab.example.com/{project}.git"));
         let commit = repo.commit(&[("build.yml", BUILD)]);
         repo.remote_ref("main", &commit);
         repo.origin_head("refs/remotes/origin/main");
+        repo.working_file(".gitlab-ci.yml", "check:\n  script: [make]\n");
         commit
     }
 
@@ -100,7 +109,11 @@ impl Scene {
                 env.base_urls.gitlab.insert(host.into(), base);
             }
         };
-        let out = run_group(&self.home.join(cwd), &argv, &vars, tune).await;
+        let cwd = self.home.join(cwd);
+        let out = match self.owner {
+            Some(owner) => run_group_seamed(&cwd, &argv, &vars, tune, owner).await,
+            None => run_group(&cwd, &argv, &vars, tune).await,
+        };
         let seen = server.received_requests().await.expect("recorded");
         let all = seen
             .iter()
@@ -119,10 +132,22 @@ impl Scene {
     }
 }
 
+/// S21's row of the run file `ci`: the library was read.
+fn read_row(ci: &str) -> String {
+    let reader = "$TAG is also used at teama/ci-lib:build.yml:7 (script)";
+    format!("{ci}:5  gitlab-ci:image  skipped ({reader})  ")
+}
+
 /// The image row of the run file `ci` when the include is not read.
 fn unread_row(ci: &str, local: &str) -> String {
     let why = format!("include teama/ci-lib:build.yml is not read ({local}; api-includes = false)");
     format!("{ci}:7  gitlab-ci:image  skipped ({why})  ")
+}
+
+/// The stderr lines that contain `part`.
+fn lines(run: &Run, part: &str) -> Vec<String> {
+    let all = run.out.stderr.lines().filter(|l| l.contains(part));
+    all.map(str::to_owned).collect()
 }
 
 /// The warnings of the run, without their prefix.
@@ -154,4 +179,74 @@ async fn s32_wrong_origin_not_read() {
     assert_eq!(run.files_api, [ASKED], "{stderr}");
     assert!(warnings(&run).contains(&warning.to_owned()), "{stderr}");
     assert!(!format!("{stdout}{stderr}").contains("other-dir"));
+}
+
+/// Another user owns the `.git` of `g/lib` and of `src/lib-dir`, and nothing
+/// else.
+fn git_of_libs_is_foreign(path: &Path) -> Owner {
+    if path.ends_with("g/lib/.git") || path.ends_with("src/lib-dir/.git") {
+        Owner::Other
+    } else {
+        Owner::CurrentUser
+    }
+}
+
+/// S41 (VD49, D648): a repository of the run whose `.git` is another user's
+/// is not read, a `trust` warning, and the API is asked; as a child of a
+/// listed folder it is read.
+#[tokio::test]
+async fn s41_foreign_outside_not_read() {
+    let mut s = Scene::new("s41");
+    let commit = s.checkout("g/lib", "teama/ci-lib");
+    s.owner = Some(git_of_libs_is_foreign);
+    let foreign = "local copy lib is owned by another user";
+    let warning = format!("{foreign}; it is not read");
+
+    let run = s.run("g", &[]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    assert_eq!(warnings(&run), std::slice::from_ref(&warning), "{stderr}");
+    let row = unread_row("app/.gitlab-ci.yml", foreign);
+    assert!(stdout.contains(&row), "{stdout}\n{stderr}");
+    assert_eq!(lines(&run, " is read from "), [""; 0]);
+    assert_eq!(run.files_api, [""; 0]);
+
+    let run = s.run("g", &["--api-includes"]).await;
+    let stderr = &run.out.stderr;
+    assert_eq!(run.files_api, [ASKED], "{stderr}");
+    assert!(warnings(&run).contains(&warning), "{stderr}");
+
+    s.global("trusted-groups = [\"~/g\"]\n", None);
+    let run = s.run("g", &["--api-includes"]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let row = read_row("app/.gitlab-ci.yml");
+    assert!(stdout.contains(&row), "{stdout}\n{stderr}");
+    let note = format!(
+        "pin-toolkit: note: include teama/ci-lib:build.yml is read from the local copy lib at \
+         refs/remotes/origin/HEAD ({commit})"
+    );
+    assert_eq!(lines(&run, " is read from "), [note], "{stderr}");
+    assert_eq!(warnings(&run), [""; 0], "{stderr}");
+    assert_eq!(run.files_api, [""; 0]);
+}
+
+/// D666: a `sources` path to another user's checkout is not read; the warning
+/// and the reason name the entry, no output its folder.
+#[tokio::test]
+async fn s41_foreign_sources_entry_not_read() {
+    let mut s = Scene::new("s41-entry");
+    s.checkout("src/lib-dir", "teama/ci-lib");
+    s.global("", Some("~/src/lib-dir"));
+    s.owner = Some(git_of_libs_is_foreign);
+    let entry = "sources entry teama/ci-lib (global config)";
+
+    let run = s.run("g/app", &[]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let warning = format!("{entry}: owned by another user");
+    assert_eq!(warnings(&run), [warning], "{stderr}");
+    let local = format!("local copy of {entry} is owned by another user");
+    let row = unread_row(".gitlab-ci.yml", &local);
+    assert!(stdout.contains(&row), "{stdout}\n{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("lib-dir"));
+    assert_eq!(lines(&run, " is read from "), [""; 0]);
+    assert_eq!(run.files_api, [""; 0]);
 }
