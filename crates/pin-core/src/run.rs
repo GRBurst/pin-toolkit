@@ -664,6 +664,9 @@ pub struct ResolverEnv {
     /// `[hosts]` helm-repo bindings by `host_key`; `None`: a variable is
     /// unset or empty.
     pub helm_repos: BTreeMap<String, Option<BasicAuth>>,
+    /// Every password a `[hosts]` helm-repo binding names that is set, also
+    /// without a user: no credential helper sees one.
+    pub helm_passwords: Vec<String>,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -690,6 +693,7 @@ impl ResolverEnv {
             tls: crate::net::tls::TlsEnv::from_vars(vars),
             limits: Limits::default(),
             helm_repos: BTreeMap::new(),
+            helm_passwords: Vec::new(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
@@ -721,7 +725,8 @@ impl ResolverEnv {
             .flatten()
             .map(String::as_str)
             .chain(g.bound.values().map(String::as_str))
-            .chain(helm.map(|login| login.password.as_str()));
+            .chain(helm.map(|login| login.password.as_str()))
+            .chain(self.helm_passwords.iter().map(String::as_str));
         let env = self.cred_locations.helper_env.clone();
         env.without_values(tokens)
     }
@@ -3644,6 +3649,7 @@ mod tests {
     fn helper_env_never_gets_helm_passwords() {
         let vars = vars(&[
             ("AWS_HELM_PASSWORD", "SECRET-VALUE-H"),
+            ("AWS_UNBOUND_PASSWORD", "SECRET-VALUE-G"),
             ("AWS_PROFILE", "p"),
         ]);
         let mut env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
@@ -3652,8 +3658,10 @@ mod tests {
             password: "SECRET-VALUE-H".into(),
         };
         env.helm_repos = BTreeMap::from([("h".into(), Some(login)), ("g".into(), None)]);
+        env.helm_passwords = vec!["SECRET-VALUE-G".into()];
         let helper = env.helper_env();
         assert_eq!(helper.get("AWS_HELM_PASSWORD"), None);
+        assert_eq!(helper.get("AWS_UNBOUND_PASSWORD"), None);
         assert_eq!(helper.get("AWS_PROFILE"), Some("p"));
     }
 

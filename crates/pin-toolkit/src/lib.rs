@@ -31,8 +31,9 @@ use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::ProjectEnv;
 use pin_core::plugin::{DynPlugin, Selection};
+use pin_core::registry_host::host_key;
 use pin_core::report::{ErrorEntry, Report, Status, Summary};
-use pin_core::run::{Ctx, ResolverEnv, Route, RunOptions, now_unix};
+use pin_core::run::{BasicAuth, Ctx, ResolverEnv, Route, RunOptions, now_unix};
 use pin_core::term::escape;
 
 use crate::cli::{Cli, Mode};
@@ -302,6 +303,8 @@ async fn run_mode(
     let ignored = run_cfg.ignored_gitlab_host.as_deref();
     let mut renv = resolver_env(p, &run_eff, BTreeSet::new(), ignored, diag, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
+    renv.helm_repos = helm_bindings(&run_eff, &p.env);
+    renv.helm_passwords = helm_passwords(&run_eff, &p.env);
     // The path D45 names in its hint (composed in pin-core). Set even with
     // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
     // repository key, so no non-primary host is enabled (decision A).
@@ -979,6 +982,44 @@ fn bound_tokens(eff: &Effective, env: &BTreeMap<String, String>) -> BTreeMap<Str
         .collect()
 }
 
+/// Spec §7.3, D738: the login of every `[hosts]` helm-repo binding by
+/// [`host_key`]; `None` while a variable is unset or empty, so that the host
+/// stays bound.
+fn helm_bindings(
+    eff: &Effective,
+    env: &BTreeMap<String, String>,
+) -> BTreeMap<String, Option<BasicAuth>> {
+    let var = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
+    eff.hosts
+        .iter()
+        .filter_map(|(host, binding)| match binding {
+            HostBinding::HelmRepo {
+                username_env,
+                password_env,
+            } => {
+                let login = var(username_env).zip(var(password_env));
+                let login = login.map(|(user, password)| BasicAuth { user, password });
+                Some((host_key(host)?, login))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every password a helm-repo binding names that is set, also without a
+/// user: no credential helper sees one.
+fn helm_passwords(eff: &Effective, env: &BTreeMap<String, String>) -> Vec<String> {
+    eff.hosts
+        .values()
+        .filter_map(|binding| match binding {
+            HostBinding::HelmRepo { password_env, .. } => env.get(password_env),
+            _ => None,
+        })
+        .filter(|password| !password.is_empty())
+        .cloned()
+        .collect()
+}
+
 /// The certificates of every `[hosts]` `ca-file` (`kind = "oci"` or
 /// `"gitlab"`; spec §7.3, F3), keyed by host. Unreadable or invalid →
 /// `hosts."{host}".ca-file: {path}: {reason}` (exit 2), never the file's
@@ -1137,6 +1178,119 @@ mod tests {
         };
         let (g, h) = (skip("G/.pin-toolkit.toml"), skip("H/.pin-toolkit.toml"));
         assert_eq!(group_skips_once([&h, &g, &h]), vec![g.clone(), h.clone()]);
+    }
+
+    /// A global config with one `[hosts]` entry of every kind, and helm-repo
+    /// entries with a variable unset or empty.
+    const HOSTS: &str = r#"version = 1
+[hosts."H.example:443"]
+kind = "helm-repo"
+username-env = "U"
+password-env = "P"
+[hosts."b.example:8443"]
+kind = "helm-repo"
+username-env = "U"
+password-env = "UNSET"
+[hosts."c.example"]
+kind = "helm-repo"
+username-env = "EMPTY"
+password-env = "Q"
+[hosts."d.example"]
+kind = "helm-repo"
+username-env = "U"
+password-env = "EMPTY"
+[hosts."g.example"]
+kind = "gitlab"
+token-env = "P"
+[hosts."o.example"]
+kind = "oci"
+ca-file = "/c"
+"#;
+
+    fn host_vars() -> BTreeMap<String, String> {
+        [
+            ("U", "user"),
+            ("P", "s3cr3t"),
+            ("Q", "other"),
+            ("EMPTY", ""),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into()
+    }
+
+    type Logins<'a> = Vec<(&'a str, Option<(&'a str, &'a str)>)>;
+
+    fn logins(found: &BTreeMap<String, Option<BasicAuth>>) -> Logins<'_> {
+        (found.iter())
+            .map(|(host, login)| {
+                (
+                    host.as_str(),
+                    login.as_ref().map(|l| (&*l.user, &*l.password)),
+                )
+            })
+            .collect()
+    }
+
+    /// The bindings of [`HOSTS`] with [`host_vars`], as the resolvers get
+    /// them: keys as `RepoUrl::host_key`, and a host stays bound without a
+    /// login (D738).
+    const LOGINS: [(&str, Option<(&str, &str)>); 4] = [
+        ("b.example:8443", None),
+        ("c.example", None),
+        ("d.example", None),
+        ("h.example", Some(("user", "s3cr3t"))),
+    ];
+
+    /// Every password that is set, also that of a binding without a user
+    /// (review-1 L2).
+    const PASSWORDS: [&str; 2] = ["other", "s3cr3t"];
+
+    #[test]
+    fn helm_bindings_table() {
+        let layer = config::global::parse(Path::new("/g.toml"), HOSTS).unwrap();
+        let eff = Effective::fold(&[layer]);
+        assert_eq!(logins(&helm_bindings(&eff, &host_vars())), LOGINS);
+        assert_eq!(helm_passwords(&eff, &host_vars()), PASSWORDS);
+    }
+
+    /// The run hands the bindings of the run level to the resolvers.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helm_bindings_reach_the_resolvers() {
+        let dir = scratch("helm-bindings");
+        let config = dir.join("global.toml");
+        std::fs::write(
+            &config,
+            HOSTS.replace(
+                "\n[hosts.\"o.example\"]\nkind = \"oci\"\nca-file = \"/c\"\n",
+                "",
+            ),
+        )
+        .unwrap();
+        let mut env = host_vars();
+        env.insert("HOME".into(), dir.join("home").display().to_string());
+        let args = ["pin-toolkit", "--check", "--global-config"];
+        let mut args: Vec<std::ffi::OsString> = args.map(Into::into).into();
+        args.push(config.into());
+        let p = Process {
+            args,
+            env,
+            cwd: dir.clone(),
+            git_ceiling: dir.parent().map(Path::to_path_buf),
+            owner_check: None,
+            terminal: None,
+            store_dir: None,
+        };
+        let seen = std::cell::RefCell::new(None);
+        let out = execute(p, |renv| {
+            *seen.borrow_mut() = Some((renv.helm_repos.clone(), renv.helm_passwords.clone()));
+        })
+        .await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let (repos, passwords) = seen.into_inner().expect("a run");
+        assert_eq!(logins(&repos), LOGINS);
+        assert_eq!(passwords, PASSWORDS);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A fresh scratch folder under `.tmp/`.
