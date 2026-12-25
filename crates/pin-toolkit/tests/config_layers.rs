@@ -3011,8 +3011,9 @@ async fn show_gate_annotation() {
 }
 
 /// The `pin.rules` line of `config show --origin` for `argv` and `vars`.
-async fn rules_line(argv: &[&str], vars: &[(&str, &str)]) -> String {
-    let root = scratch_repo("no-variables-show");
+/// `name` is the scratch folder; tests run in one process, so each passes its own.
+async fn rules_line(name: &str, argv: &[&str], vars: &[(&str, &str)]) -> String {
+    let root = scratch_repo(name);
     let show = ["pin-toolkit", "config", "show", "--origin"];
     let argv: Vec<&str> = show.iter().chain(argv).copied().collect();
     let out = run_in(&root, &argv, vars).await;
@@ -3035,12 +3036,21 @@ fn two_rules(origin: &str) -> String {
 #[tokio::test]
 async fn config_show_no_variables() {
     let none = "pin.rules = []  # default";
-    assert_eq!(rules_line(&["--no-variables"], &[]).await, two_rules("cli"));
+    assert_eq!(
+        rules_line("no-variables-show", &["--no-variables"], &[]).await,
+        two_rules("cli")
+    );
     let off = [("PIN_TOOLKIT_VARIABLES", "false")];
-    assert_eq!(rules_line(&[], &off).await, two_rules("env"));
+    assert_eq!(
+        rules_line("no-variables-show", &[], &off).await,
+        two_rules("env")
+    );
     let on = [("PIN_TOOLKIT_VARIABLES", "true")];
-    assert_eq!(rules_line(&[], &on).await, none);
-    assert_eq!(rules_line(&["--variables"], &[]).await, none);
+    assert_eq!(rules_line("no-variables-show", &[], &on).await, none);
+    assert_eq!(
+        rules_line("no-variables-show", &["--variables"], &[]).await,
+        none
+    );
 }
 
 /// PT-C14 with plan review L2: the rules follow the effective `variables`
@@ -3049,9 +3059,12 @@ async fn config_show_no_variables() {
 async fn cli_variables_overrides_env_false() {
     let off = [("PIN_TOOLKIT_VARIABLES", "false")];
     let none = "pin.rules = []  # default";
-    assert_eq!(rules_line(&["--variables"], &off).await, none);
+    assert_eq!(
+        rules_line("variables-over-env", &["--variables"], &off).await,
+        none
+    );
     let on = [("PIN_TOOLKIT_VARIABLES", "true")];
-    let line = rules_line(&["--no-variables"], &on).await;
+    let line = rules_line("variables-over-env", &["--no-variables"], &on).await;
     assert_eq!(line, two_rules("cli"));
 }
 
