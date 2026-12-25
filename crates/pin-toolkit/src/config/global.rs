@@ -581,7 +581,7 @@ pub(crate) mod tests {
     }
 
     /// V1e1b.T13 (D480, VD48): the global config accepts a local path (kept
-    /// as written, not read until V1e-2) and URLs; values are checked like
+    /// as written, read from a checkout, D649) and URLs; values are checked like
     /// the repository's.
     #[test]
     fn global_sources_local_path_ok() {
