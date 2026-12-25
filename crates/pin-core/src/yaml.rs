@@ -13,7 +13,9 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use saphyr_parser::{Event, Parser, ScalarStyle, Span, Tag};
 
 use crate::plugin::ScanError;
@@ -747,6 +749,26 @@ impl Walker<'_> {
         }
         Ok(())
     }
+}
+
+/// A plain scalar that Go's YAML reads as a decimal number.
+pub fn is_number(plain: &str) -> bool {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$").expect("constant")
+    });
+    NUMBER.is_match(plain)
+}
+
+/// Whether Helm, which turns such a number back into a text, gets the same
+/// one (Go's `FormatInt` and `FormatFloat(f, 'g', -1, 32)`): `1.10` comes
+/// back as `1.1`.
+pub fn number_keeps_text(plain: &str) -> bool {
+    if plain.bytes().all(|b| b.is_ascii_digit()) {
+        return plain.parse::<u64>().is_ok_and(|n| n.to_string() == plain);
+    }
+    plain
+        .parse::<f32>()
+        .is_ok_and(|f| (1e-4..1e6).contains(&f) && f.to_string() == plain)
 }
 
 /// Whether the byte `at` lies strictly inside the token of a scalar or alias
@@ -2007,6 +2029,39 @@ mod tests {
         ];
         for (t, path, want) in rows {
             assert_eq!(templated(t, path), want, "{t:?}");
+        }
+    }
+
+    /// What Helm makes of an unquoted version (D747).
+    #[test]
+    fn number_text_table() {
+        for keeps in ["0", "1", "12", "1.2", "0.1", "2024.12"] {
+            assert!(is_number(keeps), "{keeps}");
+            assert!(number_keeps_text(keeps), "{keeps}");
+        }
+        let loses = [
+            "1.0",
+            "1.10",
+            "010",
+            "01",
+            "1e3",
+            "1.",
+            ".5",
+            "+1",
+            "-1.5",
+            "0.00001",
+            "1000000.5",
+            "1.23456789",
+            "18446744073709551616",
+        ];
+        for loses in loses {
+            assert!(is_number(loses), "{loses}");
+            assert!(!number_keeps_text(loses), "{loses}");
+        }
+        for text in [
+            "1.2.3", "~1.2", "v1", "", ".", "1.2 ", "1.x", "1e", "\u{0661}",
+        ] {
+            assert!(!is_number(text), "{text}");
         }
     }
 

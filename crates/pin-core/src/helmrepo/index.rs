@@ -1,0 +1,436 @@
+//! `index.yaml` of a Helm repository, read as a hostile text: one pass, no
+//! tree, only the fields a pick needs, and no word of it in an error.
+
+use std::collections::{HashMap, HashSet};
+
+use saphyr_parser::{Event, Parser, ScalarStyle, StrInput};
+
+use crate::oci::chart::is_helm_exact;
+use crate::yaml::{MAX_DEPTH, is_number};
+
+/// Masterminds' limit for a version text.
+const MAX_VERSION_BYTES: usize = 256;
+
+const NOT_AN_INDEX: &str = "index.yaml: not a repository index";
+const DUPLICATE_KEY: &str = "index.yaml: duplicate key";
+const NUMBER: &str = "index.yaml: chart version is an unquoted number";
+const ALIAS: &str = "index.yaml: aliases are not supported";
+const TOO_DEEP: &str = "index.yaml: nested too deeply";
+
+/// The versions of each chart in file order, with their release times
+/// (unix seconds, `None` = unknown).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Index(HashMap<String, Vec<(String, Option<i64>)>>);
+
+impl Index {
+    /// `None`: the chart is not in the index.
+    pub(crate) fn versions(&self, chart: &str) -> Option<&[(String, Option<i64>)]> {
+        self.0.get(chart).map(Vec::as_slice)
+    }
+}
+
+/// The entries that Helm keeps. A text that Helm refuses is refused where
+/// passing over a part of it could change a pick (D748).
+pub(crate) fn parse(text: &str) -> Result<Index, String> {
+    Yaml::new(text).index()
+}
+
+/// What decides about one entry of a chart; `None` = absent or null.
+#[derive(Debug, Default)]
+struct Item {
+    name: Option<String>,
+    kind: Option<String>,
+    version: Option<String>,
+    created: Option<String>,
+    /// Whether `urls` has an element; they are never used (D729).
+    urls: bool,
+}
+
+impl Item {
+    /// The version and its release time, if Helm keeps the entry.
+    fn kept(self) -> Option<(String, Option<i64>)> {
+        let name = self.name.unwrap_or_default();
+        let kind = self.kind.unwrap_or_default();
+        let version = self.version?;
+        let keep = !name.is_empty()
+            && !name.contains('/')
+            && matches!(kind.as_str(), "" | "application" | "library")
+            && version.len() <= MAX_VERSION_BYTES
+            && is_helm_exact(&version)
+            && self.urls;
+        let created = self
+            .created
+            .and_then(|c| crate::ver::age::parse_rfc3339_unix(&c))
+            // Go's zero time means "not set".
+            .filter(|&t| t > 0);
+        keep.then_some((version, created))
+    }
+}
+
+/// The first document of a YAML index, read event by event. Each method
+/// reads one node, whose first event is the next one.
+struct Yaml<'a> {
+    events: Parser<'a, StrInput<'a>>,
+    /// The open collections.
+    depth: usize,
+    /// A key of an index was seen, so a syntax error is one of an index.
+    is_index: bool,
+}
+
+impl<'a> Yaml<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            events: Parser::new_from_str(text),
+            depth: 0,
+            is_index: false,
+        }
+    }
+
+    fn next(&mut self) -> Result<Event<'a>, String> {
+        let event = match self.events.next() {
+            Some(Ok((event, _))) => event,
+            Some(Err(e)) if self.is_index => {
+                let line = e.marker().line();
+                return Err(format!("index.yaml: invalid YAML at line {line}"));
+            }
+            Some(Err(_)) | None => return Err(NOT_AN_INDEX.into()),
+        };
+        match event {
+            Event::MappingStart(..) | Event::SequenceStart(..) => self.depth += 1,
+            Event::MappingEnd | Event::SequenceEnd => self.depth -= 1,
+            _ => {}
+        }
+        if self.depth > MAX_DEPTH {
+            return Err(TOO_DEEP.into());
+        }
+        Ok(event)
+    }
+
+    fn index(mut self) -> Result<Index, String> {
+        loop {
+            match self.next()? {
+                Event::StreamStart | Event::DocumentStart(_) => {}
+                Event::MappingStart(..) => break,
+                _ => return Err(NOT_AN_INDEX.into()),
+            }
+        }
+        let mut index = Index::default();
+        let mut api_version = None;
+        let mut seen = HashSet::new();
+        while let Some(key) = self.key(&mut seen)? {
+            self.is_index |= matches!(key.as_str(), "apiVersion" | "entries");
+            match key.as_str() {
+                "apiVersion" => api_version = self.text()?,
+                "entries" => index = self.entries()?,
+                _ => self.skip()?,
+            }
+        }
+        self.next()?; // the document's end: nothing is wrong behind the map
+        match api_version {
+            Some(v) if !v.is_empty() => Ok(index),
+            _ => Err(NOT_AN_INDEX.into()),
+        }
+    }
+
+    fn entries(&mut self) -> Result<Index, String> {
+        let mut index = Index::default();
+        match self.next()? {
+            Event::MappingStart(..) => {}
+            other => return null(&other).map(|()| index),
+        }
+        let mut seen = HashSet::new();
+        while let Some(chart) = self.key(&mut seen)? {
+            let versions = self.items()?;
+            index.0.insert(chart, versions);
+        }
+        Ok(index)
+    }
+
+    /// The kept entries of one chart.
+    fn items(&mut self) -> Result<Vec<(String, Option<i64>)>, String> {
+        let mut kept = Vec::new();
+        match self.next()? {
+            Event::SequenceStart(..) => {}
+            other => return null(&other).map(|()| kept),
+        }
+        loop {
+            match self.next()? {
+                Event::SequenceEnd => return Ok(kept),
+                Event::MappingStart(..) => kept.extend(self.item()?.kept()),
+                other => null(&other)?,
+            }
+        }
+    }
+
+    /// The rest of an entry whose start was read.
+    fn item(&mut self) -> Result<Item, String> {
+        let mut item = Item::default();
+        let mut seen = HashSet::new();
+        while let Some(key) = self.key(&mut seen)? {
+            match key.as_str() {
+                "name" => item.name = self.text()?,
+                "type" => item.kind = self.text()?,
+                "created" => item.created = self.text()?,
+                "urls" => item.urls = self.has_elements()?,
+                "version" => match self.scalar()? {
+                    Some((_, true)) => return Err(NUMBER.into()),
+                    other => item.version = other.map(|(text, _)| text),
+                },
+                _ => self.skip()?,
+            }
+        }
+        Ok(item)
+    }
+
+    /// The next key of the open mapping, `None` at its end. A merge key
+    /// could bring any key.
+    fn key(&mut self, seen: &mut HashSet<String>) -> Result<Option<String>, String> {
+        let key = match self.next()? {
+            Event::MappingEnd => return Ok(None),
+            Event::Scalar(key, ..) if key != "<<" => key.into_owned(),
+            Event::Scalar(..) | Event::Alias(_) => return Err(ALIAS.into()),
+            _ => return Err(NOT_AN_INDEX.into()),
+        };
+        if !seen.insert(key.clone()) {
+            return Err(DUPLICATE_KEY.into());
+        }
+        Ok(Some(key))
+    }
+
+    /// A scalar and whether Go reads it as a number; `None` = null.
+    fn scalar(&mut self) -> Result<Option<(String, bool)>, String> {
+        match self.next()? {
+            Event::Scalar(text, style, _, tag) if !is_null(&text, style) => {
+                let number = style == ScalarStyle::Plain && tag.is_none() && is_number(&text);
+                Ok(Some((text.into_owned(), number)))
+            }
+            other => null(&other).map(|()| None),
+        }
+    }
+
+    fn text(&mut self) -> Result<Option<String>, String> {
+        Ok(self.scalar()?.map(|(text, _)| text))
+    }
+
+    /// Whether a sequence has an element.
+    fn has_elements(&mut self) -> Result<bool, String> {
+        match self.next()? {
+            Event::SequenceStart(..) => {}
+            other => return null(&other).map(|()| false),
+        }
+        let (open, mut any) = (self.depth, false);
+        loop {
+            self.next()?;
+            if self.depth < open {
+                return Ok(any);
+            }
+            any = true;
+        }
+    }
+
+    /// Passes over a node; an alias in it is not followed.
+    fn skip(&mut self) -> Result<(), String> {
+        let open = self.depth;
+        self.next()?;
+        while self.depth > open {
+            self.next()?;
+        }
+        Ok(())
+    }
+}
+
+fn is_null(text: &str, style: ScalarStyle) -> bool {
+    style == ScalarStyle::Plain && matches!(text, "" | "~" | "null" | "Null" | "NULL")
+}
+
+/// `event` stands where Go accepts, besides what the caller has handled,
+/// only null.
+fn null(event: &Event<'_>) -> Result<(), String> {
+    match event {
+        Event::Scalar(text, style, ..) if is_null(text, *style) => Ok(()),
+        Event::Alias(_) => Err(ALIAS.into()),
+        _ => Err(NOT_AN_INDEX.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An index with one chart, `redis`, whose entries are `items`.
+    fn with(items: &str) -> String {
+        format!("apiVersion: v1\nentries:\n  redis:\n{items}")
+    }
+
+    fn redis(text: &str) -> Vec<(String, Option<i64>)> {
+        let index = parse(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        index.versions("redis").expect("redis").to_vec()
+    }
+
+    fn names(text: &str) -> Vec<String> {
+        redis(text).into_iter().map(|(v, _)| v).collect()
+    }
+
+    #[test]
+    fn index_reads_versions() {
+        let text = "\
+apiVersion: v1
+entries:
+  other:
+  - name: other
+    version: 9.0.0
+    urls: [other-9.0.0.tgz]
+  redis:
+  - apiVersion: v2
+    appVersion: \"7.0\"
+    created: \"2024-05-06T07:08:09.123456789Z\"
+    dependencies:
+    - name: common
+      repository: https://r/x
+      version: 2.x.x
+    description: a # b
+    digest: abc
+    name: redis
+    type: application
+    urls:
+    - https://r/x/redis-1.2.7.tgz
+    version: 1.2.7
+  - created: 2024-05-06T09:08:09.1+02:00
+    name: redis
+    type: library
+    urls:
+    - redis-1.10.0.tgz
+    version: '1.10.0'
+  - {name: redis, type: '', version: v1.3.0-rc.1+b1, urls: [a, b], created: 0001-01-01T00:00:00Z}
+  - {name: redis, version: 1.2, urls: [a]}
+  empty: []
+  nothing:
+generated: 2024-05-06T07:08:09Z
+"
+        .replace("version: 1.2,", "version: \"1.2\",");
+        let at = 1_714_979_289;
+        let want = [
+            ("1.2.7", Some(at)),
+            ("1.10.0", Some(at)),
+            ("v1.3.0-rc.1+b1", None),
+            ("1.2", None),
+        ];
+        assert_eq!(redis(&text), want.map(|(v, t)| (v.to_string(), t)));
+        assert_eq!(redis(&text.replace('\n', "\r\n")), redis(&text));
+        let index = parse(&text).unwrap();
+        assert_eq!(index.versions("other").map(<[_]>::len), Some(1));
+        assert_eq!(index.versions("empty").map(<[_]>::len), Some(0));
+        assert_eq!(index.versions("nothing").map(<[_]>::len), Some(0));
+        assert_eq!(index.versions("generated"), None);
+        for created in ["yesterday", "", "~", "2024-05-06", "0"] {
+            let item =
+                format!("  - {{name: redis, version: 1.0.0, urls: [a], created: {created}}}\n");
+            assert_eq!(redis(&with(&item)), [("1.0.0".into(), None)], "{created}");
+        }
+    }
+
+    #[test]
+    fn index_without_entries_is_empty() {
+        for text in [
+            "apiVersion: v1\n",
+            "apiVersion: v1\nentries:\n",
+            "apiVersion: 1\nentries: {}",
+        ] {
+            assert_eq!(parse(text), Ok(Index::default()), "{text}");
+        }
+    }
+
+    #[test]
+    fn index_drops_what_helm_drops() {
+        let dropped = [
+            "version: 1.0.0, urls: [a]",
+            "name: , version: 1.0.0, urls: [a]",
+            "name: '', version: 1.0.0, urls: [a]",
+            "name: a/redis, version: 1.0.0, urls: [a]",
+            "name: redis, type: plugin, version: 1.0.0, urls: [a]",
+            "name: redis, type: Application, version: 1.0.0, urls: [a]",
+            "name: redis, urls: [a]",
+            "name: redis, version: , urls: [a]",
+            "name: redis, version: ~, urls: [a]",
+            "name: redis, version: 1.0.0.0, urls: [a]",
+            "name: redis, version: latest, urls: [a]",
+            "name: redis, version: ' 1.0.0', urls: [a]",
+            "name: redis, version: 1.0.0",
+            "name: redis, version: 1.0.0, urls: ",
+            "name: redis, version: 1.0.0, urls: ~",
+            "name: redis, version: 1.0.0, urls: []",
+        ];
+        for item in dropped {
+            let text = with(&format!(
+                "  - {{{item}}}\n  - {{name: redis, version: 2.0.0, urls: [a]}}\n"
+            ));
+            assert_eq!(names(&text), ["2.0.0"], "{item}");
+        }
+        let text = with("  -\n  - ~\n  - {name: redis, version: 2.0.0, urls: [a]}\n  - null\n");
+        assert_eq!(names(&text), ["2.0.0"]);
+        // The version of a nested map is not the entry's.
+        let text =
+            with("  - name: redis\n    urls: [a]\n    dependencies:\n    - version: 1.0.0\n");
+        assert_eq!(names(&text), [""; 0]);
+    }
+
+    #[test]
+    fn index_refuses_what_helm_refuses() {
+        const TWICE: &str = DUPLICATE_KEY;
+        assert_eq!(NOT_AN_INDEX, "index.yaml: not a repository index");
+        assert_eq!(NUMBER, "index.yaml: chart version is an unquoted number");
+        assert_eq!(TWICE, "index.yaml: duplicate key");
+        let item = "name: redis, urls: [a], version: ";
+        let rows = [
+            (with(&format!("  - {{{item}1.10}}\n")), NUMBER),
+            (with(&format!("  - {{{item}1}}\n")), NUMBER),
+            (with("  - version: 1.10\n    type: plugin\n"), NUMBER),
+            (
+                with(&format!("  - {{{item}1.0.0, version: 2.0.0}}\n")),
+                TWICE,
+            ),
+            (
+                with(&format!("  - {{{item}1.0.0, home: a, home: b}}\n")),
+                TWICE,
+            ),
+            (with("  - ~\n  redis: []\n"), TWICE),
+            (with("  - ~\nentries: {}\n"), TWICE),
+            (with("  - ~\nx: 1\nx: 2\n"), TWICE),
+            ("entries: {}\n".into(), NOT_AN_INDEX),
+            ("apiVersion:\nentries: {}\n".into(), NOT_AN_INDEX),
+            ("apiVersion: ''\nentries: {}\n".into(), NOT_AN_INDEX),
+            // Helm cannot read these shapes either.
+            ("apiVersion: v1\nentries: []\n".into(), NOT_AN_INDEX),
+            ("apiVersion: v1\nentries: x\n".into(), NOT_AN_INDEX),
+            (
+                "apiVersion: v1\nentries: {redis: {}}\n".into(),
+                NOT_AN_INDEX,
+            ),
+            (with("  - 1.0.0\n"), NOT_AN_INDEX),
+            (with("  - [a]\n"), NOT_AN_INDEX),
+            (with("  - version: [1.0.0]\n"), NOT_AN_INDEX),
+            (with("  - urls: a\n"), NOT_AN_INDEX),
+            (with("  - ? [a]\n    : b\n"), NOT_AN_INDEX),
+            ("- a\n".into(), NOT_AN_INDEX),
+            ("".into(), NOT_AN_INDEX),
+            ("# nothing\n".into(), NOT_AN_INDEX),
+        ];
+        for (text, want) in rows {
+            assert_eq!(parse(&text), Err(want.to_string()), "{text}");
+        }
+        let text = with("  - {name: redis\n  - ]\n");
+        let e = parse(&text).unwrap_err();
+        assert!(e.starts_with("index.yaml: invalid YAML at line "), "{e}");
+    }
+
+    #[test]
+    fn index_first_document_only() {
+        let first = with("  - {name: redis, version: 1.0.0, urls: [a]}\n");
+        for rest in [
+            "---\napiVersion: v1\nentries: {redis: []}\n",
+            "...\n---\n]\n",
+        ] {
+            assert_eq!(names(&format!("---\n{first}{rest}")), ["1.0.0"]);
+        }
+    }
+}
