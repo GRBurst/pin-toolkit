@@ -708,10 +708,14 @@ test file; repositories are built at run time (no committed fixture folders); he
   row 12 "V1e-2a built"; V §10 coverage gap ticked for STATIC; outline `docs/plans/v1e2-outline.md` §1 ticked. SPEC0
   ends here.
   files: docs/superpowers/specs/2026-11-09-pin-toolkit-design.md, docs/superpowers/specs/2026-11-12-variable-resolution-design.md, docs/plans/v1e2-outline.md · verify: TT readme_keys · check: `grep -q 'V1e-2a close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T38
-- [ ] V1e2a.T40: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
+- [x] V1e2a.T40: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`): `BA..HEAD`
   against this plan, the spec rows of §E and main's brief. Output `$RD/final-review-1.md`; fixes `T40a…` (RED first,
   spot check each; decisions as T24).
   files: — · verify: verdict approve · check: — · depends: T39
+- [x] V1e2a.T40a: final review fixes, docs only (`$RD/final-review.md`: README findings 1, 2, 6–8; spec rows D668, D669
+  (4); computed `CI_*` include addresses as a README limitation and a carry-over (3, no code)); rebased onto `main`
+  `a550f18f` (D761; 5). Left open: the `trusted-groups` description in `keys.rs` and `global.schema.json` (code).
+  files: README.md, the two specs · verify: `bash scripts/gate.sh` · check: `bash scripts/check-readme-anchors.sh` · depends: T40
 
 ## Design notes (not router tasks; read first)
 

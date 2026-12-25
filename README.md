@@ -1265,10 +1265,22 @@ The global file has a `[plugins]` table, which takes only
 **Behaviour changes (V1e-2a).** Included files of other projects are now
 read from local checkouts (see [Project sources](#project-sources)).
 
-- **No switch needed.** A `project:` or `component:` include is read from a
-  local checkout when one qualifies: a `sources` local path (global or trusted
-  group config), another repository of this run, or a checkout directly inside
-  a listed `trusted-groups` folder, in that order. No request is made.
+- **No switch needed.** A `project:` or `component:` include with a literal
+  address (see [Local checkouts](#local-checkouts)) is read from a local
+  checkout when one qualifies: a `sources` local path (global or trusted group
+  config), another repository of this run, or a checkout directly inside a
+  listed `trusted-groups` folder, in that order. No request is made.
+- **A default run can change.** Uses that were `skipped (include … is not read
+  …)` can now resolve, so a run can write new pins and make new registry
+  lookups, and `--check` can go from `0` to `1`.
+- **A local clone wins over the API.** With `api-includes` on, a qualifying
+  checkout is now read instead of GitLab (a `sources` URL that is used still
+  wins), with what it last fetched: a branch ref reads
+  `refs/remotes/origin/R`, which can lag behind both the server and your local
+  branch. Nothing checks it against the server yet, and only `-v` names the
+  copy that was read. A `sources` URL for the project (with `api-sources`)
+  still reads it from GitLab; `follow = false` (`--no-follow`) stops all
+  include reads, and the uses are then skipped.
 - **Read at the include's ref.** The text comes from the checkout's git objects
   (`refs/tags/R`, `refs/remotes/origin/R`, `refs/heads/R` or a full SHA; with no
   ref, `refs/remotes/origin/HEAD`), never from its working tree. `-v` names the
@@ -1290,9 +1302,10 @@ read from local checkouts (see [Project sources](#project-sources)).
   the link target's).
 - **Components** try both template paths (`templates/<name>.yml`, then
   `templates/<name>/template.yml`) in every local checkout before GitLab.
-- **Templates with many images** need up to 69 % more units of
-  `limits.project-units` than before. A project near the limit may now exceed
-  it and must raise the setting.
+- **More units.** Measured, a project needs up to 69 % more units of
+  `limits.project-units` than before for templates with many images, and up to
+  82 % more for components with `spec:` headers. A project near the limit may
+  now exceed it and must raise the setting.
 
 
 ## Configuration
@@ -1419,7 +1432,7 @@ trusted-registries = ["registry.example.com/shared"]   # = --trusted-registry, s
 trust-gitlab-registry = false                          # see Trust
 own-path-api = false     # = --own-path-api, see Remote reads
 
-trusted-groups = ["~/projects"]      # folders whose group .pin-toolkit.toml files apply, see Group config
+trusted-groups = ["~/projects"]      # folders whose group files apply and whose child checkouts serve includes, see Group config
 group-config-in-ci = false            # CI only with a named global file, see Group config
 
 [walk]
@@ -1494,6 +1507,10 @@ Such a file is a **group file**. Layers, lowest first:
 ```
 defaults < global < group files (outermost first) < repository < env < CLI
 ```
+
+A listed folder also gives [local checkouts](#local-checkouts): a checkout
+directly inside it can serve `project:` and `component:` includes, whoever owns
+it (in CI only with the opt-in below).
 
 - **Which folders.** A folder is a group folder when it is strictly below
   your home folder (`$HOME`), no folder from it up to `$HOME` holds a `.git`,
@@ -3530,6 +3547,14 @@ not deeper folders (at most 2 048 entries per folder are looked at).
   symlinked entry of a listed folder is skipped. In CI,
   `trusted-groups` gives no siblings and accepts no foreign checkout unless
   `group-config-in-ci` is on with a named global config.
+- **Literal addresses only.** An include whose project, file, ref or component
+  reference holds a `$` (`component: $CI_SERVER_FQDN/…`, GitLab's usual
+  component form, or `project: $CI_PROJECT_NAMESPACE/…`) is read neither from
+  a checkout nor from GitLab, even with the checkout next door: it `is not read
+  (no local copy; api-includes = false)`, or, with `api-includes`, `could not
+  be read (its address is not literal (it uses a variable))`. Write the literal
+  host and path to have it read. Pinning the include itself is not affected
+  (see [Components and includes with a variable](#components-and-includes-with-a-variable)).
 - **Refs.** `refs/tags/R`, `refs/remotes/origin/R`, `refs/heads/R`, then a full
   SHA. With no ref, `refs/remotes/origin/HEAD` (your checkout's idea of the
   default branch, as of the last fetch or `git remote set-head`). `ref: HEAD`
@@ -3696,6 +3721,7 @@ common reasons:
 | `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `one comment on this line for tags 3.12 and 3.13; put the images on separate lines`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
 | `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
 | `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
+| `include <label> is not read (local copy <dir> has no <ref>; api-includes = false)`; in place of `has no <ref>` also `has no file <file> at <ref>`, `uses reftable`, `is a SHA-256 repository`, `lacks an object`, `lacks an object (partial clone)`, `cannot be opened`, `is owned by another user` or `is not searched (limit of 1 GiB or 60 s for git folders per run reached)`; `local copy of sources entry <K> (<layer> config) …` for a `sources` path | a checkout was tried and passed over; the text names the first one (class `follow`), see [Local checkouts](#local-checkouts) |
 | `include <label> is not read (no local copy; api-includes = false)`, `include <label> is not followed (follow = false)`, `include <label> could not be read (<why>)`, `$TAG is defined in <label>, an external include (read only)` | a followed include is not read (class `follow`), or a followed definition is not pinned (class `outside`); see Behaviour changes (V1e-1a) |
 | `the project model exceeds its limit (raise limits.project-units)` | see Limits |
 | `unresolved (internal: …)` | the tool's own check refused the edit: `edit changes another reference`, `uses route differently`, `overlapping edits`, `edit outside the run files` (a splice would land in a file the run does not write), `reference not modelled`; exit `1`, nothing is written for it |
@@ -3725,10 +3751,13 @@ Run files and their local includes are read from the local copy. A
 `remote:` or a `template:` item makes its pipeline incomplete in this version:
 the file may define or redefine variables, so every variable reference in that
 pipeline is `skipped (include <label> is not followed in this version)` (class
-`follow`). A `project:` or `component:` include is read only with
-`api-includes` (see [Remote reads](#remote-reads)); without it the references
-of its pipeline are `skipped (include <label> is not read (no local copy;
-api-includes = false))`. The include item itself is still pinned. An include
+`follow`). A `project:` or `component:` include is read from a `sources` entry
+or a local checkout (see [Local checkouts](#local-checkouts)) or, with
+`api-includes`, from the API (see [Remote reads](#remote-reads)). When none
+serves it, the references of its pipeline are skipped; without `api-includes`
+as `skipped (include <label> is not read (no local copy; api-includes =
+false))`, where a `local copy …` text replaces `no local copy` when a checkout
+was tried. The include item itself is still pinned. An include
 that cannot be read (`not found`, `empty file`, `not a mapping`, `include
 cycle`, more than 150 includes, `outside the repository`) skips the pipeline's
 variable references the same way, with `include <label> cannot be followed
