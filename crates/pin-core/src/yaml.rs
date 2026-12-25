@@ -372,6 +372,13 @@ fn mask_templates(text: &str) -> (String, Vec<Range<usize>>) {
     (out, ranges)
 }
 
+/// What one pass over a text finds.
+#[derive(Debug)]
+struct Walked {
+    nodes: Vec<Node>,
+    flows: Vec<Range<usize>>,
+}
+
 struct Walker<'a> {
     /// The original text: its char boundaries bound every span.
     text: &'a str,
@@ -389,6 +396,10 @@ struct Walker<'a> {
     /// was a mapping key)`.
     skip: Option<(usize, bool)>,
     nodes: Vec<Node>,
+    /// See [`flow_spans`].
+    flows: Vec<Range<usize>>,
+    /// The open outermost flow collection: its start and `depth` before it.
+    flow: Option<(usize, usize)>,
     /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
     depth: usize,
     /// The bytes the paths of `nodes` hold: at most `path_max`.
@@ -686,7 +697,30 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// Notes where the outermost flow collections start and end.
+    fn note_flow(&mut self, ev: &Event<'_>, span: &Span) -> Result<(), ScanError> {
+        match (ev, self.flow) {
+            (Event::MappingStart(..) | Event::SequenceStart(..), None) => {
+                let (s, e) = self.bytes(span)?;
+                let s = skip_props(self.src, s, e);
+                if s < e && matches!(self.src[s], b'{' | b'[') {
+                    self.flow = Some((s, self.depth));
+                }
+            }
+            (Event::MappingEnd | Event::SequenceEnd, Some((start, depth)))
+                if self.depth == depth + 1 =>
+            {
+                // the span runs past the bracket over blanks and a comment
+                self.flows.push(start..self.bytes(span)?.0 + 1);
+                self.flow = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
+        self.note_flow(&ev, span)?;
         match ev {
             Event::MappingStart(..) | Event::SequenceStart(..) if self.depth == MAX_DEPTH => {
                 return Err(ScanError {
@@ -803,7 +837,7 @@ fn walk(
     lines: &LineIndex,
     mask: &[Range<usize>],
     path_max: usize,
-) -> Result<Vec<Node>, Failure> {
+) -> Result<Walked, Failure> {
     let mut walker = Walker {
         text,
         src: src.as_bytes(),
@@ -815,6 +849,8 @@ fn walk(
         docs_seen: 0,
         skip: None,
         nodes: Vec::new(),
+        flows: Vec::new(),
+        flow: None,
         depth: 0,
         path_bytes: 0,
         path_max,
@@ -833,7 +869,10 @@ fn walk(
             .event(ev, &span)
             .map_err(|e| (e, None, walker.path_bytes))?;
     }
-    Ok(walker.nodes)
+    Ok(Walked {
+        nodes: walker.nodes,
+        flows: walker.flows,
+    })
 }
 
 /// `src` with the tab run that ends at char `marker` blanked (tab → space:
@@ -1037,7 +1076,14 @@ fn crossing_mask(
 /// `RETRY_BUDGET`. The spans index the original text; block indentation
 /// tabs stay errors.
 pub fn scan(text: &str, opts: ScanOpts) -> Result<Vec<Node>, ScanError> {
-    scan_within(text, opts, RETRY_BUDGET)
+    scan_within(text, opts, RETRY_BUDGET).map(|w| w.nodes)
+}
+
+/// The byte ranges, brackets included, of the outermost flow collections of
+/// `text`, in order. A line break inside one has more of it below: no comment
+/// fits there. Fails where [`scan`] does.
+pub fn flow_spans(text: &str, opts: ScanOpts) -> Result<Vec<Range<usize>>, ScanError> {
+    scan_within(text, opts, RETRY_BUDGET).map(|w| w.flows)
 }
 
 /// Bytes of text the tab retries may re-parse in all (each retry parses
@@ -1045,7 +1091,7 @@ pub fn scan(text: &str, opts: ScanOpts) -> Result<Vec<Node>, ScanError> {
 /// separators to seconds. Beyond it the parser's error is returned.
 const RETRY_BUDGET: usize = 64 << 20;
 
-fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node>, ScanError> {
+fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Walked, ScanError> {
     if let Some(err) = bare_cr(text) {
         return Err(err);
     }
@@ -1060,7 +1106,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
             MAX_PATH_BYTES,
             None,
         );
-        return plain.map(|(nodes, _)| nodes);
+        return plain.map(|(walked, _)| walked);
     }
     let (masked, mask) = mask_templates(text);
     match parse(
@@ -1072,9 +1118,9 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
         MAX_PATH_BYTES,
         None,
     ) {
-        Ok((nodes, src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
+        Ok((walked, src)) => match crossing_mask(text, &src, &walked.nodes, &mask, &lines) {
             Some(err) => Err(err),
-            None => Ok(nodes),
+            None => Ok(walked),
         },
         Err(err) if !mask.is_empty() => unmasked(text, &lines, &mask, &mut budget).ok_or(err),
         Err(err) => Err(err),
@@ -1095,7 +1141,7 @@ fn parse(
     budget: &mut usize,
     path_max: usize,
     mut spent: Option<&mut usize>,
-) -> Result<(Vec<Node>, String), ScanError> {
+) -> Result<(Walked, String), ScanError> {
     // the parser counts the chars of the text it sees; a blanked tab is
     // one char for one char, so the table serves every retry
     let mut c2b: Vec<usize> = src.char_indices().map(|(b, _)| b).collect();
@@ -1103,7 +1149,7 @@ fn parse(
     loop {
         let max = path_max.saturating_sub(spent.as_deref().map_or(0, |s| *s));
         let (err, marker) = match walk(text, &src, &c2b, lines, mask, max) {
-            Ok(nodes) => return Ok((nodes, src)),
+            Ok(walked) => return Ok((walked, src)),
             Err((err, marker, built)) => {
                 // D498: a failed walk pays the text it parsed (chars to
                 // bytes) when that is more than the paths it built; clamped
@@ -1141,8 +1187,8 @@ fn unmasked(
     lines: &LineIndex,
     mask: &[Range<usize>],
     budget: &mut usize,
-) -> Option<Vec<Node>> {
-    let (nodes, _) = parse(
+) -> Option<Walked> {
+    let (walked, _) = parse(
         text,
         text.to_string(),
         lines,
@@ -1152,7 +1198,8 @@ fn unmasked(
         None,
     )
     .ok()?;
-    let mut tokens: Vec<&Range<usize>> = nodes
+    let mut tokens: Vec<&Range<usize>> = walked
+        .nodes
         .iter()
         .filter_map(|n| match n {
             Node::Scalar(s) if !s.span.is_empty() => Some(&s.span),
@@ -1164,7 +1211,7 @@ fn unmasked(
         let i = tokens.partition_point(|t| t.start <= m.start);
         i.checked_sub(1).is_some_and(|i| m.end <= tokens[i].end)
     };
-    mask.iter().all(inside).then_some(nodes)
+    mask.iter().all(inside).then_some(walked)
 }
 
 #[cfg(test)]
@@ -1322,6 +1369,48 @@ mod tests {
     }
 
     /// §14.1 L3, D140 (F.4): the insertion point of a block `key:` null.
+    #[test]
+    fn flow_spans_table() {
+        let masked = ScanOpts {
+            mask_templates: true,
+        };
+        let rows: &[(&str, &[&str])] = &[
+            ("", &[]),
+            ("a: 1\nb:\n- c\n- \"[d]\"\n# [e]\nf: |\n  [g]\n", &[]),
+            ("a: [1, {b: c}]\nd: {}\n", &["[1, {b: c}]", "{}"]),
+            (
+                "a: {\n  b: [1,\n  2]\n  }\nc: d\n",
+                &["{\n  b: [1,\n  2]\n  }"],
+            ),
+            (
+                "- {a: 1} # }\n- - [x]\n  - [y: z]\n",
+                &["{a: 1}", "[x]", "[y: z]"],
+            ),
+            ("[a, 'b]']\n", &["[a, 'b]']"]),
+            ("ä: [ö]\r\nb: [\r\n ]\r\n", &["[ö]", "[\r\n ]"]),
+            (
+                "a: &x [1]\nb: !t {c: 1}\nd: &y !t [ ]\n",
+                &["[1]", "{c: 1}", "[ ]"],
+            ),
+            // keys, and what no node is made of
+            ("{a: 1}: b\n? [c]\n: [d]\n", &["{a: 1}", "[c]", "[d]"]),
+            ("a: [1]\n---\nb: [2]\n", &["[1]", "[2]"]),
+            (
+                "a:\t[1]\nb: {{ .x }}\nc: [\"{{ .y }}]\"]\n",
+                &["[1]", "[\"{{ .y }}]\"]"],
+            ),
+        ];
+        for (text, want) in rows {
+            let spans = flow_spans(text, masked).unwrap_or_else(|e| panic!("{text:?}: {e:?}"));
+            let got: Vec<&str> = spans.into_iter().map(|r| &text[r]).collect();
+            assert_eq!(got, *want, "{text:?}");
+        }
+        assert_eq!(
+            flow_spans("a: [1\n", masked),
+            Err(scan("a: [1\n", masked).unwrap_err())
+        );
+    }
+
     #[test]
     fn insert_at_table() {
         let rows: [(&str, &str, bool, Option<usize>); 12] = [

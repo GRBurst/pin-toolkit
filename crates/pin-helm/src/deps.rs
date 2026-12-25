@@ -2,6 +2,7 @@
 //! Pure: text in, targets out (no network, no files).
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -64,18 +65,22 @@ pub fn discover(
     text: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Vec<DepTarget>, ScanError> {
-    let opts = ScanOpts {
-        mask_templates: true,
-    };
-    let nodes = yaml::scan(text, opts)?;
+    let nodes = yaml::scan(text, MASKED)?;
+    let lines = LineIndex::new(text);
+    let items = Item::of(&nodes);
+    let mut versions = vec![0; lines.len()];
+    for (line, _) in (items.iter()).filter_map(|i| position(&lines, i.fields[VERSION]?)) {
+        versions[line] += 1;
+    }
     let file = File {
         text,
-        lines: LineIndex::new(text),
+        lines,
         anchors: Anchors::of(&nodes),
         aliases,
+        versions,
+        open_lines: OnceCell::new(),
     };
-    let mut found: Vec<DepTarget> = Item::of(&nodes)
-        .iter()
+    let mut found: Vec<DepTarget> = (items.iter())
         .filter_map(|item| file.target(item))
         .chain(aliased_items(&nodes).filter_map(|n| file.aliased(n)))
         .collect();
@@ -85,6 +90,10 @@ pub fn discover(
     Ok(found)
 }
 
+const MASKED: ScanOpts = ScanOpts {
+    mask_templates: true,
+};
+
 type Reason = Cow<'static, str>;
 
 const LOCAL: &str = "local chart";
@@ -93,6 +102,7 @@ const TEMPLATED: &str = "templated";
 
 /// The keys of a dependency this plugin reads.
 const FIELDS: [&str; 3] = ["name", "version", "repository"];
+const VERSION: usize = 1;
 
 /// One entry of `dependencies`.
 struct Item<'a> {
@@ -153,6 +163,10 @@ struct File<'a> {
     lines: LineIndex,
     anchors: Anchors,
     aliases: &'a BTreeMap<String, String>,
+    /// How many dependency versions each line has.
+    versions: Vec<usize>,
+    /// Per line, whether it ends inside a flow collection.
+    open_lines: OnceCell<Vec<bool>>,
 }
 
 impl File<'_> {
@@ -231,7 +245,7 @@ impl File<'_> {
         if name.is_empty() {
             return Err("no name".into());
         }
-        let version = match item.fields[1] {
+        let version = match item.fields[VERSION] {
             Some(Node::Scalar(s)) if !is_null(s) => s,
             _ => return Err("no version".into()),
         };
@@ -251,22 +265,42 @@ impl File<'_> {
         }
         let repo = repo?;
         let constraint = Constraint::parse(value).ok_or("unparseable version")?;
-        let (line, end) = (version.line, version.span.end);
-        if !is_exact(&repo, &constraint)
-            && trailing_comment(self.text, &self.lines, line, end, value).is_none()
-        {
-            let lost = format!("existing comment; pinning would lose constraint {value}");
-            return Err(lost.into());
+        if !is_exact(&repo, &constraint) {
+            self.comment_place(version)?;
         }
         Ok(DepTarget::Dep {
-            line,
+            line: version.line,
             start: version.span.start,
-            end,
+            end: version.span.end,
             name,
             repo,
             version: value.to_string(),
             constraint,
         })
+    }
+}
+
+impl File<'_> {
+    /// Whether the line of `version` can end with the comment that keeps the
+    /// range (D731, D732), else why not.
+    fn comment_place(&self, version: &ScalarRef) -> Result<(), Reason> {
+        let (line, end) = (version.line, version.span.end);
+        if self.versions[line] > 1 {
+            return Err("several versions on one line".into());
+        }
+        if trailing_comment(self.text, &self.lines, line, end, "").is_none() {
+            let range = &version.value;
+            return Err(format!("existing comment; pinning would lose constraint {range}").into());
+        }
+        // Outside a flow collection the token is the last one on its line.
+        let open_lines = || match yaml::flow_spans(self.text, MASKED) {
+            Ok(flows) => self.lines.ends_inside(flows),
+            Err(_) => vec![true; self.lines.len()],
+        };
+        if version.in_flow && self.open_lines.get_or_init(open_lines)[line] {
+            return Err("no safe place for comment".into());
+        }
+        Ok(())
     }
 }
 
@@ -377,10 +411,10 @@ mod tests {
             deps(quoted),
             [redis(1, "\"1.2.7\"", "1.2.7"), redis(4, "'^1'", "^1")]
         );
-        let flow = "dependencies: [{name: redis, version: ~1.2, repository: https://r/x}, {repository: https://r/x, version: \"2.x\", name: redis}]\n";
+        let flow = "dependencies: [{name: redis, version: 1.2.7, repository: https://r/x}, {repository: https://r/x, version: \"=2.0.0\", name: redis}]\n";
         assert_eq!(
             deps(flow),
-            [redis(0, "~1.2", "~1.2"), redis(0, "\"2.x\"", "2.x")]
+            [redis(0, "1.2.7", "1.2.7"), redis(0, "\"=2.0.0\"", "=2.0.0")]
         );
         // the other keys of an item are not read
         let rest = "dependencies:\n- name: redis\n  alias: cache\n  condition: redis.enabled\n  tags: [version]\n  import-values:\n  - child: version\n    version: 9.9.9\n  version: 1.2.7\n  repository: https://r/x\n";
@@ -555,6 +589,85 @@ mod tests {
         }
         let oci = chart("name: redis\nversion: 1.2 # note\nrepository: oci://h.example/p\n");
         assert_eq!(deps(&oci).len(), 1);
+    }
+
+    /// Where a pin writes the range it replaces: a comment that ends the line
+    /// of the version, or nothing is pinned.
+    #[test]
+    fn comment_place_table() {
+        const SEVERAL: &str = "several versions on one line";
+        const NO_PLACE: &str = "no safe place for comment";
+        let red = "name: redis, repository: https://r/x";
+        let rows: &[(String, &[&str])] = &[
+            // the line ends after the collection
+            (format!("[{{{red}, version: ~1.2}}]\n"), &["ok"]),
+            (format!("\n- {{version: ~1.2, {red}}}"), &["ok"]),
+            (
+                format!("\n- {{version: ~1.2, {red}}} \r\nx: [\r\n ]\r\n"),
+                &["ok"],
+            ),
+            // several versions share the place: only ranges need it
+            (
+                format!("[{{version: ~1.2, {red}}}, {{version: ~1.3, {red}}}]\n"),
+                &[SEVERAL; 2],
+            ),
+            (
+                format!("[{{version: ~1.2, {red}}}, {{version: 1.2.7, {red}}}]\n"),
+                &[SEVERAL, "ok"],
+            ),
+            (
+                format!("[{{version: 1.2.7, {red}}}, {{version: 1.2.7, {red}}}]\n"),
+                &["ok"; 2],
+            ),
+            (
+                format!("[{{version: ~1.2, {red}}}, {{version: 1.10, {red}}}]\n"),
+                &[SEVERAL, "unquoted number; quote the version"],
+            ),
+            (
+                format!("[{{version: ~1.2, {red}}}, {{version: ~1.3, {red}}}] # x\n"),
+                &[SEVERAL; 2],
+            ),
+            // the line ends in an open collection
+            (format!("[\n  {{version: ~1.2, {red}}}\n  ]\n"), &[NO_PLACE]),
+            (
+                format!("[{{version: ~1.2, {red}}},\n  {{version: ~1.3, {red}}}]\n"),
+                &[NO_PLACE, "ok"],
+            ),
+            (format!("\n- {{version: ~1.2,\n   {red}}}\n"), &[NO_PLACE]),
+            (format!("\n- {{version: 1.2.7,\n   {red}}}\n"), &["ok"]),
+            // in a string of several lines
+            (
+                format!("\n- {{{red}, version: ~1.2, alias: \"a\n    b\"}}\n"),
+                &[NO_PLACE],
+            ),
+            (
+                format!("\n- {{{red}, version: ~1.2, alias: 'a\n    b'}}\n"),
+                &[NO_PLACE],
+            ),
+            (
+                format!("\n- {{{red}, version: ~1.2, alias: a\n    b}}\n"),
+                &[NO_PLACE],
+            ),
+            // and after one
+            (
+                format!("\n- {{{red}, alias: \"a\n    b\", version: ~1.2}}\n"),
+                &["ok"],
+            ),
+            (
+                format!("[{{version: ~1.2, {red}}}] # x\n"),
+                &["existing comment; pinning would lose constraint ~1.2"],
+            ),
+        ];
+        for (dependencies, want) in rows {
+            let text = format!("dependencies: {dependencies}");
+            let got: Vec<String> = (found(&text).into_iter())
+                .map(|t| match t {
+                    DepTarget::Dep { .. } => "ok".to_string(),
+                    DepTarget::Skip { reason, .. } => reason.into(),
+                })
+                .collect();
+            assert_eq!(got, *want, "{text:?}");
+        }
     }
 
     /// D737: a repository that is not accepted is never shown.
