@@ -97,7 +97,7 @@ Acceptance:
 
 - [ ] M8b.T14: Join 1. Merge S and R into `m8b`, remove both worktrees and targets, GATE. Checkpoint review by a fresh Opus reviewer (diff BA..HEAD: constraint port against upstream, client, C5) → `$RD/checkpoint-1.md`; fix H/M.
   files: — · verify: GATE · check: `git log --oneline -20 | grep -q 'M8b.T14'` · depends: T7, T13
-  State: lanes S and R ran one after the other in `m8b`, so there was no merge and no extra worktree; GATE green at `4e63e0cd` (3592 tests). Open: the checkpoint review.
+  State: lanes S and R ran one after the other in `m8b`, so there was no merge and no extra worktree; GATE green at `4e63e0cd` (3592 tests). The checkpoint review (`$RD/review-1.md`) rejected for M1 only. M1 (parse time) and L1 (JSON entry as an array) are fixed; open: the review of that diff.
 
 ### Lane H — dependencies in pin-helm (`.worktrees/m8b-h`; target `.target-m8b-h`; ∥ C)
 
@@ -124,6 +124,7 @@ Acceptance:
   files: crates/pin-toolkit/src/enable.rs · verify: TT aliases_reach && `cargo test --locked -p pin-toolkit --no-default-features` · check: `grep -q 'fn aliases_reach_the_selection' crates/pin-toolkit/src/enable.rs` · depends: T14
 - [ ] M8b.T22: `[hosts] kind = "helm-repo"` is consumed. RED: `helm_bindings_table` in `lib.rs` (both variables set → `Some(BasicAuth)`; one unset or empty → `None`, the key stays; `[hosts."H:443"]` binds `h`, because the stored key keeps its port and `RepoUrl::host_key` does not; other kinds absent; only the run-level (global) layer is read). GREEN: `helm_bindings(&run_eff, &p.env)` next to `bound_tokens` l.966, stored at l.304; keys through `registry_host::host_key`. Planted: (a) drop bindings with unset variables -> red (the http refusal needs them); (b) use the stored key -> the `:443` row red.
   files: crates/pin-toolkit/src/lib.rs · verify: TT helm_bindings · check: `grep -q 'fn helm_bindings' crates/pin-toolkit/src/lib.rs && grep -q 'renv.helm_repos' crates/pin-toolkit/src/lib.rs` · depends: T14
+  From the checkpoint review (L2): a binding whose user variable is unset is `None`, so `ResolverEnv::helper_env` does not know its password; if the variable name is on the helper allow-list (`AWS_…`), a credential helper gets it. Hand over every password that is set, or record here why not.
 
 ### Join 2 and close-out (serial; worktree `m8b`)
 
@@ -450,7 +451,7 @@ exact: `Dep` → several versions on one line → existing comment → no safe p
    rows, JSON or the credential-helper environment.
 2. http: refused with a binding for the host name; otherwise anonymous (the same exposure as Helm).
 3. Size: decoded bytes ≤ `limits.response-mib`; versions ≤ 200 000; depth ≤ 256; version ≤ 256 bytes; at most 256 Ki
-   characters buffered in the YAML parser; one download per repository and run; the timeout and retry limits of `Net`. A gzip stream that yields no bytes ends at the timeout.
+   characters buffered in the YAML parser; one download per repository and run; the timeout and retry limits of `Net`; at most 30 s of YAML parsing, off the runtime thread. A gzip stream that yields no bytes ends at the timeout.
 4. Redirects: at most 10, never https → http, no `Referer`; no error or debug line shows the query of a redirect target.
 5. Written text: a parsed version plus the user's own range, never a newline; the comment never lands inside a token.
 6. A repository chooses the URLs that are requested (as for image hosts today): only GET, the first path ends in
@@ -479,7 +480,7 @@ exact: `Dep` → several versions on one line → existing comment → no safe p
 ### Risks
 
 1. saphyr rejects a real index that Go accepts → T26 runs right after join 2; fix in `index.rs` or report.
-2. Parsing 28 MB blocks the single-threaded runtime → measured in T26; the limit is 5 s. A synthetic block index of 14 MB
+2. Parsing 28 MB takes long → measured in T26; the limit is 5 s. It runs off the single runtime thread and ends after 30 s. A synthetic block index of 14 MB
    took 2.0 s through `Feed` (release build, busy machine), so bitnami is near the limit.
 3. `reqwest/gzip` changes the other clients through feature unification → `.no_gzip()` and its planted test (T1).
 4. A legitimate index has one scalar or flow list above 256 Ki characters → T26 shows it; raise `MAX_PENDING`.

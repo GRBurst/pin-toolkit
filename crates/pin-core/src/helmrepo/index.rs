@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 use saphyr_parser::{BufferedInput, Event, Parser, ScalarStyle};
 use serde::Deserialize;
@@ -24,6 +25,10 @@ const MAX_VERSION_BYTES: usize = 256;
 /// character (D749).
 const MAX_PENDING: usize = 256 * 1024;
 
+/// How long the YAML parser may take. Its work is not linear in the size, and
+/// between two looks at the time lies at most [`MAX_PENDING`].
+const MAX_TIME: Duration = Duration::from_secs(30);
+
 const NOT_AN_INDEX: &str = "index.yaml: not a repository index";
 const DUPLICATE_KEY: &str = "index.yaml: duplicate key";
 const NUMBER: &str = "index.yaml: chart version is an unquoted number";
@@ -31,6 +36,7 @@ const ALIAS: &str = "index.yaml: aliases are not supported";
 const TOO_DEEP: &str = "index.yaml: nested too deeply";
 const TOO_MANY: &str = "index.yaml: more than 200000 chart versions";
 const TOO_LARGE: &str = "index.yaml: flow collection or scalar too large";
+const TOO_SLOW: &str = "index.yaml: parsing took longer than 30 s";
 
 /// The versions of each chart in file order, with their release times
 /// (unix seconds, `None` = unknown).
@@ -45,13 +51,14 @@ impl Index {
 }
 
 /// The entries that Helm keeps. A text that Helm refuses is refused where
-/// passing over a part of it could change a pick (D748).
-pub(crate) fn parse(text: &str) -> Result<Index, String> {
+/// passing over a part of it could change a pick (D748). `elapsed` is the
+/// time since the call.
+pub(crate) fn parse(text: &str, elapsed: &dyn Fn() -> Duration) -> Result<Index, String> {
     let bare = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
     if bare.starts_with('{') {
         json(bare)
     } else {
-        Yaml::new(text).index()
+        Yaml::new(text, elapsed).index()
     }
 }
 
@@ -301,6 +308,8 @@ struct Yaml<'a> {
     events: Parser<'a, BufferedInput<Feed<'a>>>,
     /// As in [`Feed`].
     pending: Rc<Cell<usize>>,
+    /// As in [`parse`].
+    elapsed: &'a dyn Fn() -> Duration,
     /// The open collections.
     depth: usize,
     /// Entries of charts so far, kept or not.
@@ -310,7 +319,7 @@ struct Yaml<'a> {
 }
 
 impl<'a> Yaml<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, elapsed: &'a dyn Fn() -> Duration) -> Self {
         let pending = Rc::default();
         let feed = Feed {
             text: text.chars(),
@@ -319,6 +328,7 @@ impl<'a> Yaml<'a> {
         Self {
             events: Parser::new_from_iter(feed),
             pending,
+            elapsed,
             depth: 0,
             items: 0,
             is_index: false,
@@ -331,6 +341,9 @@ impl<'a> Yaml<'a> {
         // the events it holds.
         if self.pending.get() == MAX_PENDING {
             return Err(TOO_LARGE.into());
+        }
+        if (self.elapsed)() > MAX_TIME {
+            return Err(TOO_SLOW.into());
         }
         self.pending.set(0);
         let event = match event {
@@ -512,6 +525,10 @@ fn null(event: &Event<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str) -> Result<Index, String> {
+        super::parse(text, &|| Duration::ZERO)
+    }
 
     /// An index with one chart, `redis`, whose entries are `items`.
     fn with(items: &str) -> String {
@@ -916,7 +933,7 @@ generated: 2024-05-06T07:08:09Z
         let zeros = |n: usize| format!("[{}0]", "0,".repeat(n));
         // A list item, which the parser reads ahead: it may be a key.
         let text = format!("apiVersion: v1\nx:\n- {}\n", zeros(4 << 20));
-        let yaml = Yaml::new(&text);
+        let yaml = Yaml::new(&text, &|| Duration::ZERO);
         let pending = Rc::clone(&yaml.pending);
         assert_eq!(yaml.index(), Err(TOO_LARGE.into()));
         assert_eq!(pending.get(), MAX_PENDING);
@@ -934,6 +951,26 @@ generated: 2024-05-06T07:08:09Z
             format!("- {}\n", zeros(9999)).repeat(20)
         );
         assert_eq!(parse(&text), Ok(Index::default()));
+    }
+
+    /// The parser moves half of what it holds for each nested key, so the
+    /// size limits alone leave minutes of work (review M1).
+    #[test]
+    fn index_time_is_bounded() {
+        assert_eq!(TOO_SLOW, "index.yaml: parsing took longer than 30 s");
+        let zeros = "0,".repeat(1000);
+        let (open, close) = ("[".repeat(100), "]: 1".repeat(100));
+        let unit = format!("- [{zeros}{open}{zeros}0{close}]\n");
+        let text = format!("apiVersion: v1\nx:\n{}", unit.repeat(3));
+        assert_eq!(super::parse(&text, &|| MAX_TIME), Ok(Index::default()));
+        // One second passes between two events.
+        let seconds = Cell::new(0);
+        let elapsed = || {
+            seconds.set(seconds.get() + 1);
+            Duration::from_secs(seconds.get())
+        };
+        assert_eq!(super::parse(&text, &elapsed), Err(TOO_SLOW.into()));
+        assert_eq!(seconds.get(), 31);
     }
 
     /// An error is one of the fixed texts, whatever the body holds.
@@ -970,6 +1007,7 @@ generated: 2024-05-06T07:08:09Z
             TOO_DEEP,
             TOO_MANY,
             TOO_LARGE,
+            TOO_SLOW,
         ];
         for text in rows {
             let e = parse(&text).expect_err(&text);

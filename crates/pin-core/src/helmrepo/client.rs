@@ -2,12 +2,14 @@
 //! the origin of a refused redirect, and holds no text of the server.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_ENCODING;
 
 use super::RepoUrl;
 use super::index::{self, Index};
+use crate::net::Clock;
 use crate::net::http::{
     BodyError, Net, Redirects, client, read_capped, refused_redirect, transport_error,
 };
@@ -18,6 +20,7 @@ use crate::run::{BasicAuth, Limits, ResolverEnv};
 pub(crate) struct HelmRepoClient {
     http: reqwest::Client,
     net: Net,
+    clock: Arc<dyn Clock>,
     limits: Limits,
     /// [`ResolverEnv::helm_repos`].
     logins: BTreeMap<String, Option<BasicAuth>>,
@@ -31,6 +34,7 @@ impl HelmRepoClient {
         Ok(Self {
             http: client(Redirects::HelmRepo, tls)?,
             net: Net::new(env.net.clone()),
+            clock: Arc::clone(&env.net.clock),
             limits: env.limits,
             logins: env.helm_repos.clone(),
             #[cfg(feature = "test-support")]
@@ -44,7 +48,12 @@ impl HelmRepoClient {
             .body(repo, login)
             .await
             .map_err(|e| format!("index.yaml: {e}"))?;
-        index::parse(&body)
+        let clock = Arc::clone(&self.clock);
+        // The runtime has one thread: a long parse on it would hold up every
+        // other request, up to its timeout.
+        tokio::task::spawn_blocking(move || index::parse(&body, &clock.stopwatch()))
+            .await
+            .unwrap_or_else(|_| Err("index.yaml: the parser failed".into()))
     }
 
     /// The login that `repo` gets: only over https, and only that of exactly

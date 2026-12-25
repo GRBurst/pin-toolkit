@@ -5,11 +5,12 @@ mod tls_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pin_core::helmrepo::RepoUrl;
-use pin_core::net::{FakeClock, NetConfig, Trace};
+use pin_core::net::{Clock, FakeClock, NetConfig, Stopwatch, SystemClock, Trace};
 use pin_core::run::{BasicAuth, Ctx, ResolverEnv, UpdatePolicy};
 use tls_support::{TestCa, TlsProxy, scratch, tls_proxy};
 use wiremock::matchers::{method, path};
@@ -140,6 +141,96 @@ async fn large_plain_body_is_refused() {
     assert_eq!(with_one_mib(ok(body.clone())).await, index_versions());
     body.push('\n');
     assert_eq!(with_one_mib(ok(body)).await, Err(LARGE.into()));
+}
+
+/// The real clock, but its stopwatches show what the function returns.
+struct Watch<F>(F);
+
+impl<F: Fn() -> Duration + Clone + Send + Sync + 'static> Clock for Watch<F> {
+    fn now(&self) -> SystemTime {
+        SystemClock.now()
+    }
+
+    fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        SystemClock.sleep(d)
+    }
+
+    fn jitter(&self) -> f64 {
+        SystemClock.jitter()
+    }
+
+    fn stopwatch(&self) -> Stopwatch {
+        Box::new(self.0.clone())
+    }
+}
+
+#[tokio::test]
+async fn slow_index_is_refused() {
+    let server = serving(ok(INDEX)).await;
+    let repo = format!("{}/x", server.uri());
+    let with = async |look: fn() -> Duration| {
+        let mut env = env(&[]);
+        env.net.clock = Arc::new(Watch(look));
+        redis(env, &repo).await
+    };
+    assert_eq!(with(|| Duration::from_secs(30)).await, index_versions());
+    assert_eq!(
+        with(|| Duration::from_secs(31)).await,
+        Err("index.yaml: parsing took longer than 30 s".into())
+    );
+    assert_eq!(
+        with(|| panic!("as a bug of the parser")).await,
+        Err("index.yaml: the parser failed".into())
+    );
+}
+
+/// While one index is parsed, the only thread of the runtime serves the
+/// others: the parse of `x` here ends after the answer of `y`.
+#[tokio::test]
+async fn a_long_parse_holds_up_no_other_request() {
+    let server = serving(ok(INDEX)).await;
+    Mock::given(path("/y/index.yaml"))
+        .respond_with(ok(INDEX))
+        .mount(&server)
+        .await;
+    let parsing = Arc::new(tokio::sync::Notify::new());
+    let (answered, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(Some(wait)));
+    let look = {
+        let (parsing, wait) = (Arc::clone(&parsing), Arc::clone(&wait));
+        move || {
+            // The first look is that of `x`. The limit only ends a failure.
+            let Some(wait) = wait.lock().unwrap().take() else {
+                return Duration::ZERO;
+            };
+            parsing.notify_one();
+            match wait.recv_timeout(Duration::from_secs(20)) {
+                Ok(()) => Duration::ZERO,
+                Err(_) => Duration::MAX,
+            }
+        }
+    };
+    let mut env = env(&[]);
+    env.net.clock = Arc::new(Watch(look));
+    let ctx = ctx(env);
+    let repo = |name| RepoUrl::parse(&format!("{}/{name}", server.uri())).unwrap();
+    let (x, y) = (repo("x"), repo("y"));
+    let slow = async {
+        let versions = ctx.helm_versions(&x, "redis").await;
+        // Without a look, `y` would wait forever.
+        parsing.notify_one();
+        versions
+    };
+    let other = async {
+        parsing.notified().await;
+        let versions = ctx.helm_versions(&y, "redis").await;
+        let _ = answered.send(());
+        versions
+    };
+    let (slow, other) = tokio::join!(slow, other);
+    assert!(wait.lock().unwrap().is_none(), "no look at the time");
+    assert_eq!(other, index_versions());
+    assert_eq!(slow, index_versions());
 }
 
 #[tokio::test]
