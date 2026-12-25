@@ -3183,6 +3183,106 @@ mod tests {
             format!("include {include} is read from the local copy {from} ({commit})")
         }
 
+        // Includes of a file that was checked, and components (D678, D679).
+
+        /// D678 (V §6.1 "fetched the same way"): what GitLab's version of a
+        /// file includes is looked for in the same copy, then asked too.
+        #[tokio::test]
+        async fn phase_upstream_nested_same_copy_checked() {
+            let app = Checkout::new("up-nest-app", &[("y.yml", "app: y\n")]);
+            let lib = Checkout::new("up-nest", &[("x.yml", "l: 1\n"), ("y.yml", "l: 2\n")]);
+            let answer = |f: &str| match f {
+                "x.yml" => ok("include: y.yml\n"),
+                _ => status(500),
+            };
+            let (server, diag) = (serve(answer).await, Arc::default());
+            // `app` is no copy of the lib's files by the entry's name.
+            let env = with_copies(check_env(), vec![app.copy("app", HOST, "a/b")]);
+            let env = with_path(env, "teama/lib", Ok(lib.copy("", HOST, "a/b")));
+            let fake = FakeModel::new(vec![]).wants(vec![want_in("teama/lib", "x.yml", 0)]);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            let asked = [files_api("a%2Fb", "x.yml"), files_api("a%2Fb", "y.yml")];
+            assert_eq!(paths(&server).await, asked);
+            assert_eq!(nested_rec(&f, &ext("y.yml")), Some(Ok("l: 2\n".into())));
+            let line = copy_line("a/b", &head(&lib), "could not be asked (HTTP 500)");
+            assert_eq!(notes_warnings(&diag), (vec![], vec![line]));
+        }
+
+        /// D678 (P §9.8): a file that only GitLab's version includes and no
+        /// copy has is `api-includes`' job; the reason names it.
+        #[tokio::test]
+        async fn phase_upstream_nested_new_file_needs_api_includes() {
+            let lib = Checkout::new("up-new", &[("x.yml", "l: 1\n")]);
+            for api_includes in [false, true] {
+                let answer = |f: &str| match f {
+                    "x.yml" => ok("include: new.yml\n"),
+                    _ => ok("i: 1\n"),
+                };
+                let (server, diag) = (serve(answer).await, Arc::default());
+                let mut env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                env.api_includes = api_includes;
+                let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                let why = "is not read (local copy lib has no file new.yml at \
+                           refs/remotes/origin/HEAD; api-includes = false)";
+                let (new, requests) = if api_includes {
+                    (Ok("i: 1\n".to_owned()), 2)
+                } else {
+                    (Err(why.to_owned()), 1)
+                };
+                assert_eq!(nested_rec(&f, &ext("new.yml")), Some(new));
+                assert_eq!(paths(&server).await.len(), requests);
+                assert_eq!(notes_warnings(&diag), (vec![], vec![]));
+            }
+        }
+
+        /// D679: of a component's two templates the one that the copy has is
+        /// asked, and no other.
+        #[tokio::test]
+        async fn phase_upstream_component_asks_found_template() {
+            let lib = Checkout::new("up-second", &[(TEMPLATES[1], "l: 1\n")]);
+            let (server, diag) = (serve(|_| ok("i: 1\n")).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let both = TEMPLATES.map(|t| at_ref("main", t));
+            let wants = vec![want_of("build@main", both.to_vec(), 0)];
+            let fake = FakeModel::new(vec![]).wants(wants);
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(paths(&server).await, [asked("a%2Fb", 1)]);
+            assert_eq!(rec(&f, &both[0]), None);
+            assert_eq!(rec(&f, &both[1]), Some(Ok("i: 1\n".into())));
+        }
+
+        /// D679, D675: a 404 for the template that the copy has falls back to
+        /// the copy; the other one is not asked, in the copy or at GitLab.
+        #[tokio::test]
+        async fn phase_upstream_component_404_reads_copy() {
+            let lib = Checkout::new(
+                "up-404",
+                &[(TEMPLATES[0], "l: 0\n"), (TEMPLATES[1], "l: 1\n")],
+            );
+            let answer = |f: &str| match is_first(f) {
+                true => status(404),
+                false => ok("i: 1\n"),
+            };
+            let (server, diag) = (serve(answer).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let both = TEMPLATES.map(|t| at_ref("main", t));
+            let wants = vec![want_of("build@main", both.to_vec(), 0)];
+            let fake = FakeModel::new(vec![]).wants(wants);
+            let (ctx, files) = (ctx_at(server.uri(), true, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(paths(&server).await, [asked("a%2Fb", 0)]);
+            assert_eq!(rec(&f, &both[0]), Some(Ok("l: 0\n".into())));
+            assert_eq!(rec(&f, &both[1]), None);
+            let read = "read from the local copy at";
+            let commit = head(&lib);
+            let line = format!("a/b@main: {read} {commit}; GitLab could not be asked (HTTP 404)");
+            assert_eq!(warnings(&diag), [line]);
+        }
+
         /// D660 (VD39): a component whose second template path only is in the
         /// copy is read from it, with no switch on.
         #[tokio::test]

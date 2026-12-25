@@ -140,7 +140,7 @@ disjoint (§B.3).
   `phase_upstream_one_slot` red; read the copy after a text that `external_ok` refused →
   `phase_upstream_checked_per_text` red.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_upstream_one_slot' crates/pin-core/src/run/pass/follow.rs` · depends: T6
-- [ ] V1e2b.T8: Nested includes and components (D678, D679; V §6.1 "fetched the same way"). Test-only unless a red needs
+- [x] V1e2b.T8: Nested includes and components (D678, D679; V §6.1 "fetched the same way"). Test-only unless a red needs
   a change (as T7). RED: `phase_upstream_nested_same_copy_checked` (GitLab's new `x.yml` includes `y.yml`, which the
   copy has: `y.yml` is asked too, two requests), `phase_upstream_nested_new_file_needs_api_includes` (it includes
   `new.yml`, which the copy lacks: no request, `is not read (local copy lib has no file new.yml at
