@@ -950,7 +950,6 @@ impl Ctx {
     /// One `follow` warning `text`, a line of
     /// [`upstream_failed`](crate::follow::upstream_failed), per text and run,
     /// counted as [`Ctx::warn_follow_once`]'s are (D505).
-    #[allow(dead_code)] // build-up: V1e2b.T6
     pub(crate) fn warn_follow_text_once(&self, text: &str) {
         let Some(diag) = &self.diag else { return };
         let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);

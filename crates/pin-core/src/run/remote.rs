@@ -33,7 +33,6 @@ pub(super) fn file_key(a: &Admitted) -> FileKey {
 
 /// `text`, why a file is unreadable, says that a read without a credential was
 /// refused (401, 403, 404): it ends in the hint to bind one (D453; r4 L3).
-#[allow(dead_code)] // build-up: V1e2b.T6
 pub(crate) fn unbound_refusal(text: &str) -> bool {
     text.split_once("; ")
         .and_then(|(_, hint)| hint.strip_prefix(HINT_BIND))
@@ -115,6 +114,8 @@ impl Ctx {
         let key = (c.dir.clone(), l.blob.clone());
         let mut texts = self.local.texts.borrow_mut();
         let text = texts.entry(key).or_insert_with(|| {
+            #[cfg(test)]
+            self.local.reads.set(self.local.reads.get() + 1);
             let mut work = self.local.work.get();
             let read = |repo: &Repo| read_at::blob_within(repo, l, &mut work);
             let text = self.local.with(&c.dir, read);
@@ -148,6 +149,9 @@ pub(super) struct LocalReads {
     texts: Answers<String, Arc<str>, NotRead>,
     /// What the lookups and reads in all of them took (D697, D700).
     work: Cell<Work>,
+    /// The blobs read, for the tests of what is not read (D676).
+    #[cfg(test)]
+    pub(super) reads: Cell<usize>,
 }
 
 #[cfg(feature = "local")]

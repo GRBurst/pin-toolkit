@@ -3,6 +3,7 @@
 //! pass's files as [`Followed`] files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
@@ -11,14 +12,14 @@ use crate::follow::{
     Admitted, External, LIMIT, LocalCopy, MAX_WANTS_PER_FILE, MOVED, NO_LOCAL_COPY, NotRead,
     PROJECT_MOVED, Pass, Routed, S40_TAIL, Scope, SourceEntry, Upstream, Via, Want, admit_as,
     entry_failed, limit_summary, limit_summary_cut, not_used, read_local, relocal, route,
-    same_copy, same_source, upstream, upstream_refused,
+    same_copy, same_source, upstream, upstream_failed, upstream_refused,
 };
 use crate::git::read_at::Located;
 use crate::origin::FileId;
 use crate::plugin::{Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::VarNote;
 use crate::run::Ctx;
-use crate::run::remote::file_key;
+use crate::run::remote::{file_key, unbound_refusal};
 #[cfg(feature = "yaml")]
 use crate::yaml::{self, MAX_PATH_BYTES, PATHS_TOO_LARGE};
 
@@ -161,16 +162,21 @@ pub(super) async fn phase<'a, P: Plugin>(
                 let e = &w.alternatives[at.stage];
                 // `copy`: the copy that has the file, for its own includes
                 // (D652, D678); `from_copy`: `text` is the copy's.
-                let (copy, from_copy) = match read {
-                    Read::Copy { copy, refused } => {
+                let (text, copy, from_copy) = match (read, text) {
+                    (Read::Copy { copy, refused }, text) => {
                         // Not for a nested include, as the read note below;
                         // and only a copy that gave a text was read (D676).
                         if let (false, Ok(_), Some(why)) = (w.in_followed_file, &text, refused) {
                             ctx.note_follow_text_once(&upstream_refused(&a, &copy.1, &why));
                         }
-                        (Some(copy), true)
+                        (text, Some(copy), true)
                     }
-                    Read::Request { copy, .. } => (copy, false),
+                    // Every request of the round has ended: reading the copy
+                    // blocks (D676).
+                    (Read::Request { copy: Some(c), .. }, Err(why)) => {
+                        (fall_back(ctx, &a, &c, &why), Some(c), true)
+                    }
+                    (Read::Request { copy, .. }, text) => (text, copy, false),
                 };
                 let from = copy.as_ref().filter(|_| from_copy);
                 // Not a nested one: its label is text of a followed file that
@@ -312,6 +318,27 @@ fn first_read(env: &ProjectEnv, a: &Admitted, local: Option<Found>) -> Read {
         Upstream::Refused(why) => Some(why),
     };
     Read::Copy { copy, refused }
+}
+
+/// The text of the copy that has the file `a`, which GitLab did not give, and
+/// the line that says so (VD58, D674): a note where every run would warn of
+/// every private project, and after a redirect (VD76).
+fn fall_back(ctx: &Ctx, a: &Admitted, (c, l): &Found, why: &NotRead) -> Result<Arc<str>, NotRead> {
+    let text = ctx.local_file(c, l)?;
+    let (msg, warn) = match why {
+        NotRead::Unreadable(t) => (t.as_str(), !unbound_refusal(t)),
+        // Never the request's URL (D578).
+        NotRead::Transport { class, .. } => (class.as_str(), true),
+        // The only note of a read is `MOVED`.
+        NotRead::Note(_) | NotRead::NotFollowed => (PROJECT_MOVED, false),
+    };
+    let line = upstream_failed(a, l, msg);
+    if warn {
+        ctx.warn_follow_text_once(&line);
+    } else {
+        ctx.note_follow_text_once(&line);
+    }
+    Ok(text)
 }
 
 /// Where the route of a want stands (D660).
@@ -2092,7 +2119,7 @@ mod tests {
         use super::*;
         use crate::follow::{LocalCopy, LocalKind, LocalRefusal};
         use crate::policy::ProjectPath;
-        use crate::test_support::repo::Repo;
+        use crate::test_support::repo::{Mode, Repo};
 
         /// A checkout in a scratch folder of its own under
         /// `$CARGO_MANIFEST_DIR/.tmp/`, gone when dropped.
@@ -2613,6 +2640,163 @@ mod tests {
                         _ => assert!(got.is_err_and(|t| t.starts_with(NOTE_PREFIX)), "{case}"),
                     }
                 }
+            }
+        }
+
+        /// A `Ctx` reading `HOST` at `base`, with `GITLAB_TOKEN` or without.
+        fn ctx_at(base: String, token: bool, diag: &Arc<Diagnostics>) -> Ctx {
+            let mut env = ResolverEnv::default();
+            env.gitlab.primary = HOST.into();
+            env.gitlab.global_config = Some(CONFIG.into());
+            env.gitlab.gitlab_token = token.then(|| "pt".into());
+            env.base_urls.gitlab.insert(HOST.into(), base);
+            Ctx::new(UpdatePolicy::for_tests(), 0, env).with_diagnostics(Arc::clone(diag))
+        }
+
+        /// VD58, VD76, D674, D675: whatever is not a text falls back to the
+        /// copy, one request, and one line says why: a warning, but a note
+        /// after a 3xx, which is not followed, and after a 401, 403 or 404
+        /// without a credential. The same through a `sources` path: its entry
+        /// is not passed over.
+        #[tokio::test]
+        async fn phase_upstream_failure_reads_copy() {
+            let lib = Checkout::new("up-fails", &[("x.yml", "l: 1\n")]);
+            let target = serve(|_| ok("t: 1\n")).await;
+            let moved = format!("{}{}", target.uri(), files_api("9", "x.yml"));
+            let bind = |code: u16| format!("HTTP {code}; bind it in {CONFIG}");
+            let mut rows = vec![
+                (status(500), false, "HTTP 500".to_owned(), true),
+                (
+                    ok("a".repeat((1 << 20) + 1)),
+                    false,
+                    "too large".into(),
+                    true,
+                ),
+                (
+                    status(200).set_body_bytes(vec![0xff]),
+                    false,
+                    "not UTF-8".into(),
+                    true,
+                ),
+                (
+                    status(301).insert_header("Location", moved.as_str()),
+                    false,
+                    "project moved".into(),
+                    false,
+                ),
+            ];
+            for code in [401, 403, 404] {
+                rows.push((status(code), true, format!("HTTP {code}"), true));
+                rows.push((status(code), false, bind(code), false));
+            }
+            for (answer, token, msg, warns) in rows {
+                for by_path in [false, true] {
+                    let case = format!("{msg} {token} {by_path}");
+                    let answer = answer.clone();
+                    let (server, diag) = (serve(move |_| answer.clone()).await, Arc::default());
+                    let (env, from) = if by_path {
+                        let copy = Ok(lib.copy("", HOST, "a/b"));
+                        let from = "is read from sources entry a/b (global config)";
+                        (with_path(check_env(), "a/b", copy), from)
+                    } else {
+                        let copies = vec![lib.copy("lib", HOST, "a/b")];
+                        let from = "is read from the local copy lib";
+                        (with_copies(check_env(), copies), from)
+                    };
+                    let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                    let (ctx, files) = (ctx_at(server.uri(), token, &diag), files());
+                    let f = run(&fake, &ctx, &env, &files).await;
+                    assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())), "{case}");
+                    let asked = paths(&server).await;
+                    assert_eq!(asked, [files_api("a%2Fb", "x.yml")], "{case}");
+                    let commit = head(&lib);
+                    let line = copy_line("a/b", &commit, &format!("could not be asked ({msg})"));
+                    let read = format!("include {} {from} {MAIN} ({commit})", label("x.yml"));
+                    let want = if warns {
+                        (vec![read], vec![line])
+                    } else {
+                        (vec![line, read], vec![])
+                    };
+                    assert_eq!(notes_warnings(&diag), want, "{case}");
+                }
+            }
+            assert!(paths(&target).await.is_empty(), "no redirect followed");
+        }
+
+        /// D578: when GitLab cannot be reached, the line has the error's
+        /// class, not the request's URL.
+        #[tokio::test]
+        async fn phase_upstream_transport_names_no_url() {
+            let lib = Checkout::new("up-refuses", &[("x.yml", "l: 1\n")]);
+            let diag = Arc::default();
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+            let ctx = ctx_at("http://127.0.0.1:9".into(), false, &diag);
+            let files = files();
+            let f = run(&fake, &ctx, &env, &files).await;
+            assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
+            let says = "could not be asked (error sending request)";
+            let line = copy_line("a/b", &head(&lib), says);
+            assert_eq!(warnings(&diag), [line]);
+        }
+
+        /// D673: the line names the project, the ref and the commit, not the
+        /// file: three files of one project and ref give one.
+        #[tokio::test]
+        async fn phase_upstream_line_once() {
+            let names = ["x.yml", "y.yml", "z.yml"];
+            let lib = Checkout::new("up-once", &names.map(|n| (n, "l: 1\n")));
+            let (server, diag) = (serve(|_| status(500)).await, Arc::default());
+            let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+            let wants = (names.iter().enumerate()).map(|(i, n)| want(n, i));
+            let fake = FakeModel::new(vec![]).wants(wants.collect());
+            let (ctx, files) = (ctx(&server, &diag), files());
+            let f = run(&fake, &ctx, &env, &files).await;
+            for n in names {
+                assert_eq!(rec(&f, &ext(n)), Some(Ok("l: 1\n".into())));
+            }
+            assert_eq!(paths(&server).await.len(), 3);
+            let line = copy_line("a/b", &head(&lib), "could not be asked (HTTP 500)");
+            assert_eq!(warnings(&diag), [line]);
+        }
+
+        /// D676: a copy that gave no text was not read, so no line says that
+        /// it was, whether GitLab was asked or not; the include says why.
+        #[tokio::test]
+        async fn phase_upstream_copy_unreadable() {
+            let lib = Checkout::new("up-bytes", &[("y.yml", "l: 1\n")]);
+            let blob = lib.0.blob([0xff]);
+            let tree = lib.0.tree(&[("x.yml", Mode::File, &blob)]);
+            lib.0.remote_ref("main", &lib.0.commit_tree(&tree));
+            for allowed in [true, false] {
+                let (server, diag) = (serve(|_| status(500)).await, Arc::default());
+                let mut env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                if !allowed {
+                    env.remote_reads.hosts.clear();
+                }
+                let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                let why = "could not be read (not UTF-8)";
+                assert_eq!(rec(&f, &ext("x.yml")), Some(Err(why.into())));
+                assert_eq!(paths(&server).await.len(), usize::from(allowed));
+                let warned = vec![format!("include {} {why}", label("x.yml"))];
+                assert_eq!(notes_warnings(&diag), (vec![], warned));
+            }
+        }
+
+        /// D676: the copy is read only once GitLab gave no text.
+        #[tokio::test]
+        async fn phase_upstream_copy_read_only_on_failure() {
+            let lib = Checkout::new("up-late", &[("x.yml", "l: 1\n")]);
+            for (code, reads) in [(200, 0), (500, 1)] {
+                let (server, diag) = (serve(move |_| status(code)).await, Arc::default());
+                let env = with_copies(check_env(), vec![lib.copy("lib", HOST, "a/b")]);
+                let fake = FakeModel::new(vec![]).wants(vec![want("x.yml", 0)]);
+                let (ctx, files) = (ctx(&server, &diag), files());
+                let f = run(&fake, &ctx, &env, &files).await;
+                assert!(rec(&f, &ext("x.yml")).is_some_and(|t| t.is_ok()));
+                assert_eq!(ctx.local.reads.get(), reads, "{code}");
             }
         }
 

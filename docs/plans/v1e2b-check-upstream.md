@@ -117,7 +117,7 @@ disjoint (§B.3).
   include's host → `phase_upstream_asks_origin_host_only` red; `route` looks into the copies before the URL entry →
   `phase_upstream_url_entry_unaffected` red. Size ≈ 45.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_ && TT '' && OPT0 · check: `grep -q 'fn phase_upstream_requests_iff_copy_has_file' crates/pin-core/src/run/pass/follow.rs` · depends: T4
-- [ ] V1e2b.T6: The copy is the fallback (D674, D675, D676; VD58, VD76; §F.4). `fall_back`: after the round's requests
+- [x] V1e2b.T6: The copy is the fallback (D674, D675, D676; VD58, VD76; §F.4). `fall_back`: after the round's requests
   have ended, the copy's text, then one line. RED: `phase_upstream_failure_reads_copy` (table: 500, too large, not
   UTF-8, refused connection, 401/403/404 with a token → the copy's text and one warning; 401/403/404 without a
   credential, 301 → the copy's text and one note, no warning; every row one request, and none to the redirect's target),
