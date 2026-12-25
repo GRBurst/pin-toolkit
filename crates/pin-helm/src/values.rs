@@ -299,7 +299,7 @@ impl<'a> Group<'a> {
 
 /// A used field of a map as written: its text for a reference (D154), `None`
 /// for a null.
-fn part_text(text: &str, n: &Node) -> Option<String> {
+pub(crate) fn part_text(text: &str, n: &Node) -> Option<String> {
     match n {
         // empty: the template is on a later line (`digest:\n  {{ .d }}`)
         Node::Scalar(s) if s.templated => Some(unquoted(template_text(text, s).1, s.style))
@@ -313,7 +313,7 @@ fn part_text(text: &str, n: &Node) -> Option<String> {
 }
 
 /// Where a node is: `(line, start byte)`; a tagged node has no position.
-fn position(lines: &LineIndex, n: &Node) -> Option<(usize, usize)> {
+pub(crate) fn position(lines: &LineIndex, n: &Node) -> Option<(usize, usize)> {
     match n {
         Node::Scalar(s) => Some((s.line, s.span.start)),
         Node::Alias { span, .. } => Some((lines.line_of(span.start), span.start)),
@@ -338,7 +338,7 @@ fn field(s: &ScalarRef) -> Field {
 
 /// What the whole scan says about aliases and merge keys (D152).
 #[derive(Default)]
-struct Anchors {
+pub(crate) struct Anchors {
     /// The anchor ids some alias refers to (ids are unique per definition).
     aliased: HashSet<usize>,
     /// The paths (as [`path_hash`]es) of the mappings that have a `<<` key;
@@ -362,7 +362,7 @@ fn path_hash(path: &[PathSeg]) -> u64 {
 }
 
 impl Anchors {
-    fn of(nodes: &[Node]) -> Self {
+    pub(crate) fn of(nodes: &[Node]) -> Self {
         let is_merge = |seg: &PathSeg| matches!(seg, PathSeg::Key(k) if k == "<<");
         let mut a = Self::default();
         // siblings share their parent's path: it is walked once per parent
@@ -389,12 +389,12 @@ impl Anchors {
         a
     }
 
-    fn aliased(&self, anchor: Option<usize>) -> bool {
+    pub(crate) fn aliased(&self, anchor: Option<usize>) -> bool {
         anchor.is_some_and(|a| self.aliased.contains(&a))
     }
 
     /// The map at `path` has a `<<` key.
-    fn merges(&self, path: &[PathSeg]) -> bool {
+    pub(crate) fn merges(&self, path: &[PathSeg]) -> bool {
         self.merges.contains(&path_hash(path))
     }
 }
@@ -693,7 +693,7 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// The text up to the first line break.
-fn first_line(s: &str) -> &str {
+pub(crate) fn first_line(s: &str) -> &str {
     &s[..s.find(['\r', '\n']).unwrap_or(s.len())]
 }
 
@@ -747,7 +747,7 @@ fn string_target(
 }
 
 /// A quoted token without its quotes.
-fn unquoted(token: &str, style: Style) -> &str {
+pub(crate) fn unquoted(token: &str, style: Style) -> &str {
     match style {
         Style::Single | Style::Double => token
             .get(1..token.len().saturating_sub(1))
@@ -760,7 +760,7 @@ fn unquoted(token: &str, style: Style) -> &str {
 /// starts: the token; a plain token (or a masked-empty value, which starts
 /// after the `:`) grows over the `{{…}}` ranges that touch it across blanks
 /// on its line — the parser saw those bytes as blanks.
-fn template_text<'a>(text: &'a str, s: &ScalarRef) -> (usize, &'a str) {
+pub(crate) fn template_text<'a>(text: &'a str, s: &ScalarRef) -> (usize, &'a str) {
     let blank = |c: char| matches!(c, ' ' | '\t');
     let (mut a, mut b) = (s.span.start, s.span.end);
     if s.span.is_empty() {

@@ -1,17 +1,23 @@
 //! `Chart.yaml` and `requirements.yaml`: the dependencies of a chart.
 //! Pure: text in, targets out (no network, no files).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::Path;
 
-use pin_core::helmrepo::RepoUrl;
+use pin_core::edit::trailing_comment;
+use pin_core::helmrepo::{RepoUrl, RepoUrlError};
 use pin_core::oci::ChartRef;
+use pin_core::oci::chart::is_helm_exact;
 use pin_core::plugin::ScanError;
+use pin_core::text::LineIndex;
 use pin_core::ver::semver::Constraint;
-use pin_core::yaml::{self, Node, PathSeg, ScanOpts};
+use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 
-use crate::values::{is_null, parent_of, path_of};
+use crate::values::{
+    Anchors, first_line, is_null, parent_of, part_text, path_of, position, template_text, unquoted,
+};
 
 /// Where a dependency comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +41,15 @@ pub enum DepTarget {
         version: String,
         constraint: Constraint,
     },
+    /// Reported `skipped (<reason>)`, never resolved.
+    Skip {
+        line: usize,
+        start: usize,
+        reference: String,
+        /// The version token as written, empty without one.
+        old: String,
+        reason: Cow<'static, str>,
+    },
 }
 
 /// Helm reads exactly these two names.
@@ -53,69 +68,257 @@ pub fn discover(
         mask_templates: true,
     };
     let nodes = yaml::scan(text, opts)?;
-    let items = Item::of(&nodes);
-    let mut found: Vec<DepTarget> = items.iter().filter_map(|i| target(i, aliases)).collect();
-    found.sort_by_key(|DepTarget::Dep { start, .. }| *start);
+    let file = File {
+        text,
+        lines: LineIndex::new(text),
+        anchors: Anchors::of(&nodes),
+        aliases,
+    };
+    let mut found: Vec<DepTarget> = Item::of(&nodes)
+        .iter()
+        .filter_map(|item| file.target(item))
+        .chain(aliased_items(&nodes).filter_map(|n| file.aliased(n)))
+        .collect();
+    found.sort_by_key(|t| match t {
+        DepTarget::Dep { start, .. } | DepTarget::Skip { start, .. } => *start,
+    });
     Ok(found)
 }
+
+type Reason = Cow<'static, str>;
+
+const LOCAL: &str = "local chart";
+const ALIAS_OR_TAG: &str = "alias or tag";
+const TEMPLATED: &str = "templated";
 
 /// The keys of a dependency this plugin reads.
 const FIELDS: [&str; 3] = ["name", "version", "repository"];
 
-/// One entry of `dependencies`: its [`FIELDS`].
-struct Item<'a>([Option<&'a Node>; FIELDS.len()]);
+/// One entry of `dependencies`.
+struct Item<'a> {
+    path: &'a [PathSeg],
+    /// The last of each of the [`FIELDS`], as Helm takes it.
+    fields: [Option<&'a Node>; FIELDS.len()],
+    /// A field, or the whole list, is written twice.
+    duplicate: bool,
+}
+
+/// The nodes of the first document: Helm reads no other.
+fn first_document(nodes: &[Node]) -> impl Iterator<Item = &Node> {
+    (nodes.iter()).take_while(|n| !matches!(n, Node::Scalar(s) if s.doc > 0))
+}
+
+/// The aliases that stand for an item or for all of them.
+fn aliased_items(nodes: &[Node]) -> impl Iterator<Item = &Node> {
+    first_document(nodes).filter(|n| {
+        matches!(n, Node::Alias { .. })
+            && matches!(path_of(n), [PathSeg::Key(root)] | [PathSeg::Key(root), PathSeg::Index(_)]
+                if root == "dependencies")
+    })
+}
 
 impl<'a> Item<'a> {
-    /// The items of the first document (Helm reads no other).
     fn of(nodes: &'a [Node]) -> Vec<Item<'a>> {
         let mut items: BTreeMap<usize, Item<'a>> = BTreeMap::new();
-        let first = |n: &&Node| !matches!(n, Node::Scalar(s) if s.doc > 0);
-        for n in nodes.iter().take_while(first) {
-            let [PathSeg::Key(root), PathSeg::Index(_), PathSeg::Key(key)] = path_of(n) else {
+        for n in first_document(nodes) {
+            let path = path_of(n);
+            let [PathSeg::Key(root), PathSeg::Index(_), PathSeg::Key(key)] = path else {
                 continue;
             };
             if let ("dependencies", Some(i)) = (root.as_str(), FIELDS.iter().position(|f| f == key))
             {
-                let item = items.entry(parent_of(n)).or_insert(Item([None; 3]));
-                item.0[i] = Some(n);
+                let item = items.entry(parent_of(n)).or_insert(Item {
+                    path: &path[..2],
+                    fields: [None; FIELDS.len()],
+                    duplicate: false,
+                });
+                item.duplicate |= item.fields[i].replace(n).is_some();
             }
         }
-        items.into_values().collect()
+        let mut items: Vec<_> = items.into_values().collect();
+        let mut lists: HashMap<&[PathSeg], usize> = HashMap::new();
+        for item in &items {
+            *lists.entry(item.path).or_default() += 1;
+        }
+        for item in &mut items {
+            item.duplicate |= lists[item.path] > 1;
+        }
+        items
     }
 }
 
-/// The target of one item.
-fn target(item: &Item, aliases: &BTreeMap<String, String>) -> Option<DepTarget> {
-    let [name, version, repository] = item.0.map(|n| match n {
-        Some(Node::Scalar(s)) if !is_null(s) => Some(s),
-        _ => None,
-    });
-    let (name, version, repository) = (name?, version?, repository?);
-    Some(DepTarget::Dep {
-        line: version.line,
-        start: version.span.start,
-        end: version.span.end,
-        name: name.value.clone(),
-        repo: repo(&repository.value, &name.value, aliases)?,
-        version: version.value.clone(),
-        constraint: Constraint::parse(&version.value)?,
-    })
+/// What the whole file tells about its items.
+struct File<'a> {
+    text: &'a str,
+    lines: LineIndex,
+    anchors: Anchors,
+    aliases: &'a BTreeMap<String, String>,
+}
+
+impl File<'_> {
+    /// The row of an alias in place of an item.
+    fn aliased(&self, n: &Node) -> Option<DepTarget> {
+        let (line, start) = position(&self.lines, n)?;
+        let written = self.token(n);
+        Some(DepTarget::Skip {
+            line,
+            start,
+            reference: written.to_string(),
+            old: written.to_string(),
+            reason: ALIAS_OR_TAG.into(),
+        })
+    }
+
+    /// The target of one item; `None` when it has no position to report at.
+    fn target(&self, item: &Item) -> Option<DepTarget> {
+        let [name, version, repository] = item.fields;
+        let (line, start) = [version, name, repository]
+            .into_iter()
+            .flatten()
+            .find_map(|n| position(&self.lines, n))?;
+        let part = |n: Option<&Node>| n.and_then(|n| part_text(self.text, n)).unwrap_or_default();
+        let name = part(name);
+        let repo = match repository {
+            None => Err(LOCAL.into()),
+            Some(Node::Scalar(s)) if s.templated => Err(TEMPLATED.into()),
+            Some(Node::Scalar(s)) if is_null(s) => Err(LOCAL.into()),
+            Some(Node::Scalar(s)) => repo(&s.value, &name, self.aliases),
+            Some(_) => Err(ALIAS_OR_TAG.into()),
+        };
+        let reference = reference(repo.as_ref().ok(), &name, &part(version));
+        let old = version.map_or("", |n| first_line(self.token(n)));
+        let dep = self.dep(item, name, repo);
+        Some(dep.unwrap_or_else(|reason| DepTarget::Skip {
+            line,
+            start,
+            reference,
+            old: old.to_string(),
+            reason,
+        }))
+    }
+
+    /// A node as written.
+    fn token<'n>(&'n self, n: &'n Node) -> &'n str {
+        match n {
+            Node::Scalar(s) if s.templated => template_text(self.text, s).1,
+            Node::Scalar(ScalarRef { span, .. }) | Node::Alias { span, .. } => {
+                &self.text[span.clone()]
+            }
+            Node::Tagged { tag, .. } => tag,
+        }
+    }
+
+    /// The dependency, or why it is skipped.
+    fn dep(
+        &self,
+        item: &Item,
+        name: String,
+        repo: Result<Repo, Reason>,
+    ) -> Result<DepTarget, Reason> {
+        let used = || item.fields.iter().flatten();
+        if self.anchors.merges(item.path) {
+            return Err("merge key".into());
+        }
+        if item.duplicate {
+            return Err("duplicate key".into());
+        }
+        if used().any(|n| matches!(n, Node::Scalar(s) if s.templated)) {
+            return Err(TEMPLATED.into());
+        }
+        if used().any(|n| !matches!(n, Node::Scalar(_))) {
+            return Err(ALIAS_OR_TAG.into());
+        }
+        if name.is_empty() {
+            return Err("no name".into());
+        }
+        let version = match item.fields[1] {
+            Some(Node::Scalar(s)) if !is_null(s) => s,
+            _ => return Err("no version".into()),
+        };
+        if version.anchor.is_some() || self.anchors.aliased(version.parent_anchor) {
+            return Err("anchored value".into());
+        }
+        let token = &self.text[version.span.clone()];
+        let value = version.value.as_str();
+        if version.style == Style::Block || unquoted(token, version.style) != value {
+            return Err("escaped or multi-line version".into());
+        }
+        if version.style == Style::Plain
+            && yaml::is_number(value)
+            && !yaml::number_keeps_text(value)
+        {
+            return Err("unquoted number; quote the version".into());
+        }
+        let repo = repo?;
+        let constraint = Constraint::parse(value).ok_or("unparseable version")?;
+        let (line, end) = (version.line, version.span.end);
+        if !is_exact(&repo, &constraint)
+            && trailing_comment(self.text, &self.lines, line, end, value).is_none()
+        {
+            let lost = format!("existing comment; pinning would lose constraint {value}");
+            return Err(lost.into());
+        }
+        Ok(DepTarget::Dep {
+            line,
+            start: version.span.start,
+            end,
+            name,
+            repo,
+            version: value.to_string(),
+            constraint,
+        })
+    }
+}
+
+/// Helm takes this version without looking for others (D728).
+pub(crate) fn is_exact(repo: &Repo, c: &Constraint) -> bool {
+    c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(c.as_str())
+}
+
+/// `{repo}/{name}:{version}`, or `{name}:{version}` when the written
+/// repository was not accepted: it is never shown (D737).
+fn reference(repo: Option<&Repo>, name: &str, version: &str) -> String {
+    let chart = match repo {
+        Some(Repo::Oci(c)) => c.canonical(None),
+        Some(Repo::Index(url)) if name.is_empty() => url.to_string(),
+        Some(Repo::Index(url)) => format!("{url}/{name}"),
+        None => name.to_string(),
+    };
+    match (chart.as_str(), version) {
+        (_, "") => chart,
+        ("", _) => version.to_string(),
+        _ => format!("{chart}:{version}"),
+    }
 }
 
 /// The repository `written` for the chart `name`: a URL, `oci://`, or one of
 /// the `aliases` as `@alias` or `alias:alias`.
-fn repo(written: &str, name: &str, aliases: &BTreeMap<String, String>) -> Option<Repo> {
+fn repo(written: &str, name: &str, aliases: &BTreeMap<String, String>) -> Result<Repo, Reason> {
     let alias = (written.strip_prefix('@')).or_else(|| written.strip_prefix("alias:"));
     let url = match alias {
-        Some(a) => aliases.get(a)?,
+        Some(a) => aliases.get(a).ok_or("unknown alias")?,
         None => written,
     };
-    if url.starts_with("oci://") {
-        return ChartRef::parse(&format!("{url}/{name}"))
-            .ok()
-            .map(Repo::Oci);
+    match RepoUrl::parse(url) {
+        Ok(url) => Ok(Repo::Index(url)),
+        Err(_) if url.starts_with("file://") => Err(LOCAL.into()),
+        Err(RepoUrlError::Unsupported) if url.starts_with("oci://") => oci(url, name),
+        Err(e) => Err(e.to_string().into()),
     }
-    RepoUrl::parse(url).ok().map(Repo::Index)
+}
+
+/// The chart `name` under the `oci://` URL `url`.
+fn oci(url: &str, name: &str) -> Result<Repo, Reason> {
+    let chart = |name: &str| {
+        let c = ChartRef::parse(&format!("{url}/{name}")).ok()?;
+        (c.tag.is_none() && c.digest.is_none()).then_some(c)
+    };
+    match chart(name) {
+        Some(c) => Ok(Repo::Oci(c)),
+        // the name is at fault when another one would do
+        None if chart("x").is_some() => Err("unparseable reference".into()),
+        None => Err(RepoUrlError::Unsupported.to_string().into()),
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +354,7 @@ mod tests {
                     };
                     (line, &text[start..end], name, repo, version)
                 }
+                DepTarget::Skip { .. } => panic!("{text:?}: {t:?}"),
             })
             .collect()
     }
@@ -213,6 +417,173 @@ mod tests {
         let two = format!("dependencies:\n{item}---\ndependencies:\n{item}{item}");
         assert_eq!(deps(&two), [redis(2, "~1.2", "~1.2")]);
         assert!(discover("dependencies: [\n", &aliases()).is_err());
+    }
+
+    const RANGE_IN_URL: &str = "https://r/x/redis:~1.2";
+
+    /// The items that are skipped: `(item, line in the item, reference, old,
+    /// reason)`.
+    #[rustfmt::skip]
+    const SKIPPED: &[(&str, usize, &str, &str, &str)] = &[
+        // the repository
+        ("name: redis\nversion: ~1.2\n", 1, "redis:~1.2", "~1.2", "local chart"),
+        ("name: redis\nversion: ~1.2\nrepository:\n", 1, "redis:~1.2", "~1.2", "local chart"),
+        ("name: redis\nversion: ~1.2\nrepository: \"\"\n", 1, "redis:~1.2", "~1.2", "local chart"),
+        ("name: redis\nversion: 1.2.7\nrepository: file://../redis\n", 1, "redis:1.2.7", "1.2.7", "local chart"),
+        ("name: redis\nversion: ~1.2\nrepository: git+https://h/x\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: s3://h/x\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: https://h/x?a=b\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: https://h/x#a\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: oci://h.example/p/\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: oci://h.example/p:1\n", 1, "redis:~1.2", "~1.2", "unsupported repository URL"),
+        ("name: redis\nversion: ~1.2\nrepository: \"@x\"\n", 1, "redis:~1.2", "~1.2", "unknown alias"),
+        ("name: redis\nversion: ~1.2\nrepository: alias:x\n", 1, "redis:~1.2", "~1.2", "unknown alias"),
+        ("name: redis\nversion: ~1.2\nrepository: https://u:p@h/x\n", 1, "redis:~1.2", "~1.2", "repository URL must not contain credentials"),
+        ("name: redis\nversion: ~1.2\nrepository: oci://u:p@h.example/x\n", 1, "redis:~1.2", "~1.2", "repository URL must not contain credentials"),
+        // a missing key
+        ("name: redis\nrepository: https://r/x\n", 0, "https://r/x/redis", "", "no version"),
+        ("name: redis\nversion: \"\"\nrepository: https://r/x\n", 1, "https://r/x/redis", "\"\"", "no version"),
+        ("name: redis\nversion:\nrepository: https://r/x\n", 1, "https://r/x/redis", "", "no version"),
+        ("version: ~1.2\nrepository: https://r/x\n", 0, "https://r/x:~1.2", "~1.2", "no name"),
+        ("repository: https://r/x\nname: ~\nversion: ~1.2\n", 2, "https://r/x:~1.2", "~1.2", "no name"),
+        ("version: ~1.2\n", 0, "~1.2", "~1.2", "no name"),
+        // templates, anchors, merge keys
+        ("name: redis\nversion: {{ .v }}\nrepository: https://r/x\n", 1, "https://r/x/redis:{{ .v }}", "{{ .v }}", "templated"),
+        ("name: redis\nversion: \"{{ .v }}\"\nrepository: https://r/x\n", 1, "https://r/x/redis:{{ .v }}", "\"{{ .v }}\"", "templated"),
+        ("name: \"{{ .n }}\"\nversion: ~1.2\nrepository: https://r/x\n", 1, "https://r/x/{{ .n }}:~1.2", "~1.2", "templated"),
+        ("name: redis\nversion: ~1.2\nrepository: https://r/{{ .x }}\n", 1, "redis:~1.2", "~1.2", "templated"),
+        ("name: redis\nversion: &v ~1.2\nrepository: https://r/x\n", 1, RANGE_IN_URL, "~1.2", "anchored value"),
+        ("name: redis\nversion: *a\nrepository: https://r/x\n", 1, "https://r/x/redis:*a", "*a", "alias or tag"),
+        ("name: redis\nversion: !x ~1.2\nrepository: https://r/x\n", 0, "https://r/x/redis:!x", "!x", "alias or tag"),
+        ("name: redis\nversion: ~1.2\nrepository: *a\n", 1, "redis:~1.2", "~1.2", "alias or tag"),
+        ("<<: *m\nname: redis\nversion: ~1.2\nrepository: https://r/x\n", 2, RANGE_IN_URL, "~1.2", "merge key"),
+        ("<<: {version: ~1.2}\nname: redis\nrepository: https://r/x\n", 1, "https://r/x/redis", "", "merge key"),
+        // a key twice: Helm takes the last one
+        ("name: redis\nversion: ~1.2\nversion: ~1.3\nrepository: https://r/x\n", 2, "https://r/x/redis:~1.3", "~1.3", "duplicate key"),
+        ("name: redis\nversion: ~1.2\nrepository: https://r/x\nrepository: https://r/y\n", 1, "https://r/y/redis:~1.2", "~1.2", "duplicate key"),
+        // the token is not the value
+        ("name: redis\nversion: \"~1.2\\nevil: x\"\nrepository: https://r/x\n", 1, RANGE_IN_URL, "\"~1.2\\nevil: x\"", "escaped or multi-line version"),
+        ("name: redis\nversion: \"\\x7e1.2\"\nrepository: https://r/x\n", 1, RANGE_IN_URL, "\"\\x7e1.2\"", "escaped or multi-line version"),
+        ("name: redis\nversion: \">=1\n  <2\"\nrepository: https://r/x\n", 1, "https://r/x/redis:>=1 <2", "\">=1", "escaped or multi-line version"),
+        ("name: redis\nversion: ^1\n  <2\nrepository: https://r/x\n", 1, "https://r/x/redis:^1 <2", "^1", "escaped or multi-line version"),
+        ("name: redis\nversion: |-\n  ~1.2\nrepository: https://r/x\n", 2, RANGE_IN_URL, "~1.2", "escaped or multi-line version"),
+        // Helm gets another text than the written one
+        ("name: redis\nversion: 1.0\nrepository: https://r/x\n", 1, "https://r/x/redis:1.0", "1.0", "unquoted number; quote the version"),
+        ("name: redis\nversion: 1.10\nrepository: https://r/x\n", 1, "https://r/x/redis:1.10", "1.10", "unquoted number; quote the version"),
+        ("name: redis\nversion: 010\nrepository: https://r/x\n", 1, "https://r/x/redis:010", "010", "unquoted number; quote the version"),
+        ("name: redis\nversion: 1e3\nrepository: https://r/x\n", 1, "https://r/x/redis:1e3", "1e3", "unquoted number; quote the version"),
+        ("name: redis\nversion: 1.10\nrepository: oci://h.example/p\n", 1, "oci://h.example/p/redis:1.10", "1.10", "unquoted number; quote the version"),
+        // the version
+        ("name: redis\nversion: foo\nrepository: https://r/x\n", 1, "https://r/x/redis:foo", "foo", "unparseable version"),
+        ("name: redis\nversion: 0x10\nrepository: https://r/x\n", 1, "https://r/x/redis:0x10", "0x10", "unparseable version"),
+        ("name: redis\nversion: ~1.2 # note\nrepository: https://r/x\n", 1, RANGE_IN_URL, "~1.2", "existing comment; pinning would lose constraint ~1.2"),
+        ("name: redis\nversion: \"~1.2\" # ~1.2\nrepository: https://r/x\n", 1, RANGE_IN_URL, "\"~1.2\"", "existing comment; pinning would lose constraint ~1.2"),
+        // the chart reference
+        ("name: \"app:1.0\"\nversion: ~1.2\nrepository: oci://h.example/p\n", 1, "app:1.0:~1.2", "~1.2", "unparseable reference"),
+        ("name: App\nversion: 1.2.7\nrepository: oci://h.example/p\n", 1, "App:1.2.7", "1.2.7", "unparseable reference"),
+    ];
+
+    /// The lines before the first item in [`chart`].
+    const HEAD: usize = 3;
+
+    /// A Chart.yaml with one dependency.
+    fn chart(item: &str) -> String {
+        let item = item.trim_end().replace('\n', "\n  ");
+        format!("a: &a x\nm: &m {{alias: y}}\ndependencies:\n- {item}\n")
+    }
+
+    #[test]
+    fn deps_skip_table() {
+        for (item, item_line, reference, old, reason) in SKIPPED {
+            let text = chart(item);
+            let found = found(&text);
+            let [
+                DepTarget::Skip {
+                    line,
+                    start,
+                    reference: r,
+                    old: o,
+                    reason: why,
+                },
+            ] = &found[..]
+            else {
+                panic!("{item:?}: {found:?}")
+            };
+            assert_eq!(
+                (r.as_str(), o.as_str(), &**why),
+                (*reference, *old, *reason),
+                "{item:?}"
+            );
+            assert_eq!(*line, HEAD + item_line, "{item:?}");
+            assert_eq!(text[..*start].matches('\n').count(), *line, "{item:?}");
+        }
+        // an alias instead of an item, or of all of them
+        for (text, line) in [
+            ("x: &x 1\ndependencies:\n- *x\n", 2),
+            ("x: &x 1\ndependencies: *x\n", 1),
+        ] {
+            let found = found(text);
+            assert!(
+                matches!(&found[..], [DepTarget::Skip { line: l, reference, old, reason, .. }]
+                    if *l == line && reference == "*x" && old == "*x" && reason == "alias or tag"),
+                "{found:?}"
+            );
+        }
+        // an item that another place sees, and `dependencies` twice
+        let item = "- name: redis\n  version: ~1.2\n  repository: https://r/x\n";
+        let seen = format!("dependencies:\n{}x: *d\n", item.replace("- ", "- &d\n  "));
+        let twice = format!("dependencies:\n{item}dependencies:\n{item}");
+        for (text, reasons) in [
+            (seen, &["anchored value"][..]),
+            (twice, &["duplicate key"; 2][..]),
+        ] {
+            let found = found(&text);
+            let why: Vec<_> = (found.iter())
+                .map(|t| match t {
+                    DepTarget::Skip { reason, .. } => &**reason,
+                    DepTarget::Dep { .. } => "none",
+                })
+                .collect();
+            assert_eq!(why, reasons, "{text:?}");
+        }
+        // an exact version keeps its comment
+        for version in ["1.2.7 # note", "\"=1.2.7\" # a # b", "v1.2.7 # ~1.2"] {
+            let text = chart(&format!(
+                "name: redis\nversion: {version}\nrepository: https://r/x\n"
+            ));
+            assert_eq!(deps(&text).len(), 1, "{version}");
+        }
+        let oci = chart("name: redis\nversion: 1.2 # note\nrepository: oci://h.example/p\n");
+        assert_eq!(deps(&oci).len(), 1);
+    }
+
+    /// D737: a repository that is not accepted is never shown.
+    #[test]
+    fn skips_never_echo_credentials() {
+        let good = "name: redis\nversion: 1.2.7\nrepository: https://r/x\n";
+        let items = SKIPPED.iter().map(|r| r.0).chain([good]);
+        let mut seen = 0;
+        for item in items.filter(|i| i.contains("repository: ")) {
+            for url in [
+                "https://u:s3cr3t@h/x",
+                "https://h/x?token=s3cr3t",
+                "https://h/x#s3cr3t",
+                "git+https://u:s3cr3t@h/x",
+                "oci://u:s3cr3t@h/x",
+                "u:s3cr3t@h",
+            ] {
+                let (before, after) = item.split_once("repository: ").unwrap();
+                let rest = after.split_once('\n').map_or("", |(_, rest)| rest);
+                let text = chart(&format!("{before}repository: {url}\n{rest}"));
+                assert!(text.contains("s3cr3t"));
+                for t in found(&text) {
+                    assert!(matches!(t, DepTarget::Skip { .. }), "{text:?}: {t:?}");
+                    assert!(!format!("{t:?}").contains("s3cr3t"), "{text:?}: {t:?}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 200, "{seen}");
     }
 
     #[test]
