@@ -48,7 +48,7 @@ step "clippy (workspace, all features)" clippy \
   cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # pin-core feature matrix.
-for f in "" "oci" "gitlab" "yaml" "oci,gitlab,test-support"; do
+for f in "" "oci" "gitlab" "yaml" "helm-repo" "oci,gitlab,test-support"; do
   step "clippy pin-core [${f:-no features}]" "core-${f//,/-}" \
     cargo clippy --locked -p pin-core --no-default-features ${f:+--features "$f"} --all-targets -- -D warnings
 done

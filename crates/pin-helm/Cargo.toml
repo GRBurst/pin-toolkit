@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-pin-core = { workspace = true, features = ["oci", "yaml"] }
+pin-core = { workspace = true, features = ["oci", "yaml", "helm-repo"] }
 
 [dev-dependencies]
 pin-core = { workspace = true, features = ["test-support"] }

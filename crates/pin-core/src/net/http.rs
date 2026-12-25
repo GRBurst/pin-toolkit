@@ -242,6 +242,8 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
         .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
         .referer(false)
         .redirect(redirect)
+        // D723: the `gzip` feature is for the helm repository client only.
+        .no_gzip()
         .build()
         .map_err(|e| format!("http client: {e}"))
 }

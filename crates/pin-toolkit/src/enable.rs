@@ -1,7 +1,7 @@
 //! Which plugins run, with which kinds, ignore patterns and file globs
 //! (spec §6.5, §6.6, §8.2/O1; T-D11, T-D28).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use globset::{ErrorKind, Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -173,6 +173,7 @@ pub fn selection(eff: &Effective, p: &dyn DynPlugin) -> Selection {
             .unwrap_or(defaults::HELM_VALUES_TAG_DIGEST),
         // D349: the plugin's effective `strict-resolution`.
         strict: eff.strict_resolution_of(p.id()),
+        aliases: BTreeMap::new(),
     }
 }
 

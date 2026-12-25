@@ -10,6 +10,9 @@ default = []
 oci = ["dep:reqwest", "dep:sha2", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 gitlab = ["dep:reqwest", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 yaml = ["dep:saphyr-parser"]
+# The classic Helm repository client (M8b); gzip is for that client only
+# (D722, D723: every other client says `no_gzip`).
+helm-repo = ["oci", "yaml", "reqwest/gzip"]
 # Test hooks (base-URL overrides; raw registry/GitLab clients, preset Ctx
 # resolvers, process-env ResolverEnv); enabled only by dev-dependencies (D38).
 test-support = []

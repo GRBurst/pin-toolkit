@@ -4,6 +4,8 @@ pub mod edit;
 pub mod files;
 pub mod follow;
 pub mod git;
+#[cfg(feature = "helm-repo")]
+pub mod helmrepo;
 // D38 (review M3): the raw GitLab client only under `test-support`.
 #[cfg(all(feature = "gitlab", feature = "test-support"))]
 #[doc(hidden)]

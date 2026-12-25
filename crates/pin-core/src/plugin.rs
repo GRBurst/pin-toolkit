@@ -4,7 +4,7 @@
 //! report.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -238,6 +238,8 @@ pub struct Selection {
     /// `strict-resolution` for this plugin (D349): the model's strict half,
     /// e.g. a no-match include glob is an error (D348); `From<KindSet>`: true.
     pub strict: bool,
+    /// helm's repository aliases (`@name`, `alias:name`): name -> URL.
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl From<KindSet> for Selection {
@@ -250,6 +252,7 @@ impl From<KindSet> for Selection {
             image_paths: ImagePaths::default(),
             tag_digest: true,
             strict: true,
+            aliases: BTreeMap::new(),
         }
     }
 }
@@ -668,6 +671,12 @@ mod tests {
         assert_eq!(a.display, "/a/b.yml");
         let b = Source::shown(Path::new("/a/b.yml"), "b.yml", "x");
         assert_eq!(b.display, "b.yml");
+    }
+
+    /// M8b: no plugin sees an alias unless the config gives it one.
+    #[test]
+    fn selection_has_no_aliases_by_default() {
+        assert!(Selection::from(KindSet::default()).aliases.is_empty());
     }
 
     /// D143: `tag_digest` is on unless a plugin's options turn it off.

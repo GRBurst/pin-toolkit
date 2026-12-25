@@ -625,6 +625,20 @@ fn mib_bytes(mib: u32) -> usize {
     (mib as usize).saturating_mul(1024 * 1024)
 }
 
+/// The login of a `[hosts]` helm-repo binding.
+#[derive(Clone)]
+pub struct BasicAuth {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for BasicAuth {
+    /// Neither value: debug output must not show a secret (D125).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BasicAuth(..)")
+    }
+}
+
 /// What resolvers are built from: read once per run, from the env map the
 /// front-end passes (no process-env reads below the binary edge).
 #[derive(Debug, Clone, Default)]
@@ -643,6 +657,9 @@ pub struct ResolverEnv {
     pub tls: crate::net::tls::TlsEnv,
     /// Resource caps of the clients (`[limits]`); the front-end sets them.
     pub limits: Limits,
+    /// `[hosts]` helm-repo bindings by `host_key`; `None`: a variable is
+    /// unset or empty.
+    pub helm_repos: BTreeMap<String, Option<BasicAuth>>,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -668,6 +685,7 @@ impl ResolverEnv {
             net: crate::net::NetConfig::default(),
             tls: crate::net::tls::TlsEnv::from_vars(vars),
             limits: Limits::default(),
+            helm_repos: BTreeMap::new(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
