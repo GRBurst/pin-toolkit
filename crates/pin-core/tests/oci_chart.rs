@@ -840,7 +840,12 @@ async fn range_tag_list_error_is_prefixed() {
 #[tokio::test]
 async fn range_ignores_non_semver_tags() {
     let s = MockServer::start().await;
-    mount_repo(&s, "app", &["1.0.0", "v1.9.0", "1.5", "latest", "1.3.0-rc.1"]).await;
+    mount_repo(
+        &s,
+        "app",
+        &["1.0.0", "v1.9.0", "1.5", "latest", "1.3.0-rc.1"],
+    )
+    .await;
     let got = decide_range(&s, "app", "^1").await;
     assert_eq!(got, picked("1.0.0", d("app", "1.0.0")));
 }

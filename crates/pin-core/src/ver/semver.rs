@@ -305,8 +305,7 @@ impl Cmp {
         if !self.dirty {
             return v.precedence(con).is_le();
         }
-        v.major < con.major
-            || (v.major == con.major && (v.minor <= con.minor || self.minor_dirty))
+        v.major < con.major || (v.major == con.major && (v.minor <= con.minor || self.minor_dirty))
     }
 
     fn tilde(&self, v: &Version) -> bool {
@@ -840,8 +839,16 @@ mod tests {
         (">= 1.0.0  <= 2.0.0-beta", "3.0.0", false),
         (">= 1.0.0  <= 2.0.0-beta || > 3", "1.0.1-beta", true),
         (">= 1.0.0  <= 2.0.0-beta || > 3", "3.0.1-beta", false),
-        (">= 1.0.0  <= 2.0.0-beta != 1.0.1 || > 3", "1.0.1-beta", true),
-        (">= 1.0.0  <= 2.0.0-beta != 1.0.1-beta || > 3", "1.0.1-beta", false),
+        (
+            ">= 1.0.0  <= 2.0.0-beta != 1.0.1 || > 3",
+            "1.0.1-beta",
+            true,
+        ),
+        (
+            ">= 1.0.0  <= 2.0.0-beta != 1.0.1-beta || > 3",
+            "1.0.1-beta",
+            false,
+        ),
         (">= 1.0.0-0  <= 2.0.0", "1.0.1-beta", true),
         ("1.1 - 2", "1.1.1", true),
         ("1.5.0 - 4.5", "3.7.0", true),
@@ -1096,14 +1103,7 @@ mod tests {
 
     #[test]
     fn pick_update_table() {
-        let vs = undated(&[
-            "2.0.0",
-            "1.2.7",
-            "1.0.0",
-            "1.9.0",
-            "1.2.5",
-            "1.3.0-rc.1",
-        ]);
+        let vs = undated(&["2.0.0", "1.2.7", "1.0.0", "1.9.0", "1.2.5", "1.3.0-rc.1"]);
         // (current, recorded range, --update-major, the pick)
         let rows = [
             ("1.2.5", Some("~1.2"), false, Some("1.2.7")),
@@ -1120,7 +1120,12 @@ mod tests {
             ("1.3.0", Some("~1.2"), false, Some("1.9.0")),
             // the recorded range decides about majors and prereleases
             ("1.2.5", Some("^1.2 || ^2"), false, Some("2.0.0")),
-            ("1.2.5", Some(">=1.0.0-0 <1.4.0-0"), false, Some("1.3.0-rc.1")),
+            (
+                "1.2.5",
+                Some(">=1.0.0-0 <1.4.0-0"),
+                false,
+                Some("1.3.0-rc.1"),
+            ),
             // from a prerelease to a stable one
             ("1.3.0-rc.1", None, false, Some("1.9.0")),
         ];
