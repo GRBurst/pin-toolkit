@@ -273,7 +273,7 @@ pub struct Finding {
     pub reason_class: Option<ReasonClass>,
     /// Empty unless pinned/updated.
     pub edits: Vec<Splice>,
-    /// E.g. `helm dependency update charts/app` (M8b; dropped by `pin_file`).
+    /// E.g. `helm dependency update charts/app`.
     pub follow_up: Option<String>,
     /// How `reason` reaches a human (M4b-3 moved-tag notices).
     pub notice: Notice,

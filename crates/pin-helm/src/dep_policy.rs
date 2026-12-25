@@ -2,6 +2,7 @@
 //! version Helm would take.
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use pin_core::edit::{Splice, requote, trailing_comment};
 use pin_core::oci::chart::chart_versions;
@@ -58,7 +59,26 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &DepTarget) -> Findi
     f.edits = vec![Splice::replace(dep.start, dep.end, token.clone())];
     f.edits.extend(comment);
     f.new = Some(token);
+    f.follow_up = Some(follow_up(&src.display));
     f
+}
+
+/// The command that brings `Chart.lock` in line with the edited file
+/// `display`. People paste it, so the directory is quoted for the shell
+/// (D745).
+fn follow_up(display: &str) -> String {
+    let dir = Path::new(display).parent().and_then(Path::to_str);
+    let dir = match dir.unwrap_or_default() {
+        "" => ".".to_string(),
+        option if option.starts_with('-') => format!("./{option}"),
+        dir => dir.to_string(),
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._/@+-".contains(c);
+    let dir = match dir.chars().all(plain) {
+        true => dir,
+        false => format!("'{}'", dir.replace('\'', r"'\''")),
+    };
+    format!("helm dependency update {dir}")
 }
 
 fn error(text: impl Into<Cow<'static, str>>) -> Skip {

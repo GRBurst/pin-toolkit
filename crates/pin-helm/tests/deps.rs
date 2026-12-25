@@ -9,8 +9,8 @@ use pin_core::edit::{Splice, apply};
 use pin_core::oci::RegistryClient;
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
 use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
-use pin_core::report::{ReasonClass, Status};
-use pin_core::run::{AgePolicy, BasicAuth, Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::report::{ReasonClass, Report, Status};
+use pin_core::run::{AgePolicy, BasicAuth, Ctx, ResolverEnv, RunOptions, UpdatePolicy, pin_file};
 use pin_core::ver::semver::Constraint;
 use pin_helm::{CHART_DEPENDENCY, Helm, KINDS};
 use wiremock::matchers::path;
@@ -501,6 +501,82 @@ async fn update_age_table() {
                 assert!(f.edits.is_empty(), "{f:?}");
             }
         }
+    }
+}
+
+/// The follow-up of each finding of `text`, shown as `display`.
+async fn follow_ups(repo: &Repo, display: &str, text: &str) -> Vec<Option<String>> {
+    let (ctx, sel) = (repo.ctx(update()), selection());
+    let found = Helm.plan_shown(&ctx, Path::new("Chart.yaml"), display, text, &sel, 4);
+    let found = found.await.expect("it parses");
+    found.into_iter().map(|f| f.follow_up).collect()
+}
+
+/// Helm rejects a `Chart.lock` that is older than the dependencies.
+#[tokio::test]
+async fn follow_up_names_the_chart_directory() {
+    let repo = Repo::start().await;
+    let with = |versions: &[&str]| {
+        let items = versions.iter().map(|v| redis(v));
+        let items: String = items.map(|t| t.replace("dependencies:\n", "")).collect();
+        format!("dependencies:\n{items}")
+    };
+    for (display, want) in [
+        ("charts/app/Chart.yaml", "helm dependency update charts/app"),
+        ("Chart.yaml", "helm dependency update ."),
+        ("./Chart.yaml", "helm dependency update ."),
+        ("/c/requirements.yaml", "helm dependency update /c"),
+        ("/Chart.yaml", "helm dependency update /"),
+    ] {
+        // pinned, updated, current, unresolved, skipped
+        let text = with(&["~1.2", "1.2.5", "1.9.0", "~9", "foo"]);
+        let want = Some(want.to_string());
+        assert_eq!(
+            follow_ups(&repo, display, &text).await,
+            [want.clone(), want, None, None, None],
+            "{display}"
+        );
+    }
+
+    // one line for the file
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("deps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Chart.yaml");
+    std::fs::write(&file, with(&["~1.2", "^1"])).unwrap();
+    let options = RunOptions {
+        dry_run: false,
+        check: false,
+        concurrency: 4,
+    };
+    let (ctx, sel) = (repo.ctx(UpdatePolicy::for_tests()), selection());
+    let rows = pin_file(&Helm, &ctx, &file, "a/Chart.yaml", &sel, &options).await;
+    let after = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(after, with(&["1.2.7  # ~1.2", "1.9.0  # ^1"]));
+    let report = Report::assemble(rows.unwrap(), &["helm"], Vec::new());
+    assert_eq!(report.follow_ups, ["helm dependency update a"]);
+}
+
+/// The names of directories are not trusted, and people paste the command.
+#[tokio::test]
+async fn follow_up_quotes_the_directory() {
+    let repo = Repo::start().await;
+    for (dir, quoted) in [
+        ("a.b_c/@d+e-f", "a.b_c/@d+e-f"),
+        ("a b", "'a b'"),
+        ("x;rm -rf ~", "'x;rm -rf ~'"),
+        ("it's", r"'it'\''s'"),
+        ("$(id)", "'$(id)'"),
+        ("a\nb", "'a\nb'"),
+        ("~", "'~'"),
+        ("ä", "'ä'"),
+        ("-x", "./-x"),
+        ("-x y", "'./-x y'"),
+        ("a/-x", "a/-x"),
+    ] {
+        let found = follow_ups(&repo, &format!("{dir}/Chart.yaml"), &redis("~1.2")).await;
+        let want = format!("helm dependency update {quoted}");
+        assert_eq!(found, [Some(want)], "{dir}");
     }
 }
 
