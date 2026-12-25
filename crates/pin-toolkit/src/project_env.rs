@@ -41,6 +41,7 @@ pub(crate) fn build(
         follow: eff.follow,
         api_includes: eff.api_includes,
         api_sources: eff.api_sources,
+        check_upstream: false, // build-up: V1e2b.T12
         sources: core_sources(&eff.sources),
         local,
         group_dirs: group_dirs.to_vec(),

@@ -58,7 +58,7 @@ Acceptance:
   (§A.3 last grep); one that §A.2 lacks joins T10's or T11's permitted changes. Confirm that 2a's T38 to T40 are closed
   and that security review 5's L1 is fixed on `main` (§R). Free disk. No production code.
   files: docs/plans/v1e2b-check-upstream.md · verify: GATE · check: `grep -q '^A.2 verified at BA (' docs/plans/v1e2b-check-upstream.md` · depends: —
-- [ ] V1e2b.T1: Vocabulary and stubs (D670, D672, D673; §F.1). `plugin.rs`: `ProjectEnv.check_upstream: bool` (default
+- [x] V1e2b.T1: Vocabulary and stubs (D670, D672, D673; §F.1). `plugin.rs`: `ProjectEnv.check_upstream: bool` (default
   `false`). `follow.rs`: `enum Upstream { Local, Ask(Admitted), Refused(String) }` (pub(crate)), `upstream(env, a, l) ->
   Upstream` as a typed wrong stub (`Local`), `Sources::found(project, in_followed_file) -> Option<(Slot, &SourceEntry)>`
   for real with `entry` = `found` without the slot. `project_env.rs` `build`: `check_upstream: false` (build-up; T12

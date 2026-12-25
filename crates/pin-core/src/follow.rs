@@ -113,14 +113,23 @@ impl Sources {
         .get_or_insert(e);
     }
 
-    /// The entry for a want of `project`; `in_followed_file` sees only the
-    /// trusted slot (row 73).
-    pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry> {
+    /// The entry for a want of `project`, and its slot; `in_followed_file`
+    /// sees only the trusted one (row 73).
+    pub(crate) fn found(
+        &self,
+        project: &str,
+        in_followed_file: bool,
+    ) -> Option<(Slot, &SourceEntry)> {
         let key = ProjectPath::parse(project)?.as_str().to_ascii_lowercase();
         let (repo, trusted) = self.0.get(&key)?;
-        repo.as_ref()
-            .filter(|_| !in_followed_file)
-            .or(trusted.as_ref())
+        let repo = repo.as_ref().filter(|_| !in_followed_file);
+        repo.map(|e| (Slot::Repo, e))
+            .or(trusted.as_ref().map(|e| (Slot::Trusted, e)))
+    }
+
+    /// [`Sources::found`] without the slot.
+    pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry> {
+        self.found(project, in_followed_file).map(|(_, e)| e)
     }
 }
 
@@ -686,6 +695,26 @@ impl Routed {
     }
 }
 
+/// Whether GitLab is asked before the local copy that has a file is read
+/// (VD58).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // build-up: V1e2b.T3
+pub(crate) enum Upstream {
+    /// No: the switch is off, or the ref is a tag of the copy or a commit id.
+    Local,
+    /// Yes, for the copy's own address.
+    Ask(Admitted),
+    /// It may not be asked: why.
+    Refused(String),
+}
+
+/// The check of `check-upstream` for the file `l` that a copy has at the
+/// address `a` ([`Admitted::local`]), whose host is the copy's origin (VD59).
+#[allow(dead_code)] // build-up: V1e2b.T5
+pub(crate) fn upstream(_env: &ProjectEnv, _a: &Admitted, _l: &Located) -> Upstream {
+    Upstream::Local // build-up: V1e2b.T3
+}
+
 /// `key` (a `host_key` form) is the primary or in `gitlab_hosts` (D99,
 /// D512).
 fn in_resolve_set(env: &ProjectEnv, key: &str) -> bool {
@@ -1133,6 +1162,22 @@ mod tests {
         let s = sources_of(Some(&repo_entry()), Some(&trusted_entry()));
         assert_eq!(s.entry("A/B", false), Some(&repo_entry()));
         assert_eq!(s.entry("A/B", true), Some(&trusted_entry()));
+    }
+
+    /// D682: an entry comes with the slot it is in, over every slot subset and
+    /// both flags.
+    #[test]
+    fn sources_found_names_slot() {
+        let (r, t) = (repo_entry(), trusted_entry());
+        for repo in [None, Some(&r)] {
+            for trusted in [None, Some(&t)] {
+                let s = sources_of(repo, trusted);
+                let of_repo = repo.map(|e| (Slot::Repo, e));
+                let of_trusted = trusted.map(|e| (Slot::Trusted, e));
+                assert_eq!(s.found("a/B", false), of_repo.or(of_trusted));
+                assert_eq!(s.found("a/B", true), of_trusted);
+            }
+        }
     }
 
     /// VD75: the want's project is parsed first; what does not parse has no

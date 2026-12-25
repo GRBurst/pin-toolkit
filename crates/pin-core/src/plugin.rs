@@ -361,6 +361,9 @@ pub struct ProjectEnv {
     pub remote_reads: RemoteReads,
     /// `api-sources`: `sources` URL entries are read (D481, V1e-1b).
     pub api_sources: bool,
+    /// `check-upstream`, after the gate: GitLab is asked before a local copy
+    /// for a ref that can move (VD58, D670).
+    pub check_upstream: bool,
     /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
     pub sources: crate::follow::Sources,
     /// The local copies of the run (D640, V1e-2a).
@@ -392,6 +395,7 @@ impl Default for ProjectEnv {
             api_includes: false,
             remote_reads: RemoteReads::default(),
             api_sources: false,
+            check_upstream: false,
             sources: crate::follow::Sources::default(),
             local: crate::follow::LocalCopies::default(),
             group_dirs: Vec::new(),
