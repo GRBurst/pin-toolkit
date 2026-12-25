@@ -38,6 +38,10 @@ pub(crate) enum Redirects {
     /// the cross-origin hop, without credentials or body (D761).
     #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Registry,
+    /// Client of classic Helm repositories: the rule of `Registry` (D739).
+    /// The only one that asks for gzip (D723).
+    #[cfg_attr(not(feature = "helm-repo"), allow(dead_code))] // only that client uses it
+    HelmRepo,
     /// GitLab client: same origin only (its custom token headers would
     /// survive any cross-origin hop), plus the same-host http -> https
     /// upgrade (same host, same port or both defaults).
@@ -83,7 +87,7 @@ pub(crate) fn follow(
         return true;
     }
     match kind {
-        Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
+        Redirects::Registry | Redirects::HelmRepo => matches!(status, 301..=303 | 307 | 308),
         Redirects::Token => (301..=303).contains(&status),
         Redirects::SameOrigin => same_host_upgrade(prev, next),
         Redirects::Never => false,
@@ -196,6 +200,35 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
         .unwrap_or_default()
 }
 
+/// Why [`read_capped`] gave no body.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // as `read_capped`
+pub(crate) enum BodyError {
+    Transport(reqwest::Error),
+    /// `response larger than N MiB (limits.response-mib)`.
+    TooLarge(String),
+}
+
+/// Reads a response body in chunks, failing as soon as it exceeds
+/// `limits.response_mib`. Unpacked bytes count, not those on the wire.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // the registry and helm clients use it
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    limits: crate::run::Limits,
+) -> Result<Vec<u8>, BodyError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(BodyError::Transport)? {
+        if body.len() + chunk.len() > limits.response_bytes() {
+            return Err(BodyError::TooLarge(format!(
+                "response larger than {} MiB ({})",
+                limits.response_mib,
+                crate::keys::name::LIMITS_RESPONSE_MIB
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// The client builder for registry and GitLab clients: the default timeout
 /// (`keys::DEFAULT_HTTP_TIMEOUT_SECS`), the redirect policy of `kind`, no
 /// `Referer` on a followed redirect, the run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
@@ -237,13 +270,16 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
             if go_on { a.follow() } else { a.stop() }
         }),
     };
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if kind != Redirects::HelmRepo {
+        // On by default with the `gzip` feature of another client (D723).
+        builder = builder.no_gzip();
+    }
+    builder
         .use_preconfigured_tls(tls.rustls())
         .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
         .referer(false)
         .redirect(redirect)
-        // D723: the `gzip` feature is for the helm repository client only.
-        .no_gzip()
         .build()
         .map_err(|e| format!("http client: {e}"))
 }
@@ -714,11 +750,14 @@ mod tests {
             (Registry, a, b, 302, 10, true),
         ];
         for (kind, prev, next, status, hops, want) in rows {
+            let follows = |kind| follow(kind, &u(prev), &u(next), status, hops);
             assert_eq!(
-                follow(kind, &u(prev), &u(next), status, hops),
+                follows(kind),
                 want,
                 "{kind:?} {prev} -> {next} {status} hops {hops}"
             );
+            // D739: one rule for both.
+            assert_eq!(follows(Registry), follows(Redirects::HelmRepo));
         }
     }
 
@@ -921,6 +960,7 @@ mod tests {
         assert!(client(Redirects::SameOrigin).is_ok());
         assert!(client(Redirects::Token).is_ok());
         assert!(client(Redirects::Never).is_ok());
+        assert!(client(Redirects::HelmRepo).is_ok());
     }
 
     /// VD76: a remote-read client follows nothing, not even a same-origin

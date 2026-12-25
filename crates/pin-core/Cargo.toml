@@ -38,6 +38,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 wiremock = { workspace = true }
 rcgen = { workspace = true }
 tokio-rustls = { workspace = true }
+flate2 = { workspace = true }
 
 [[test]]
 name = "mock_registry"
@@ -90,6 +91,10 @@ required-features = ["oci", "gitlab", "test-support"]
 [[test]]
 name = "gitlab_remote_read"
 required-features = ["gitlab", "test-support"]
+
+[[test]]
+name = "helm_repo"
+required-features = ["helm-repo", "test-support"]
 
 [[test]]
 name = "own_path"

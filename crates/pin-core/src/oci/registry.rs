@@ -1137,29 +1137,17 @@ fn check_helm_manifest(body: &[u8]) -> Result<(), RegError> {
     }
 }
 
-/// Reads a response body in chunks, failing as soon as it exceeds
-/// `limits.response_mib` (`{what}: response larger than N MiB`).
+/// [`read_capped`] for `what` (`{what}: response larger than N MiB`).
 async fn read_capped_body(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     limits: Limits,
     what: &str,
 ) -> Result<Vec<u8>, RegError> {
-    let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?
-    {
-        if body.len() + chunk.len() > limits.response_bytes() {
-            return Err(RegError::Unresolved(format!(
-                "{what}: response larger than {} MiB ({})",
-                limits.response_mib,
-                crate::keys::name::LIMITS_RESPONSE_MIB
-            )));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    use crate::net::http::{BodyError, read_capped, transport_error};
+    read_capped(resp, limits).await.map_err(|e| match e {
+        BodyError::Transport(e) => RegError::Network(transport_error(&e)),
+        BodyError::TooLarge(m) => RegError::Unresolved(format!("{what}: {m}")),
+    })
 }
 
 /// Parse a `Link` header, returning the URL whose `rel` is `"next"`.

@@ -23,6 +23,8 @@ use crate::files::Overlay;
 use crate::follow::{NotRead, overflow_summary};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
+#[cfg(feature = "helm-repo")]
+use crate::helmrepo::{HelmRepoClient, RepoUrl};
 use crate::moved::MovedPolicy;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use crate::net::tls::Tls;
@@ -865,6 +867,8 @@ pub struct Ctx {
     oci: OnceCell<Result<RegistryClient, String>>,
     #[cfg(feature = "gitlab")]
     gitlab: OnceCell<Result<GitLabHosts, String>>,
+    #[cfg(feature = "helm-repo")]
+    helm: OnceCell<Result<HelmRepoClient, String>>,
     /// The run's diagnostics (D216, D447): the follow phase's warnings.
     diag: Option<Arc<Diagnostics>>,
     /// The `(label, text)` pairs warned about (D447).
@@ -922,6 +926,8 @@ impl Ctx {
             oci: OnceCell::new(),
             #[cfg(feature = "gitlab")]
             gitlab: OnceCell::new(),
+            #[cfg(feature = "helm-repo")]
+            helm: OnceCell::new(),
             diag: None,
             warned: Mutex::default(),
             noted: Mutex::default(),
@@ -1448,6 +1454,22 @@ impl Ctx {
                     .await
             })
             .await
+    }
+
+    /// The versions of `chart` in the classic Helm repository `repo`, in
+    /// file order, with their release times (unix seconds). The client is
+    /// built from `env` on first use; a construction error is cached.
+    #[cfg(feature = "helm-repo")]
+    pub async fn helm_versions(
+        &self,
+        repo: &RepoUrl,
+        chart: &str,
+    ) -> Result<Vec<(String, Option<i64>)>, String> {
+        let client = self
+            .helm
+            .get_or_init(|| HelmRepoClient::new(&self.env, self.tls()?));
+        let index = client.as_ref().map_err(String::clone)?.index(repo).await?;
+        Ok(index.versions(chart).unwrap_or_default().to_vec())
     }
 
     /// Resolve `git_ref` in `project` on GitLab `host` (`None` = the primary
