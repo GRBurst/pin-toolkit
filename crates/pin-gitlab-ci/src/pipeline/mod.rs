@@ -847,6 +847,7 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 EntryUse::Project {
                     project: p,
                     reference: r,
+                    ..
                 } => [
                     (p.site.file, p.site.span.start),
                     (r.site.file, r.site.span.start),
@@ -864,6 +865,7 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 EntryUse::Project {
                     project: p,
                     reference: r,
+                    ..
                 } => {
                     let value = compose_pair(p, r, &none, defs, &env);
                     (
@@ -877,7 +879,9 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
             };
             let borrowed = match &e {
                 EntryUse::Component { s, .. } => s.aliased,
-                EntryUse::Project { project, reference } => project.aliased || reference.aliased,
+                EntryUse::Project {
+                    project, reference, ..
+                } => project.aliased || reference.aliased,
             };
             let target = if borrowed { Target::Borrowed } else { target };
             let value = match &unread {

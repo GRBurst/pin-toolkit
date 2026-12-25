@@ -544,6 +544,7 @@ GATE, DRIFT, NIX after T21 (the behaviour change is complete here; T17 starts it
 - [x] V1e2a.T25w: (the sweep) the weight of a use, that of V1e-1d's D638 (D707). RED `two_models_of_uses_fit_the_target`.
   files: crates/pin-gitlab-ci/src/pipeline/budget.rs, tests as T25p · depends: T25v
   Fixup (security review 5, M1): a `!reference` of a followed file keeps `<label>:<line>` cut to `TEXT_MAX` (D706). RED `references_do_not_copy_their_file_label`.
+  Fixup (security review 5, L1): include-entry targets are known by entry map and key, not by the scalar, which entries share (D705). RED `occ_shared_include_target_is_read_where_no_use`.
 - [x] V1e2a.T25x: (time) line ends are read once per file, not once per document, as V1e-1d's e80ff617. RED
   `many_documents_cost_linear_probes`.
   files: crates/pin-gitlab-ci/src/pipeline/{value,load,mod}.rs · depends: T25w

@@ -379,8 +379,10 @@ struct Lists<'a> {
     memo: HashMap<(*const (), Pos), (Value, Names)>,
     /// The sites of the pipeline's `image-paths` targets: uses, not reads.
     explicit: &'a BTreeSet<(FileId, usize)>,
-    /// The scalars `entry_uses` takes as targets of an include entry.
-    targets: HashSet<*const Scalar>,
+    /// The include entries `entry_uses` takes targets of, by the address of
+    /// their map: whether the target is `component`, else `project` and `ref`.
+    /// Not by the scalar's: entries may share one, a use in one alone (D705).
+    targets: HashMap<*const Map, bool>,
     /// The definitions, by value site (H-1, T45).
     defs: &'a Defs,
     /// The sites of the scalars a `!reference` reached (R-4).
@@ -392,20 +394,21 @@ impl<'a> Lists<'a> {
         Self {
             memo: HashMap::new(),
             explicit,
-            targets: HashSet::new(),
+            targets: HashMap::new(),
             defs,
             reached: &built.reached,
         }
     }
 
-    /// The position of the value `child` under `key` of a map at `pos`; `None`
+    /// The position of the value under `key` of the map `of` at `pos`; `None`
     /// skips it (a target, or `inputs`, which T23b binds in every scope).
-    fn entry(&self, pos: Pos, key: &str, child: &Value) -> Option<Pos> {
-        let target = matches!(child, Value::Scalar(s) if self.targets.contains(&Rc::as_ptr(s)));
+    fn entry(&self, pos: Pos, key: &str, of: *const Map) -> Option<Pos> {
+        let target = |component| self.targets.get(&of) == Some(&component);
         match (pos, key) {
             (Pos::Image, "name") => Some(Pos::Image),
             (Pos::Include, "inputs") => None,
-            (Pos::Include, "component" | "project" | "ref") if target => None,
+            (Pos::Include, "component") if target(true) => None,
+            (Pos::Include, "project" | "ref") if target(false) => None,
             _ => Some(Pos::Plain),
         }
     }
@@ -458,7 +461,7 @@ impl<'a> Lists<'a> {
         let children: Vec<(Pos, &Value)> = match v {
             Value::Map(m) => m
                 .iter()
-                .filter_map(|(k, c)| Some((self.entry(pos, k, c)?, c)))
+                .filter_map(|(k, c)| Some((self.entry(pos, k, Rc::as_ptr(m))?, c)))
                 .collect(),
             Value::Seq(xs) => xs.iter().map(|c| (item(pos), c)).collect(),
             _ => Vec::new(),
@@ -901,11 +904,8 @@ pub(super) fn scan(
         .collect();
     for e in configs.iter().copied().flat_map(entry_uses) {
         match e {
-            EntryUse::Component { s, .. } => lists.targets.insert(Rc::as_ptr(&s)),
-            EntryUse::Project { project, reference } => {
-                lists.targets.insert(Rc::as_ptr(&project))
-                    | lists.targets.insert(Rc::as_ptr(&reference))
-            }
+            EntryUse::Component { entry, .. } => lists.targets.insert(entry, true),
+            EntryUse::Project { entry, .. } => lists.targets.insert(entry, false),
         };
     }
     path_reads(&built.cfg, paths, &built.reached, out);
@@ -1906,6 +1906,19 @@ mod tests {
             include:\n  - project: $P/x\n    ref: $V\n    file: a.yml\n\
             \x20 - component: $CI_SERVER_FQDN/g/p/n@$V\n";
         assert_eq!(occs(text), []);
+    }
+
+    #[test]
+    fn occ_shared_include_target_is_read_where_no_use() {
+        // Security review 5, L1 (D705): nested anchors share their scalars, so
+        // the `project` of one entry's use is the same scalar as that of an
+        // entry without `ref:`, which is no use but reads `TAG`'s value.
+        let text = "include:\n\
+            \x20 - &lib {project: &p r.io/ci-lib:1.0, ref: $CI_DEFAULT_BRANCH, file: a.yml}\n\
+            \x20 - {<<: *lib, file: b.yml}\n\
+            \x20 - {project: *p, file: c.yml}\n\
+            variables: {TAG: *p}\nj: {image: \"$TAG\", script: [x]}\n";
+        assert_eq!(occs(text), [row("TAG", 1, 1, "include")]);
     }
 
     #[test]
