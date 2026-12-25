@@ -116,6 +116,7 @@ const TEMPLATED: &str = "templated";
 
 /// The keys of a dependency this plugin reads.
 const FIELDS: [&str; 3] = ["name", "version", "repository"];
+const NAME: usize = 0;
 const VERSION: usize = 1;
 
 /// One entry of `dependencies`.
@@ -238,7 +239,8 @@ impl File<'_> {
         }
     }
 
-    /// The dependency, or why it is skipped.
+    /// The dependency, or why it is skipped. `name` is the first line of the
+    /// written name.
     fn dep(&self, item: &Item, name: String, repo: Result<Repo, Reason>) -> Result<Dep, Reason> {
         let used = || item.fields.iter().flatten();
         if self.anchors.merges(item.path) {
@@ -255,6 +257,9 @@ impl File<'_> {
         }
         if name.is_empty() {
             return Err("no name".into());
+        }
+        if !matches!(item.fields[NAME], Some(Node::Scalar(s)) if s.value == name) {
+            return Err("unparseable reference".into());
         }
         let version = match item.fields[VERSION] {
             Some(Node::Scalar(s)) if !is_null(s) => s,
@@ -292,9 +297,7 @@ impl File<'_> {
             recorded,
         })
     }
-}
 
-impl File<'_> {
     /// Whether the line of `version` can end with the comment that keeps the
     /// range (D731, D732), else why not.
     fn comment_place(&self, version: &ScalarRef) -> Result<(), Reason> {
@@ -516,6 +519,7 @@ mod tests {
         ("version: ~1.2\nrepository: https://r/x\n", 0, "https://r/x:~1.2", "~1.2", "no name"),
         ("repository: https://r/x\nname: ~\nversion: ~1.2\n", 2, "https://r/x:~1.2", "~1.2", "no name"),
         ("version: ~1.2\n", 0, "~1.2", "~1.2", "no name"),
+        ("name: \"redis\\nx\"\nversion: ~1.2\nrepository: https://r/x\n", 1, RANGE_IN_URL, "~1.2", "unparseable reference"),
         // templates, anchors, merge keys
         ("name: redis\nversion: {{ .v }}\nrepository: https://r/x\n", 1, "https://r/x/redis:{{ .v }}", "{{ .v }}", "templated"),
         ("name: redis\nversion: \"{{ .v }}\"\nrepository: https://r/x\n", 1, "https://r/x/redis:{{ .v }}", "\"{{ .v }}\"", "templated"),
