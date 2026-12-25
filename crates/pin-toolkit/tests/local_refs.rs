@@ -141,14 +141,9 @@ fn lines(run: &Run, part: &str) -> Vec<String> {
     all.map(str::to_owned).collect()
 }
 
-/// S31 (V §6.1): `ref: v1` is read at the tag, not from the working tree,
-/// `HEAD` or the default branch; the note names the copy, the ref and the
-/// commit.
-#[tokio::test]
-async fn s31_local_at_ref() {
-    let s = Scene::new("s31");
-    s.app(&[(".gitlab-ci.yml", &pipeline(&at_v1("teama/ci-lib")))]);
-    let lib = s.repo("g/lib", "teama/ci-lib");
+/// `build.yml` reads `$TAG` at tag `v1` only: not at `HEAD`, the default
+/// branch or in the working tree. The tag's commit.
+fn tagged(lib: &Repo) -> String {
     let c1 = lib.commit(&[("build.yml", &format!("{READER}{UNUSED}"))]);
     lib.tag("v1", &c1);
     let c2 = lib.commit(&[("build.yml", UNUSED)]);
@@ -156,6 +151,17 @@ async fn s31_local_at_ref() {
     lib.remote_ref("main", &c2);
     lib.origin_head("refs/remotes/origin/main");
     lib.working_file("build.yml", UNUSED);
+    c1
+}
+
+/// S31 (V §6.1): `ref: v1` is read at the tag, not from the working tree,
+/// `HEAD` or the default branch; the note names the copy, the ref and the
+/// commit.
+#[tokio::test]
+async fn s31_local_at_ref() {
+    let s = Scene::new("s31");
+    s.app(&[(".gitlab-ci.yml", &pipeline(&at_v1("teama/ci-lib")))]);
+    let c1 = tagged(&s.repo("g/lib", "teama/ci-lib"));
     s.trust_group();
     for (cwd, ci, dir) in [
         ("g", "app/.gitlab-ci.yml", "lib"),
@@ -172,4 +178,36 @@ async fn s31_local_at_ref() {
         assert_eq!(lines(&run, " is read from "), [note], "{stderr}");
         assert_eq!(run.files_api, [""; 0]);
     }
+}
+
+/// D593: a `sources` path of a trusted group file is read, from the folder of
+/// that file; the checkout is in no listed folder. No output has its folder
+/// (R8.3-1).
+#[tokio::test]
+async fn d593_group_sources_path_read() {
+    let s = Scene::new("d593");
+    s.app(&[(".gitlab-ci.yml", &pipeline(&at_v1("teama/ci-lib")))]);
+    let c1 = tagged(&s.repo("lib", "teama/ci-lib"));
+    let entry = "[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"../lib\"\n";
+    write(
+        &s.home.join("g"),
+        ".pin-toolkit.toml",
+        &format!("version = 1\n{entry}"),
+    );
+    s.trust_group();
+    let run = s.run("g/app", &[]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let why = "$TAG is also used at teama/ci-lib@v1:build.yml:3 (script)";
+    let row = skipped(".gitlab-ci.yml", why);
+    assert!(stdout.contains(&row), "{stdout}\n{stderr}");
+    let note = format!(
+        "pin-toolkit: note: include teama/ci-lib@v1:build.yml is read from sources entry \
+         teama/ci-lib (group config) at refs/tags/v1 ({c1})"
+    );
+    assert_eq!(lines(&run, " is read from "), [note], "{stderr}");
+    let out = format!("{stdout}{stderr}");
+    let lib = s.home.join("lib");
+    assert!(!out.contains("../lib"), "{out}");
+    assert!(!out.contains(lib.to_str().unwrap()), "{out}");
+    assert_eq!(run.files_api, [""; 0]);
 }
