@@ -1159,6 +1159,55 @@ What else a run prints changes:
   many slow-to-parse followed files ends sooner, with `could not be read (…)`
   rows.
 
+**Behaviour changes (V1e-1d).** The `# <tag>` comment of a pin is kept right,
+and one comment can list several tags.
+
+- **A wrong version in a comment is corrected.** A pin whose digest is right
+  but whose comment names another version of the same image reads `pinned (tag
+  comment 1.0 corrected to 1.1, same digest)`; `--check` exits `1` until a run
+  has done it. This also overwrites a hand-written version (`# 3.19.1` beside
+  `TAG: "3"` becomes `# 3`). Only versions (`1.0`, `v2`) that are tags of the
+  image are corrected; words (`# approved`, `# latest`, `# reviewed, ok`)
+  stay.
+- A moved tag that is re-pinned gets the right version in its comment in the
+  same run (before, the old one stayed).
+- **Several tags on one line.** `services: [$REG/api:$A@…, $REG/worker:$B@…]
+  # 2.4.1, 2.5.0` is pinned. The tags follow the order of the images whose own
+  text names no tag (`$REG/app:$TAG`, `$IMG`; an image without any tag counts
+  as `latest`). An image with its own tag, such as `$REG/busybox:1.36`, is not
+  listed; equal tags stay one tag. A line that needed one comment per tag (exit
+  `1`) is now re-pinned (exit `0`).
+- **A literal image keeps the comment for itself.** Beside an image written
+  literally (`reg.example.com/busybox:1.36`) the first pins on the line are
+  `skipped (no safe place for comment)`. Only `$REG/busybox:1.36` works; or put
+  the literal image on its own line.
+- When the number of tags does not match the images (one was removed by hand),
+  the comment is a note: it is not read and not changed, and the moved-tag
+  guard decides the next bump. Correct the comment by hand.
+- If one image of a shared comment cannot be written late in the run (such as
+  an include updated in the same run), the others wait too: `stale pin … kept:
+  not written: another image on this line is refused (…)`, exit `1`.
+- One tag over several images, one of which may have another (its variable is
+  unknown, or it has no tag of its own): a bump beside it is refused, exit `1`,
+  where it was written before: `stale pin … kept: no safe place for comment;
+  write one tag per image in the comment`. Write `# 1.2.3, 1.2.3` for
+  `# 1.2.3`.
+- A first pin beside an image whose tag comes from another project's file is
+  `skipped (no safe place for comment)` when the line has no comment. A comment
+  naming another version than such a tag is corrected only with
+  `followed-definition` on.
+- A run whose pin in a context file has a followed variable and a right comment
+  now also asks for this project's own registry path, one projects API read per
+  run at most; where the path is unknown it prints `warning: own registry path
+  of . unknown …`. The exit code does not change.
+- No comment is written on a line that ends inside a multi-line key or tagged
+  string (before, into it).
+- An older pin-toolkit does not read a list and reports a bump there as a moved
+  tag.
+- **Memory.** Large projects use less memory and the limits are the same. Each
+  image and include entry counts 80 units, and 20 more for each part of its
+  value past the eighth.
+
 **CI variables are resolved.** A reference held by a CI variable
 (`image: $GO_IMAGE`, `image: reg.example.com/app:$TAG`, a component or an
 include whose host, project or ref is a variable) used to be skipped
@@ -1193,7 +1242,8 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   `PIN_TOOLKIT_VARIABLES`), `strict-resolution` (global and
   `plugins.gitlab-ci.strict-resolution`; `--strict-resolution`) and
   `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000;
-  about 25 B of heap and 35 B of RSS per unit) now change what is pinned.
+  about 20 B of heap per unit, more for long variable values) now change
+  what is pinned.
   `strict-resolution = true` (the default) blocks a pipeline whose include
   glob matches no file; a repository config that sets it to `false` prints a
   warning naming the file. There is no `--strict` flag: the setting is
@@ -1215,8 +1265,10 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   with another comment already on it is refused: `skipped (no safe place for
   comment)`.
 - **Recorded tag.** The trailing `# <tag>` names the tag the digest belongs
-  to. When `TAG` is bumped, a later run re-pins the use and replaces the
-  comment with the new tag, with or without the table. It does so only when
+  to (several tags are listed in image order; see Behaviour changes
+  (V1e-1d), which also corrects a comment naming another version). When `TAG`
+  is bumped, a later run re-pins the use and replaces the comment with the new
+  tag, with or without the table. It does so only when
   the recorded tag still resolves to the pinned digest. Otherwise the moved-tag
   guard decides, as for any pin. A pin it cannot rewrite gets the stale-pin
   row below.
@@ -1225,9 +1277,9 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   silently. Its row is `unresolved (stale pin sha256:<12 hex> kept: <reason>)`,
   with exit `1`, and `--check` exits `1` as well.
   The row also appears without `[pin.resolve-anyway]`. The reasons are
-  `one comment on this line for tags 3.12 and 3.13;
-  put the images on separate lines` (one `# <tag>` comment ends a line whose
-  images now compose different tags, so nothing on the line is written),
+  `no safe place for comment; write one tag per image in the comment` (one
+  tag over several images, one of which may have another; see Behaviour
+  changes (V1e-1d)),
   `in a context file` (the use sits in a file the run reads but does not
   write, such as an included template outside the run) and
   `edit site has escapes` (a quoted token with a `\` escape). Any other
@@ -1945,7 +1997,7 @@ of the two keys decides, on the same layer the plugin key (so
 `--no-strict-resolution` beats a repository `plugins.gitlab-ci.strict-resolution = true`);
 `config show` lists it while it decides. `limits.project-units` (global
 file, environment and command line) caps the work units of one project
-model; a unit costs about 25 B of heap and 35 B of RSS, so the default
+model; a unit costs about 20 B of heap, more for long variable values, so the default
 (19 500 000) keeps two models alive within about 0.5 GB of heap, and a larger
 value is an informed opt-in for large configs. What each one changes is in
 [CI variables](#ci-variables). A weakening `strict-resolution` is named on
@@ -3585,7 +3637,7 @@ common reasons:
 | `$NAME comes from parallel:matrix`, `$NAME is set by rules:variables (f:l)`, `$NAME has expand: false and contains $` | a value that differs per run |
 | `$NAME is overridden by a conditionally included file (<f>)`, `$NAME is not overridden when <f> does not match`, `$NAME has options: (the value must stay one of them)` | a definition the tool must not edit, or one a conditional include may change (`frozen`, `policy`) |
 | `the reference ends in $NAME (computed; nothing to edit)`, `edit site has escapes`, `no safe place for comment` | the pin has no place to go |
-| `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `one comment on this line for tags 3.12 and 3.13; put the images on separate lines`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
+| `unresolved (stale pin sha256:<12 hex> kept: <reason>)` | a held pin whose recorded tag moved on cannot be rewritten, for `<reason>`: `no safe place for comment; write one tag per image in the comment`, `in a context file`, `edit site has escapes`, `no safe place for comment`; exit `1`, also without `[pin.resolve-anyway]` |
 | `no editable position: the value comes from an anchor or !reference` | the scalar is not written at the use |
 | `include <label> is not followed in this version`, `include <label> cannot be followed (<why>)` | the pipeline is incomplete, see Includes below (class `follow`) |
 | `include <label> is not read (no local copy; api-includes = false)`, `include <label> is not followed (follow = false)`, `include <label> could not be read (<why>)`, `$TAG is defined in <label>, an external include (read only)` | a followed include is not read (class `follow`), or a followed definition is not pinned (class `outside`); see Behaviour changes (V1e-1a) |
@@ -3666,7 +3718,7 @@ include the template are not checked.
 
 `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000) caps
 the work of one project model: nodes, copies and recorded reads each cost
-units, about 25 B of heap and 35 B of RSS per unit. The default fits a 2 MB
+units, about 20 B of heap per unit, more for long variable values. The default fits a 2 MB
 extends-heavy configuration (about two thirds of it), as one file or as many
 includes. A file reserves 9 units per byte before it is parsed, so one file
 above about 2.17 MB (the setting ÷ 9 bytes; it scales with the setting) is

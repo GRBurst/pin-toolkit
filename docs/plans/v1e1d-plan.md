@@ -345,7 +345,7 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
 - [x] V1e1d.T30: ACCEPTANCE SWEEP (scratch worktree): re-plant every §E and §G.2 row, tick what was red; GATE, NIX, DRIFT, LEGS,
   BUILDS; no `build-up: V1e1d` marker; MEM bounds once more. Into `$RD/acceptance-1.md`.
   files: docs/plans/v1e1d-plan.md (boxes) · verify: GATE && NIX && LEGS && BUILDS · check: `! grep -rq 'build-up: V1e1d' crates` · depends: T29
-- [ ] V1e1d.T31: README "Behaviour changes (V1e-1d)" (§D); amend the V1d entry (Recorded tag, Stale pins), "What gets skipped",
+- [x] V1e1d.T31: README "Behaviour changes (V1e-1d)" (§D); amend the V1d entry (Recorded tag, Stale pins), "What gets skipped",
   "Why a reference is skipped"; the memory figures at `limits.project-units` if T21 moved them by more than 10 %. RED:
   `readme_keys.rs` `readme_behaviour_changes_v1e1d`. Permitted change: `readme_documents_stale_pin_row` loses the two D439
   strings.
@@ -484,6 +484,8 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
   comment (D637).
 - A comment naming another version than a tag from another project's file is corrected only with `followed-definition` on (D620, D637).
 - No comment is written on a line that ends inside a multi-line key or tagged string (before: into it; D639).
+- A pin in a context file with a followed variable and a right comment now also asks for the own registry path (one
+  projects-API read per run at most, a warning where it is unknown; review 3 L3).
 - An older pin-toolkit does not read a list and reports a bump there as a moved tag.
 - Less memory for large projects; the limits are the same, and each image and include entry counts 80 units, 20 more for each part of
   its value past the eighth (D638).

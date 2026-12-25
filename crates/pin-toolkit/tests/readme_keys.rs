@@ -575,8 +575,6 @@ fn readme_documents_stale_pin_row() {
         "unresolved (stale pin sha256:<12 hex> kept: <reason>)",
         "exit `1`",
         "without `[pin.resolve-anyway]`",
-        "one comment on this line for tags",
-        "put the images on separate lines",
         "in a context file",
         "edit site has escapes",
         "tag moved",
@@ -838,5 +836,31 @@ fn readme_behaviour_changes_v1e1c() {
                 k.name
             );
         }
+    }
+}
+
+/// V1e1d.T31: the V1e-1d entry names the corrected comment, the comment
+/// shared by several tags and its limits.
+#[test]
+fn readme_behaviour_changes_v1e1d() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-1d).**")
+        .expect("V1e-1d entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n**").unwrap_or(entry.len())];
+    let entry = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "tag comment 1.0 corrected to 1.1, same digest",
+        "# 2.4.1, 2.5.0",
+        "not written: another image on this line is refused",
+        "write one tag per image in the comment",
+        "Only `$REG/busybox:1.36` works",
+        "skipped (no safe place for comment)",
+        "`followed-definition`",
+        "own registry path of . unknown",
+        "80 units",
+    ] {
+        assert!(entry.contains(phrase), "the V1e-1d entry lacks {phrase:?}");
     }
 }
