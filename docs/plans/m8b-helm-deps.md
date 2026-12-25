@@ -13,6 +13,13 @@ of redirect hops); T0 records its sha, a named commit, never `merge-base`. Line 
 `$RD = <repo>/.superpowers/sdd/2026-12-24-m8b/` (not committed). Decisions: **D721–D749** (block D721–D760 taken; D620–D699
 are used or reserved). Revised after `$RD/plan-review.md`; see §Review resolution.
 
+BA verified (a550f18f)
+Redirect rule as merged: `Redirects::Registry` follows a cross-origin 301–303, 307 or 308 and `Redirects::Token` a
+cross-origin 301–303; `execute` makes that hop without credentials or body (D761) and the client itself never leaves the
+origin; `SameOrigin` (GitLab) leaves only for the same-host http → https upgrade, `Never` follows nothing; never https →
+http, at most 10. Moved line references: only those into `net/http.rs` (rewritten by `redirect-auth`). GATE ran green at BA
+plus the T1 scaffold (3499 tests), not a second time at bare BA.
+
 Invariants:
 - Env: `source <repo>/.tmp/env.sh` (toolchain 1.99.1, `CARGO_HOME`, `XDG_CACHE_HOME`, `CARGO_INCREMENTAL=0`), then
   `export CARGO_TARGET_DIR=<repo>/.worktrees/.target-m8b-<lane>`. A target is 20–40 GB: at most **two** M8b targets at
@@ -45,7 +52,7 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial; worktree `m8b`; target `.target-m8b-main`)
 
-- [ ] M8b.T0: Baseline. Precondition: `redirect-auth` is merged into `main`; without it stop and tell main. Create branch and worktree at that commit; record in this file `BA verified (<sha>)` and, in one line, the redirect rule as merged (which `Redirects` kinds follow a cross-origin hop, and what happens to credentials); run GATE at BA; list any line references of this plan that moved.
+- [x] M8b.T0: Baseline. Precondition: `redirect-auth` is merged into `main`; without it stop and tell main. Create branch and worktree at that commit; record in this file `BA verified (<sha>)` and, in one line, the redirect rule as merged (which `Redirects` kinds follow a cross-origin hop, and what happens to credentials); run GATE at BA; list any line references of this plan that moved.
   files: docs/plans/m8b-helm-deps.md · verify: GATE · check: `grep -q '^BA verified (' docs/plans/m8b-helm-deps.md` · depends: —
 - [ ] M8b.T1: Scaffold, so that the lanes touch disjoint files (no behaviour). RED: `TC selection_has_no_aliases_by_default` does not compile. GREEN: feature `helm-repo = ["oci", "yaml", "reqwest/gzip"]` (D722, D723) in pin-core, `pin-core` features `["oci", "yaml", "helm-repo"]` in pin-helm; empty modules `ver/semver.rs` and `#[cfg(feature = "helm-repo")] helmrepo.rs`; `Selection.aliases: BTreeMap<String, String>` (empty in `From<KindSet>`; the struct literals the compiler names); `run::BasicAuth` and `ResolverEnv.helm_repos` (§Snippets); a `helm-repo` leg in both feature matrices; `.no_gzip()` in `net::http::client` for every kind (D723). Planted: (a) drop `.no_gzip()` -> `registry_sends_no_accept_encoding` red (new test in `tests/mock_registry.rs`: a manifest request has no `accept-encoding` header).
   files: Cargo.lock, crates/pin-core/Cargo.toml, crates/pin-helm/Cargo.toml, crates/pin-core/src/{lib.rs,ver/mod.rs,ver/semver.rs,helmrepo.rs,plugin.rs,run.rs,net/http.rs}, crates/pin-core/tests/mock_registry.rs, crates/pin-toolkit/src/enable.rs, scripts/gate.sh, nix/checks.nix, test files with a `Selection {` literal · verify: GATE · check: `grep -q '^helm-repo = ' crates/pin-core/Cargo.toml && grep -q 'pub aliases: BTreeMap' crates/pin-core/src/plugin.rs && grep -q 'helm-repo' scripts/gate.sh nix/checks.nix` · depends: T0
