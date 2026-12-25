@@ -97,6 +97,7 @@ Acceptance:
 
 - [ ] M8b.T14: Join 1. Merge S and R into `m8b`, remove both worktrees and targets, GATE. Checkpoint review by a fresh Opus reviewer (diff BA..HEAD: constraint port against upstream, client, C5) → `$RD/checkpoint-1.md`; fix H/M.
   files: — · verify: GATE · check: `git log --oneline -20 | grep -q 'M8b.T14'` · depends: T7, T13
+  State: lanes S and R ran one after the other in `m8b`, so there was no merge and no extra worktree; GATE green at `4e63e0cd` (3592 tests). Open: the checkpoint review.
 
 ### Lane H — dependencies in pin-helm (`.worktrees/m8b-h`; target `.target-m8b-h`; ∥ C)
 
