@@ -2,8 +2,11 @@
 //! tree, only the fields a pick needs, and no word of it in an error.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use saphyr_parser::{Event, Parser, ScalarStyle, StrInput};
+use serde::Deserialize;
+use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::oci::chart::is_helm_exact;
 use crate::yaml::{MAX_DEPTH, is_number};
@@ -32,17 +35,25 @@ impl Index {
 /// The entries that Helm keeps. A text that Helm refuses is refused where
 /// passing over a part of it could change a pick (D748).
 pub(crate) fn parse(text: &str) -> Result<Index, String> {
-    Yaml::new(text).index()
+    let bare = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    if bare.starts_with('{') {
+        json(bare)
+    } else {
+        Yaml::new(text).index()
+    }
 }
 
 /// What decides about one entry of a chart; `None` = absent or null.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct Item {
     name: Option<String>,
+    #[serde(rename = "type")]
     kind: Option<String>,
     version: Option<String>,
     created: Option<String>,
     /// Whether `urls` has an element; they are never used (D729).
+    #[serde(deserialize_with = "has_elements")]
     urls: bool,
 }
 
@@ -65,6 +76,135 @@ impl Item {
             .filter(|&t| t > 0);
         keep.then_some((version, created))
     }
+}
+
+/// A JSON index (D749): read by its own parser, because the YAML one holds
+/// a whole flow collection. An error of `serde_json` may quote the text, so
+/// each gets the fixed one. A key we read that comes twice is refused,
+/// stricter than Helm.
+fn json(text: &str) -> Result<Index, String> {
+    let mut json = serde_json::Deserializer::from_str(text);
+    json.deserialize_map(JsonIndex)
+        .and_then(|index| json.end().map(|()| index))
+        .map_err(|_| NOT_AN_INDEX.into())
+}
+
+struct JsonIndex;
+
+impl<'de> Visitor<'de> for JsonIndex {
+    type Value = Index;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an index")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
+        let (mut api_version, mut entries) = (None, None);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "apiVersion" if api_version.is_none() => {
+                    api_version = Some(map.next_value::<Option<String>>()?);
+                }
+                "entries" if entries.is_none() => {
+                    entries = Some(map.next_value_seed(JsonEntries)?);
+                }
+                "apiVersion" | "entries" => return Err(A::Error::custom(DUPLICATE_KEY)),
+                _ => drop(map.next_value::<IgnoredAny>()?),
+            }
+        }
+        match api_version.flatten() {
+            Some(v) if !v.is_empty() => Ok(entries.unwrap_or_default()),
+            _ => Err(A::Error::custom(NOT_AN_INDEX)),
+        }
+    }
+}
+
+struct JsonEntries;
+
+impl<'de> DeserializeSeed<'de> for JsonEntries {
+    type Value = Index;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Index, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for JsonEntries {
+    type Value = Index;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the charts")
+    }
+
+    fn visit_unit<E>(self) -> Result<Index, E> {
+        Ok(Index::default())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
+        let mut index = Index::default();
+        while let Some(chart) = map.next_key::<String>()? {
+            let versions = map.next_value_seed(JsonItems)?;
+            if index.0.insert(chart, versions).is_some() {
+                return Err(A::Error::custom(DUPLICATE_KEY));
+            }
+        }
+        Ok(index)
+    }
+}
+
+struct JsonItems;
+
+impl<'de> DeserializeSeed<'de> for JsonItems {
+    type Value = Vec<(String, Option<i64>)>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for JsonItems {
+    type Value = Vec<(String, Option<i64>)>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the versions of a chart")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
+        let mut kept = Vec::new();
+        while let Some(item) = items.next_element::<Option<Item>>()? {
+            kept.extend(item.and_then(Item::kept));
+        }
+        Ok(kept)
+    }
+}
+
+/// Whether the array has an element; none is stored.
+fn has_elements<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct Any;
+    impl<'de> Visitor<'de> for Any {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an array")
+        }
+
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<bool, A::Error> {
+            let mut any = false;
+            while items.next_element::<IgnoredAny>()?.is_some() {
+                any = true;
+            }
+            Ok(any)
+        }
+    }
+    d.deserialize_any(Any)
 }
 
 /// The first document of a YAML index, read event by event. Each method
@@ -431,6 +571,114 @@ generated: 2024-05-06T07:08:09Z
             "...\n---\n]\n",
         ] {
             assert_eq!(names(&format!("---\n{first}{rest}")), ["1.0.0"]);
+        }
+    }
+
+    /// (version, created) of `n` entries.
+    fn many(n: usize) -> impl Iterator<Item = (String, String)> {
+        (0..n).map(|i| {
+            let day = i % 28 + 1;
+            let created = format!("2024-02-{day:02}T00:00:{:02}.5Z", i % 60);
+            (format!("1.{}.{}", i / 100, i % 100), created)
+        })
+    }
+
+    fn json_of(items: &str) -> String {
+        format!(r#"{{"apiVersion": "v1", "generated": [{{}}], "entries": {{"redis": [{items}]}}}}"#)
+    }
+
+    #[test]
+    fn index_json_equals_yaml() {
+        let yaml: String = many(5000)
+            .map(|(v, c)| {
+                format!(
+                    "  - created: \"{c}\"\n    name: redis\n    urls:\n    - a\n    version: {v}\n"
+                )
+            })
+            .collect();
+        let json: Vec<String> = many(5000)
+            .map(|(v, c)| {
+                format!(
+                    r#"{{"created": "{c}", "name": "redis", "home": {{"version": 1}}, "urls": ["a", 1], "version": "{v}"}}"#
+                )
+            })
+            .collect();
+        let (yaml, json) = (with(&yaml), json_of(&json.join(",\n")));
+        assert!(json.len() > 256 * 1024);
+        let want = parse(&yaml).unwrap();
+        assert_eq!(want.versions("redis").unwrap().len(), 5000);
+        assert!(
+            want.versions("redis")
+                .unwrap()
+                .iter()
+                .all(|v| v.1.is_some())
+        );
+        assert_eq!(parse(&json).as_ref(), Ok(&want));
+        for blanks in ["\u{feff}", " \r\n\t", "\u{feff} \n"] {
+            assert_eq!(parse(&format!("{blanks}{json}\n ")).as_ref(), Ok(&want));
+        }
+        assert_eq!(parse(&format!("\u{feff}{yaml}")).as_ref(), Ok(&want));
+    }
+
+    #[test]
+    fn index_json_drops_what_helm_drops() {
+        let dropped = [
+            "null",
+            "{}",
+            r#"{"version": "1.0.0", "urls": ["a"]}"#,
+            r#"{"name": null, "version": "1.0.0", "urls": ["a"]}"#,
+            r#"{"name": "a/redis", "version": "1.0.0", "urls": ["a"]}"#,
+            r#"{"name": "redis", "type": "plugin", "version": "1.0.0", "urls": ["a"]}"#,
+            r#"{"name": "redis", "version": "latest", "urls": ["a"]}"#,
+            r#"{"name": "redis", "version": null, "urls": ["a"]}"#,
+            r#"{"name": "redis", "version": "1.0.0"}"#,
+            r#"{"name": "redis", "version": "1.0.0", "urls": null}"#,
+            r#"{"name": "redis", "version": "1.0.0", "urls": []}"#,
+        ];
+        let kept = r#"{"name": "redis", "type": "", "version": "2.0.0", "urls": [null]}"#;
+        for item in dropped {
+            assert_eq!(
+                names(&json_of(&format!("{item}, {kept}"))),
+                ["2.0.0"],
+                "{item}"
+            );
+        }
+        for entries in ["null", "{}"] {
+            let text = format!(r#"{{"entries": {entries}, "apiVersion": "v1"}}"#);
+            assert_eq!(parse(&text), Ok(Index::default()));
+        }
+        assert_eq!(parse(r#"{"apiVersion": "v1"}"#), Ok(Index::default()));
+        let index = parse(r#"{"apiVersion": "v1", "entries": {"a": null}}"#).unwrap();
+        assert_eq!(index.versions("a"), Some(&[][..]));
+    }
+
+    #[test]
+    fn index_json_refuses() {
+        let whole = json_of(r#"{"name": "redis", "version": "1.0.0", "urls": ["a"]}"#);
+        assert_eq!(names(&whole), ["1.0.0"]);
+        let rows = [
+            json_of(r#"{"name": "redis", "version": 1.10, "urls": ["a"]}"#),
+            json_of(r#"{"version": ["1.0.0"]}"#),
+            json_of(r#"{"urls": "a"}"#),
+            json_of(r#""1.0.0""#),
+            // A duplicate key: stricter than Helm, where the last one wins.
+            json_of(r#"{"version": "1.0.0", "version": "2.0.0"}"#),
+            r#"{"apiVersion": "v1", "entries": {"a": [], "a": []}}"#.into(),
+            r#"{"apiVersion": "v1", "entries": {}, "entries": {}}"#.into(),
+            r#"{"apiVersion": "v1", "apiVersion": "v1"}"#.into(),
+            r#"{"entries": {}}"#.into(),
+            r#"{"apiVersion": "", "entries": {}}"#.into(),
+            r#"{"apiVersion": null, "entries": {}}"#.into(),
+            r#"{"apiVersion": "v1", "entries": []}"#.into(),
+            format!("{whole} x"),
+            format!("{whole}{whole}"),
+            whole[..whole.len() - 1].into(),
+            // A YAML flow map; Helm reads the second one.
+            "{a: b}".into(),
+            "{apiVersion: v1, entries: {}}".into(),
+        ];
+        for text in rows {
+            assert_eq!(parse(&text), Err(NOT_AN_INDEX.into()), "{text}");
         }
     }
 }
