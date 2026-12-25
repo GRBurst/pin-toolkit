@@ -228,10 +228,7 @@ const UNSERVING: [(&str, &str, bool); 3] = [
 fn unserving(name: &str, how: &str) -> Scene {
     let s = Scene::new(&format!("{name}-{how}"));
     let text = pipeline(&at_v1("teama/ci-lib"));
-    s.app(&[
-        (".gitlab-ci.yml", &text),
-        ("second.gitlab-ci.yml", &text),
-    ]);
+    s.app(&[(".gitlab-ci.yml", &text), ("second.gitlab-ci.yml", &text)]);
     let lib = s.repo("g/lib", "teama/ci-lib");
     let build = format!("{READER}{UNUSED}");
     let commit = lib.commit(&[("build.yml", &build)]);
