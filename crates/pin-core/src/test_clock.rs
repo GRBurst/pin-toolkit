@@ -90,10 +90,7 @@ impl CpuBound {
         if best <= secs {
             return;
         }
-        assert!(
-            !self.quiet_miss,
-            "{what}: {best:.1} s CPU, over {secs} s"
-        );
+        assert!(!self.quiet_miss, "{what}: {best:.1} s CPU, over {secs} s");
         eprintln!("inconclusive: {what}: {best:.1} s CPU, over {secs} s ({busy})");
     }
 }

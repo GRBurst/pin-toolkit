@@ -477,7 +477,10 @@ async fn chain_of_150_large_files() {
         .collect();
     assert_eq!(run.files_api, want);
     assert_eq!(warnings(&run), Vec::<&str>::new());
-    println!("CHAIN parsed {parsed} of {bytes}: {:.2}", parsed as f64 / bytes as f64);
+    println!(
+        "CHAIN parsed {parsed} of {bytes}: {:.2}",
+        parsed as f64 / bytes as f64
+    );
     assert!(parsed >= bytes, "{parsed} of {bytes}");
     assert!(parsed <= PASSES * bytes, "{parsed} of {bytes}");
 }
