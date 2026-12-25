@@ -250,3 +250,34 @@ async fn s41_foreign_sources_entry_not_read() {
     assert_eq!(lines(&run, " is read from "), [""; 0]);
     assert_eq!(run.files_api, [""; 0]);
 }
+
+/// S64 (VD66, D651): a `sources` URL with `api-sources` off decides nothing,
+/// and the sibling is read; with it on, the URL is read and the sibling is
+/// not.
+#[tokio::test]
+async fn s64_default_reads_sibling() {
+    let s = Scene::new("s64");
+    let commit = s.checkout("g/lib", "teama/ci-lib");
+    let url = "https://gitlab.example.com/teama/ci-lib";
+    s.global("trusted-groups = [\"~/g\"]\n", Some(url));
+    let entry = "sources entry teama/ci-lib (global config)";
+
+    let run = s.run("g/app", &[]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let passed = format!("pin-toolkit: note: {entry} is not used (api-sources = false)");
+    assert_eq!(lines(&run, " is not used "), [passed], "{stderr}");
+    let note = format!(
+        "pin-toolkit: note: include teama/ci-lib:build.yml is read from the local copy ../lib at \
+         refs/remotes/origin/HEAD ({commit})"
+    );
+    assert_eq!(lines(&run, " is read from "), [note], "{stderr}");
+    let row = read_row(".gitlab-ci.yml");
+    assert!(stdout.contains(&row), "{stdout}\n{stderr}");
+    assert_eq!(run.files_api, [""; 0]);
+
+    let run = s.run("g/app", &["--api-sources"]).await;
+    let stderr = &run.out.stderr;
+    assert_eq!(run.files_api, [ASKED], "{stderr}");
+    assert_eq!(lines(&run, " is read from "), [""; 0]);
+    assert_eq!(lines(&run, " is not used "), [""; 0]);
+}
