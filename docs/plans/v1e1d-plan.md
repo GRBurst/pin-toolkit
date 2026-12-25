@@ -302,20 +302,20 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
 
 ### Lane A1 — several tags on one line (`.worktrees/v1e1d-a1`; `tests/line_tags.rs`, `tests/line_tags_settle.rs`)
 
-- [ ] V1e1d.T24: S72, S73 end to end. `s72_two_tags_first_pin` (S55 with `$A`, `$B`: two `pinned` rows, `]  # 2.4.1, 2.5.0`;
+- [x] V1e1d.T24: S72, S73 end to end. `s72_two_tags_first_pin` (S55 with `$A`, `$B`: two `pinned` rows, `]  # 2.4.1, 2.5.0`;
   second run 0 edits; `--check` 0), `s73_one_tag_bumped` (only its digest and item change), `s73_from_one_tag_to_two_and_back`,
   `s73_blocked_neighbour` (`image-exact = "block"`, `api`'s tag moved, `worker` bumped: `worker` re-pinned, `api`
   `unresolved (tag moved …)` with its item kept, exit 1); both modes (`MODES`), table on and off where it applies. Planted:
   swap two items on write → `s73_one_tag_bumped` red.
   files: crates/pin-toolkit/tests/line_tags.rs · verify: `cargo test -p pin-toolkit --test line_tags` && OPT0 · check: `grep -q 'fn s72_two_tags_first_pin' crates/pin-toolkit/tests/line_tags.rs` · depends: Fork B
-- [ ] V1e1d.T25: S74, S75. `s74_removed_image_never_misreads` (`# 3.12, 3.13` over one image: `ok` while current; after a bump
+- [x] V1e1d.T25: S74, S75. `s74_removed_image_never_misreads` (`# 3.12, 3.13` over one image: `ok` while current; after a bump
   the moved verdict, never a quiet re-pin; `--accept-moved` appends its tag after the list, and the next run reads that), `s74_swapped_images_are_relabelled`
   (D620 per slot), `s75_third_service_joins`, `s75_own_tag_image_not_listed` (`$REG/busybox:1.36` beside two variable tags),
   `s74_notes_survive` (`# reviewed, ok`, `# approved` and `# latest` over one and two images: byte-identical after a plain run,
   after a third image is added, and with `--accept-moved`, which at most appends a tag), `list_in_context_file` (D437 by position), `list_with_escaped_neighbour` (D438 by position). Planted: read the first item
   on a count mismatch → the first red; replace a mismatched list → `s74_notes_survive` red.
   files: crates/pin-toolkit/tests/line_tags.rs · verify: `cargo test -p pin-toolkit --test line_tags` && OPT0 · check: `grep -q 'fn s74_removed_image_never_misreads' crates/pin-toolkit/tests/line_tags.rs` · depends: T24
-- [ ] V1e1d.T26: Property `runs_settle` (V §10 style), in its own binary (stub runs): ∀ line of 1–4 services over tags {1.0, 1.1,
+- [x] V1e1d.T26: Property `runs_settle` (V §10 style), in its own binary (stub runs): ∀ line of 1–4 services over tags {1.0, 1.1,
   2.0}, ∀ one-variable bump, ∀ {the old tag unchanged, rebuilt between the runs}, under `warn` and `quiet`: run, bump, run,
   then `--check` exits 0 and a third run writes nothing; the files differ only in digests and the comment. All lines of a
   round sit in one repository (≤ 40 stub runs). Planted: `after` keeps the old item of a writer → red; T2's `Repin` arm
@@ -324,13 +324,13 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
 
 ### Lane A2 — comment-only correction (`.worktrees/v1e1d-a2`; `tests/comment_only.rs`)
 
-- [ ] V1e1d.T27: S71 end to end. `s71_stale_label_corrected` (P1: `--check` exit 1, file unchanged; run: exit 0, only the
+- [x] V1e1d.T27: S71 end to end. `s71_stale_label_corrected` (P1: `--check` exit 1, file unchanged; run: exit 0, only the
   comment's bytes change; second run 0 edits; human row, JSON), `s71_retag_then_bump_is_no_moved_tag` (`3` → `3.19` same
   digest, run, then `3.20` with `3` moved on, `image-exact = "block"`: `pinned`, no `tag moved`), `s71_words_kept`
   (`# approved`, `# latest`, `# stable`: `ok`, `--check` 0, file unchanged, although the stub serves them as tags),
   `s71_unknown_version_kept` (`# 9.9`, 404 in this file's own stub). Planted: T2's arm removed → the first two red.
   files: crates/pin-toolkit/tests/comment_only.rs · verify: `cargo test -p pin-toolkit --test comment_only` && OPT0 · check: `grep -q 'fn s71_retag_then_bump_is_no_moved_tag' crates/pin-toolkit/tests/comment_only.rs` · depends: Fork B
-- [ ] V1e1d.T28: Its limits. `s71_context_file_silent`, `s71_escaped_token_skipped` (`skipped (edit site has escapes)`, exit 0),
+- [x] V1e1d.T28: Its limits. `s71_context_file_silent`, `s71_escaped_token_skipped` (`skipped (edit site has escapes)`, exit 0),
   `s71_case_d_and_e_pins` (a held case D and a held case E pin), `s71_requests` (record = tag: one manifest request; differing:
   one more, none repeated), `s71_registry_error_is_no_row` (the lookup of the recorded tag fails: `ok`). Planted: revert T3 →
   the first red.
@@ -340,9 +340,9 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
 
 ### Close (serial)
 
-- [ ] V1e1d.T29: Coverage-gap runs (§J) by the orchestrator, into `$RD/acceptance-1.md`.
+- [x] V1e1d.T29: Coverage-gap runs (§J) by the orchestrator, into `$RD/acceptance-1.md`.
   files: — · verify: the file names every §J item · check: — · depends: Join B
-- [ ] V1e1d.T30: ACCEPTANCE SWEEP (scratch worktree): re-plant every §E and §G.2 row, tick what was red; GATE, NIX, DRIFT, LEGS,
+- [x] V1e1d.T30: ACCEPTANCE SWEEP (scratch worktree): re-plant every §E and §G.2 row, tick what was red; GATE, NIX, DRIFT, LEGS,
   BUILDS; no `build-up: V1e1d` marker; MEM bounds once more. Into `$RD/acceptance-1.md`.
   files: docs/plans/v1e1d-plan.md (boxes) · verify: GATE && NIX && LEGS && BUILDS · check: `! grep -rq 'build-up: V1e1d' crates` · depends: T29
 - [ ] V1e1d.T31: README "Behaviour changes (V1e-1d)" (§D); amend the V1d entry (Recorded tag, Stale pins), "What gets skipped",
@@ -492,23 +492,23 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
 
 | Scenario (new ones go to V at T32) | Check (task) | Planted violation → red | Seen |
 |---|---|---|---|
-| S71 current digest, comment names another version (row 93) | `s71_stale_label_corrected` (T27), T2 units | the `Current` arm unchanged | [ ] |
-| S71 retag, then bump under `block` | `s71_retag_then_bump_is_no_moved_tag` (T27) | same | [ ] |
-| S71 words kept | `current_pin_with_word_comment_is_ok` (T2), `s71_words_kept` (T27), `t26h_…` (existing) | no version-word test | [ ] |
-| S71 moved re-pin corrects its comment (H5) | `moved_repin_corrects_the_comment` (T2), `runs_settle` (T26) | the `Repin` arm unchanged | [ ] |
-| S71 context file, escaped token | `context_relabel_has_no_row` (T3), `s71_context_file_silent` (T28) | revert T3 | [ ] |
-| S72 two tags, first pin (row 94; amends S55) | `s72_two_tags_first_pin` (T24), `s55_variants` (T12) | refuse unequal tags | [ ] |
-| S73 one of two tags bumped (row 95; amends S62, D439) | `s73_one_tag_bumped` (T24), `t45a_…lists_both_tags` (T10) | items swapped; the bumped tag alone | [ ] |
-| S73 blocked neighbour | `s73_blocked_neighbour` (T24), `repin_keeps_the_blocked_slots_tag` (T10) | a non-writer's item replaced | [ ] |
-| S74 count mismatch, notes | `recorded_none_on_count_mismatch` (T6), `repin_never_replaces_a_note` (T10), `s74_removed_image_never_misreads`, `s74_notes_survive` (T25) | the first item on mismatch; a mismatched list as a record | [ ] |
-| One word over several images | `after_table` (T8), `repin_beside_a_word_is_refused` (T10) | the `single` test dropped | [ ] |
-| S75 a third image joins | `site_pin_joins_a_record` (T12), `s75_third_service_joins` (T25) | list without the new slot | [ ] |
-| S55 one tag, one comment | `s55_row76_flow_line_one_comment` (existing) | `body` never collapses | [ ] |
-| Unknown neighbour | `site_pin_beside_unknown_slot_refused`, `site_pin_beside_a_note_refused` (T12) | the unknown rule dropped; `composed` tested only when known | [ ] |
-| Unit | `unit_covers_repins`, `routing_refusal_stops_no_repin`, `updated_drop_takes_the_line` (T13) | no call in `drop_pins`; units from every group | [ ] |
-| Runs settle | `runs_settle` (T26) | `after` keeps a writer's old item | [ ] |
-| Model unchanged | `model_parity` (T1), `spend_table` | a loader without `image_paths` (T14) | [ ] |
-| Memory | `pass_peak_memory_follow_heavy` (T18 ≤ 15.5 ×, T21 ≤ 14 ×), `refalias` (T17) | `docs` kept | [ ] |
+| S71 current digest, comment names another version (row 93) | `s71_stale_label_corrected` (T27), T2 units | the `Current` arm unchanged | [x] |
+| S71 retag, then bump under `block` | `s71_retag_then_bump_is_no_moved_tag` (T27) | same | [x] |
+| S71 words kept | `current_pin_with_word_comment_is_ok` (T2), `s71_words_kept` (T27), `t26h_…` (existing) | no version-word test | [x] |
+| S71 moved re-pin corrects its comment (H5) | `moved_repin_corrects_the_comment` (T2), `runs_settle` (T26) | the `Repin` arm unchanged | [x] |
+| S71 context file, escaped token | `context_relabel_has_no_row` (T3), `s71_context_file_silent` (T28) | revert T3 | [x] |
+| S72 two tags, first pin (row 94; amends S55) | `s72_two_tags_first_pin` (T24), `s55_variants` (T12) | refuse unequal tags | [x] |
+| S73 one of two tags bumped (row 95; amends S62, D439) | `s73_one_tag_bumped` (T24), `t45a_…lists_both_tags` (T10) | items swapped; the bumped tag alone | [x] |
+| S73 blocked neighbour | `s73_blocked_neighbour` (T24), `repin_keeps_the_blocked_slots_tag` (T10) | a non-writer's item replaced | [x] |
+| S74 count mismatch, notes | `recorded_none_on_count_mismatch` (T6), `repin_never_replaces_a_note` (T10), `s74_removed_image_never_misreads`, `s74_notes_survive` (T25) | the first item on mismatch; a mismatched list as a record | [x] |
+| One word over several images | `after_table` (T8), `repin_beside_a_word_is_refused` (T10) | the `single` test dropped | [x] |
+| S75 a third image joins | `site_pin_joins_a_record` (T12), `s75_third_service_joins` (T25) | list without the new slot | [x] |
+| S55 one tag, one comment | `s55_row76_flow_line_one_comment` (existing) | `body` never collapses | [x] |
+| Unknown neighbour | `site_pin_beside_unknown_slot_refused`, `site_pin_beside_a_note_refused` (T12) | the unknown rule dropped; `composed` tested only when known | [x] |
+| Unit | `unit_covers_repins`, `routing_refusal_stops_no_repin`, `updated_drop_takes_the_line` (T13) | no call in `drop_pins`; units from every group | [x] |
+| Runs settle | `runs_settle` (T26) | `after` keeps a writer's old item | [x] |
+| Model unchanged | `model_parity` (T1), `spend_table` | a loader without `image_paths` (T14) | [x] |
+| Memory | `pass_peak_memory_follow_heavy` (T18 ≤ 15.5 ×, T21 ≤ 14 ×), `refalias` (T17) | `docs` kept | [x] |
 
 ### §F Snippets
 
@@ -685,14 +685,14 @@ is a `budget_memory` shape, not a parity shape.
 
 | Invariant | Check | Plant | Seen |
 |---|---|---|---|
-| R1 a record never quiets a moved tag unless `repo:<record>` serves the held digest (D427, per slot) | T25 mismatch, `recorded_tag_unverified_keeps_moved_verdict` (existing) | bump without `taken_for` | [ ] |
-| R2 a wrong count or order never re-pins quietly | T6, T25 | the first item on mismatch | [ ] |
-| R3 bytes written into a comment are tag tokens or were already there; never a line break | T11, `after_round_trips` (T8) | drop the token test in `own_splice` | [ ] |
+| R1 a record never quiets a moved tag unless `repo:<record>` serves the held digest (D427, per slot) | T25 mismatch, `recorded_tag_unverified_keeps_moved_verdict` (existing) | bump without `taken_for` | [x] |
+| R2 a wrong count or order never re-pins quietly | T6, T25 | the first item on mismatch | [x] |
+| R3 bytes written into a comment are tag tokens or were already there; never a line break | T11, `after_round_trips` (T8) | drop the token test in `own_splice` | [x] |
 | R4 only the record's bytes and the digests change | T24, T26 | replace from the first `#` | [ ] |
-| R5 requests: at most one more per differing record; none for `off`, for context files with an equal record, or behind the leak guard | T28, `t45e_…` (existing), `off_decision_never_relabels` (T2) | look up before the decision | [ ] |
-| R6 one line costs linear work | `lines_index_linear` (T6) | `line_end` per use | [ ] |
-| R7 followed text: a followed file is never written; the comment holds the composed tag only (as V1e-1c) | T28 case D | — (existing `assert_no_marker` rule) | [ ] |
-| R8 a note never changes: only an item verified as a tag of its image, or equal to the composed tag, is replaced | `s74_notes_survive` (T25), `s71_words_kept` (T27), `repin_never_replaces_a_note` (T10) | no version-word test; a mismatched list as a record | [ ] |
+| R5 requests: at most one more per differing record; none for `off`, for context files with an equal record, or behind the leak guard | T28, `t45e_…` (existing), `off_decision_never_relabels` (T2) | look up before the decision | [x] |
+| R6 one line costs linear work | `lines_index_linear` (T6) | `line_end` per use | [x] |
+| R7 followed text: a followed file is never written; the comment holds the composed tag only (as V1e-1c) | T28 case D | — (existing `assert_no_marker` rule) | n/a |
+| R8 a note never changes: only an item verified as a tag of its image, or equal to the composed tag, is replaced | `s74_notes_survive` (T25), `s71_words_kept` (T27), `repin_never_replaces_a_note` (T10) | no version-word test; a mismatched list as a record | [x] |
 
 ### §H Type checking and testing strategy
 
