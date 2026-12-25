@@ -211,3 +211,88 @@ async fn d593_group_sources_path_read() {
     assert!(!out.contains(lib.to_str().unwrap()), "{out}");
     assert_eq!(run.files_api, [""; 0]);
 }
+
+/// The label of [`at_v1`]`("teama/ci-lib")`.
+const LABEL: &str = "teama/ci-lib@v1:build.yml";
+
+/// How a sibling `lib` cannot serve `v1`, and what is said of it; `true`: it
+/// is unusable, not only without the file.
+const UNSERVING: [(&str, &str, bool); 3] = [
+    ("reftable", "uses reftable", true),
+    ("partial", "lacks an object (partial clone)", true),
+    ("noref", "has no v1", false),
+];
+
+/// Two pipelines of `app` that include `build.yml` at `v1`, which the sibling
+/// `lib`, unserving as `how` says, cannot give.
+fn unserving(name: &str, how: &str) -> Scene {
+    let s = Scene::new(&format!("{name}-{how}"));
+    let text = pipeline(&at_v1("teama/ci-lib"));
+    s.app(&[
+        (".gitlab-ci.yml", &text),
+        ("second.gitlab-ci.yml", &text),
+    ]);
+    let lib = s.repo("g/lib", "teama/ci-lib");
+    let build = format!("{READER}{UNUSED}");
+    let commit = lib.commit(&[("build.yml", &build)]);
+    lib.branch("main", &commit);
+    if how != "noref" {
+        lib.tag("v1", &commit);
+    }
+    if how == "reftable" {
+        lib.config("core.repositoryformatversion", "1");
+        lib.config("extensions.refStorage", "reftable");
+    }
+    if how == "partial" {
+        lib.remove_object(&lib.blob(&build));
+        lib.config("remote.origin.promisor", "true");
+    }
+    s.trust_group();
+    s
+}
+
+/// S42 (D643, D654): by default the reason of the skipped use names the copy
+/// and why it did not serve, in the row, the note and the JSON alike.
+#[tokio::test]
+async fn s42_default_names_copy() {
+    for (how, why, _) in UNSERVING {
+        let s = unserving("s42", how);
+        let run = s.run("g/app", &[]).await;
+        let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+        let reason =
+            format!("include {LABEL} is not read (local copy ../lib {why}; api-includes = false)");
+        let row = format!(".gitlab-ci.yml:8  gitlab-ci:image  skipped ({reason})  ");
+        assert!(stdout.contains(&row), "{how}: {stdout}\n{stderr}");
+        let note = format!(".gitlab-ci.yml:6: $TAG not resolved ({reason})");
+        assert!(stderr.contains(&note), "{how}: {stderr}");
+        assert!(!format!("{stdout}{stderr}").contains("no local copy"));
+        assert_eq!(run.files_api, [""; 0], "{how}");
+
+        let run = s.run("g/app", &["--json"]).await;
+        let report: serde_json::Value = serde_json::from_str(&run.out.stdout).expect("JSON");
+        let rows = report["results"].as_array().expect("rows");
+        let images = rows.iter().filter(|r| r["kind"] == "image");
+        let reasons: Vec<_> = images.map(|r| r["reason"].as_str()).collect();
+        assert_eq!(reasons, [Some(&*reason); 2], "{how}: {report}");
+    }
+}
+
+/// S42 with `--api-includes` (D662): one request, and an unusable copy is
+/// said to be passed over, once, before the request's outcome.
+#[tokio::test]
+async fn s42_api_variant_notes_copy() {
+    for (how, why, unusable) in UNSERVING {
+        let s = unserving("s42-api", how);
+        let run = s.run("g/app", &["--api-includes"]).await;
+        let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+        let asked = "GET /gitlab/projects/teama%2Fci-lib/repository/files/build.yml/raw";
+        assert_eq!(run.files_api, [asked], "{how}: {stderr}");
+        let note = format!("pin-toolkit: note: local copy ../lib {why}; it is passed over");
+        let want = if unusable { vec![note.clone()] } else { vec![] };
+        assert_eq!(lines(&run, "it is passed over"), want, "{how}: {stderr}");
+        let failed = format!("include {LABEL} could not be read (HTTP 404");
+        let at = stderr.find(&failed);
+        assert!(at.is_some(), "{how}: {stdout}\n{stderr}");
+        assert!(!unusable || stderr.find(&note) < at, "{how}: {stderr}");
+    }
+}
