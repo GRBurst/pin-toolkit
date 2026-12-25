@@ -1,6 +1,6 @@
 //! A registry stub that lives over the runs of one test (V1e1d.T24–T28):
 //! one digest per repository, tag and build, so a test can rebuild a tag,
-//! drop one, or count the manifest requests between two runs. Include it
+//! retag, drop or break one, or see the manifest requests of its runs. Include it
 //! beside `mod support;`.
 
 #![allow(dead_code)] // every test binary uses a different subset
@@ -18,25 +18,42 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 /// The one registry host of the fixtures.
 pub const REG: &str = "reg.example.com";
 
-/// What an image (`repo:tag`) is: built `n` times, or gone (`None`).
-type Builds = Arc<Mutex<BTreeMap<String, Option<u32>>>>;
-
-/// The stub. Every tag of every repository is served unless [`Self::remove`]d.
-pub struct TagRegistry {
-    server: MockServer,
-    builds: Builds,
+/// What became of an image (`repo:tag`) not listed here: built once.
+#[derive(Clone)]
+enum State {
+    /// Pushed again this many times.
+    Built(u32),
+    /// A second tag of this image: the same digest.
+    TagOf(String),
+    /// Answers this HTTP status.
+    Refused(u16),
 }
 
-fn digest(image: &str, build: u32) -> String {
+type Images = Arc<Mutex<BTreeMap<String, State>>>;
+
+/// The stub. Every tag of every repository is served unless [`Self::refuse`]d.
+pub struct TagRegistry {
+    server: MockServer,
+    images: Images,
+}
+
+/// The digest `image` is served with, or the status it is refused with.
+fn served(images: &BTreeMap<String, State>, image: &str) -> Result<String, u16> {
+    let build = match images.get(image) {
+        None => 0,
+        Some(State::Built(n)) => *n,
+        Some(State::TagOf(other)) => return served(images, other),
+        Some(State::Refused(status)) => return Err(*status),
+    };
     let again = if build == 0 {
         String::new()
     } else {
         format!("#{build}")
     };
-    manifest_digest(format!("{REG}/{image}{again}").as_bytes())
+    Ok(manifest_digest(format!("{REG}/{image}{again}").as_bytes()))
 }
 
-struct Manifests(Builds);
+struct Manifests(Images);
 
 impl Respond for Manifests {
     fn respond(&self, req: &Request) -> ResponseTemplate {
@@ -44,10 +61,10 @@ impl Respond for Manifests {
             let (repo, tag) = rest.split_once("/manifests/")?;
             Some(format!("{repo}:{tag}"))
         });
-        let build = |i: &String| *self.0.lock().unwrap().get(i).unwrap_or(&Some(0));
-        match image.and_then(|i| build(&i).map(|n| digest(&i, n))) {
-            Some(d) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
-            None => ResponseTemplate::new(404),
+        let served = image.map(|i| served(&self.0.lock().unwrap(), &i));
+        match served.unwrap_or(Err(404)) {
+            Ok(d) => ResponseTemplate::new(200).insert_header("docker-content-digest", d),
+            Err(status) => ResponseTemplate::new(status),
         }
     }
 }
@@ -55,30 +72,40 @@ impl Respond for Manifests {
 impl TagRegistry {
     pub async fn start() -> Self {
         let server = MockServer::start().await;
-        let builds = Builds::default();
+        let images = Images::default();
         Mock::given(any())
-            .respond_with(Manifests(builds.clone()))
+            .respond_with(Manifests(images.clone()))
             .mount(&server)
             .await;
-        Self { server, builds }
+        Self { server, images }
     }
 
     /// The digest `repo:tag` is served with now.
     pub fn digest(&self, image: &str) -> String {
-        let build = *self.builds.lock().unwrap().get(image).unwrap_or(&Some(0));
-        digest(image, build.expect("image was removed"))
+        served(&self.images.lock().unwrap(), image).expect("image is refused")
+    }
+
+    fn set(&self, image: &str, state: State) {
+        self.images.lock().unwrap().insert(image.to_string(), state);
     }
 
     /// `repo:tag` is pushed again: the tag moves to another digest.
     pub fn rebuild(&self, image: &str) {
-        let mut builds = self.builds.lock().unwrap();
-        let n = builds.entry(image.to_string()).or_insert(Some(0));
-        *n = Some(n.unwrap_or(0) + 1);
+        let n = match self.images.lock().unwrap().get(image) {
+            Some(State::Built(n)) => *n,
+            _ => 0,
+        };
+        self.set(image, State::Built(n + 1));
     }
 
-    /// `repo:tag` answers 404 from now on.
-    pub fn remove(&self, image: &str) {
-        self.builds.lock().unwrap().insert(image.to_string(), None);
+    /// `repo:tag` is now a second tag of the image `of`.
+    pub fn tag(&self, image: &str, of: &str) {
+        self.set(image, State::TagOf(of.to_string()));
+    }
+
+    /// `repo:tag` answers `status` from now on.
+    pub fn refuse(&self, image: &str, status: u16) {
+        self.set(image, State::Refused(status));
     }
 
     /// The manifests asked for so far (`repo:tag`), one entry per request,
