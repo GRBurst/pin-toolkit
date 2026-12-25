@@ -201,11 +201,13 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
         docs: Vec::new(),
         hidden: None,
     };
+    let mut at = 0;
     for item in Parser::new_from_str(&src) {
         let (ev, span) = item.map_err(|e| ScanError {
             line: Some(e.marker().line()),
             msg: format!("invalid YAML: {}", e.info()),
         })?; // unreachable: parse() accepted src
+        super::parsed(&mut at, span.end.index());
         b.event(ev, &span)?;
     }
     *left -= b.w.path_bytes;

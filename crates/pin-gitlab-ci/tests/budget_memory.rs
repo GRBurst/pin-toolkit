@@ -22,6 +22,8 @@ use pin_core::follow::External;
 use pin_core::git::Remote;
 use pin_core::origin::{Exceeded, Project};
 use pin_core::plugin::{KindSet, Plugin, ProjectEnv, Selection};
+use pin_core::test_clock::{CpuBound, thread_cpu};
+use pin_core::yaml::take_parsed;
 use pin_gitlab_ci::discover::PinTarget;
 use pin_gitlab_ci::{GitlabCi, KINDS};
 
@@ -660,7 +662,7 @@ fn units_of(files: &MemFiles, cap: usize) -> usize {
 }
 
 /// Peak heap bytes of one `project()` on `shape` at size `over`, the smallest
-/// that exceeds `cap` (the model stops at the cap), and its seconds.
+/// that exceeds `cap` (the model stops at the cap), and its CPU seconds.
 /// `BUDGET_OVER_PCT=200` takes a larger input (memory past the cap grows with
 /// the input, not with the units).
 pub fn one_peak(shape: &Shape, cap: usize, over: usize) -> (usize, f64) {
@@ -668,9 +670,9 @@ pub fn one_peak(shape: &Shape, cap: usize, over: usize) -> (usize, f64) {
     let over = (shape.build)((over * pct / 100).clamp(shape.from, shape.max));
     let base = A.live();
     A.reset_peak();
-    let t = Instant::now();
+    let t = thread_cpu();
     let m = project(&over, cap);
-    let (peak, secs) = (A.peak() - base, t.elapsed().as_secs_f64());
+    let (peak, secs) = (A.peak() - base, thread_cpu() - t);
     drop(m);
     (peak, secs)
 }
@@ -806,7 +808,8 @@ fn allocator_counts_a_known_allocation() {
     );
 }
 
-/// The table of §F.8: `one` and `two` per unit of the cap, per shape and cap.
+/// The table of §F.8: `one` and `two` per unit of the cap, per shape and cap;
+/// the seconds are CPU seconds of `one`.
 #[test]
 #[ignore = "release: prints the table"]
 fn measure_bytes_per_unit() {
@@ -1020,26 +1023,19 @@ fn two_models_of_variable_names_stay_bounded() {
     assert!(over.is_empty(), "{over:?}");
 }
 
-/// The 1-minute load average when it is above half the cores.
-fn busy_machine() -> Option<f64> {
-    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
-    let load: f64 = text.split(' ').next()?.parse().ok()?;
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    (load > cores as f64 / 2.0).then_some(load)
-}
-
+/// N4 (T30): the seconds one model takes at the default cap, in CPU time of
+/// this thread, so waiting for a core does not count ([`CpuBound`]).
 #[test]
 #[ignore = "release"]
 fn timing_at_cap() {
-    // N4 (T30): wall time means nothing on a busy machine (loadavg 22 on 16
-    // cores turned 2.8 s into 11.2 s); the test says so and skips.
-    if let Some(load) = busy_machine() {
-        eprintln!("timing_at_cap skipped: load average {load} (more than half the cores)");
-        return;
-    }
     for shape in SHAPES {
-        let secs = row(shape, DEFAULT).secs;
-        assert!(secs <= 5.0, "{}: {secs:.1} s", shape.name);
+        let _lock = serial();
+        let over = fit_size(shape, DEFAULT).over;
+        let mut bound = CpuBound::new(shape.name, 5.0);
+        while bound.again() {
+            bound.took(one_peak(shape, DEFAULT, over).1);
+        }
+        bound.check();
     }
 }
 
@@ -2192,16 +2188,34 @@ fn refused_followed_files_walk_once() {
         "1,".repeat(109_999),
         "]".repeat(80)
     );
-    let mut left = pin_core::yaml::MAX_PATH_BYTES;
-    let start = Instant::now();
-    for _ in 0..FOLLOWED_FILES {
-        let got = GitlabCi.external_ok(&text, &mut left);
-        assert_eq!(got, Err("too large".into()));
+    walks_once("REFUSED", &text);
+}
+
+/// [`FOLLOWED_FILES`] copies of `text` refused against one path budget: the
+/// parser gets through at most `ONCE` texts in all (a full walk of each
+/// would be 150), and the CPU time stays under 10 s.
+fn walks_once(label: &str, text: &str) {
+    const ONCE: usize = 3;
+    let mut bound = CpuBound::new(label, 10.0);
+    while bound.again() {
+        let mut left = pin_core::yaml::MAX_PATH_BYTES;
+        take_parsed();
+        let start = thread_cpu();
+        for _ in 0..FOLLOWED_FILES {
+            let got = GitlabCi.external_ok(text, &mut left);
+            assert_eq!(got, Err("too large".into()));
+        }
+        let secs = thread_cpu() - start;
+        let parsed = take_parsed();
+        println!(
+            "{label} {FOLLOWED_FILES} files {secs:.2} s, left {left}, parsed {:.2} texts",
+            parsed as f64 / text.len() as f64
+        );
+        assert_eq!(left, 0);
+        assert!(parsed <= ONCE * text.len(), "{parsed} of {}", text.len());
+        bound.took(secs);
     }
-    let secs = start.elapsed().as_secs_f64();
-    println!("REFUSED {FOLLOWED_FILES} files {secs:.2} s, left {left}");
-    assert_eq!(left, 0);
-    assert!(secs < 10.0, "{secs:.2} s");
+    bound.check();
 }
 
 /// V1e1a.T46i (review M1, D574): 150 followed files of the T46f shape plus
@@ -2223,14 +2237,7 @@ fn tab_retry_followed_files_walk_once() {
         "1,".repeat(109_999),
         "]".repeat(80)
     );
-    let mut left = pin_core::yaml::MAX_PATH_BYTES;
-    let start = Instant::now();
-    for _ in 0..FOLLOWED_FILES {
-        let got = GitlabCi.external_ok(&text, &mut left);
-        assert_eq!(got, Err("too large".into()));
-    }
-    let secs = start.elapsed().as_secs_f64();
-    println!("TAB RETRIES {FOLLOWED_FILES} files {secs:.2} s, left {left}");
+    walks_once("TAB RETRIES", &text);
     let start = Instant::now();
     let mut run = pin_core::yaml::MAX_PATH_BYTES;
     let tree = pin_core::yaml::tree_within(&text, &mut run).map(|_| ());
@@ -2240,8 +2247,6 @@ fn tab_retry_followed_files_walk_once() {
     let scan = pin_core::yaml::scan(&text, pin_core::yaml::ScanOpts::default()).map(|_| ());
     let scan_secs = start.elapsed().as_secs_f64();
     println!("RUN FILE scan {scan_secs:.2} s, {scan:?}");
-    assert_eq!(left, 0);
-    assert!(secs < 10.0, "{secs:.2} s");
 }
 
 /// V1e1a.T46b (final review H2, D567): 14 followed files of 77 KB whose

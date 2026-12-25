@@ -829,9 +829,11 @@ fn walk(
         path_bytes: 0,
         path_max,
     };
+    let mut at = 0;
     for item in Parser::new_from_str(src) {
         let built = walker.path_bytes;
         let (ev, span) = item.map_err(|e| {
+            parsed(&mut at, e.marker().index());
             let marker = (e.info() == TAB_AFTER_COLON).then(|| e.marker().index());
             let err = ScanError {
                 line: Some(e.marker().line()),
@@ -839,11 +841,31 @@ fn walk(
             };
             (err, marker, built)
         })?;
+        parsed(&mut at, span.end.index());
         walker
             .event(ev, &span)
             .map_err(|e| (e, None, walker.path_bytes))?;
     }
     Ok((walker.nodes, walker.breaks))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local!(static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// The characters the parser has got through on this thread since the last
+/// call, over every parse, so that tests bound the work without a clock.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn take_parsed() -> usize {
+    PARSED.take()
+}
+
+/// One parse moved from char `at` to `to` (counted in tests only).
+fn parsed(at: &mut usize, to: usize) {
+    let to = to.max(*at);
+    #[cfg(any(test, feature = "test-support"))]
+    PARSED.set(PARSED.get() + (to - *at));
+    *at = to;
 }
 
 /// `src` with the tab run that ends at char `marker` blanked (tab → space:
@@ -2127,6 +2149,7 @@ mod tests {
 
     /// Linear: the crossing check finds each mask's line in one lookup, not
     /// by a scan back to the line start (1 MiB of templates on one line).
+    /// Thread CPU time; the wait only ends a hang.
     #[test]
     fn crossing_check_is_linear() {
         const MIB: usize = 1 << 20;
@@ -2134,15 +2157,24 @@ mod tests {
             format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(MIB / 7)),
             format!("a: x{}\nb: c\n", "{{ x }}".repeat(MIB / 7)),
         ];
-        for t in texts {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(scan(&t, mask_on()).map(|n| n.len()));
-            });
-            let got = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("scan did not finish within 5 s");
-            assert_eq!(got, Ok(2));
+        for (i, t) in texts.into_iter().enumerate() {
+            let t = std::sync::Arc::new(t);
+            let mut bound = crate::test_clock::CpuBound::new(&format!("text {i}"), 5.0);
+            while bound.again() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let t = t.clone();
+                std::thread::spawn(move || {
+                    let start = crate::test_clock::thread_cpu();
+                    let got = scan(&t, mask_on()).map(|n| n.len());
+                    let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
+                });
+                let (got, secs) = rx
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("scan did not finish within 120 s");
+                assert_eq!(got, Ok(2));
+                bound.took(secs);
+            }
+            bound.check();
         }
     }
 
