@@ -341,3 +341,34 @@ async fn local_blob_over_cap_no_fallback() {
         too_large(&s, flags).await;
     }
 }
+
+/// D660: a component's two template paths go through the copies first. `lib`
+/// has only the second one, so it is read there, and GitLab is asked for no
+/// file.
+#[tokio::test]
+async fn component_second_template_local() {
+    let s = Scene::new("component");
+    let include = "  - component: gitlab.example.com/teama/ci-lib/build@v1\n";
+    let image = "registry.example.com/teama/app:$TAG";
+    let app = format!("include:\n{include}variables:\n  TAG: \"1.0\"\napp:\n  image: {image}\n");
+    s.app(&[(".gitlab-ci.yml", &app)]);
+    let lib = s.repo("g/lib", "teama/ci-lib");
+    let template = "templates/build/template.yml";
+    let commit = lib.commit(&[(template, &format!("{READER}{UNUSED}"))]);
+    lib.tag("v1", &commit);
+    s.trust_group();
+    for flags in [&[][..], &["--api-includes"]] {
+        let run = s.run("g/app", flags).await;
+        let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+        let label = "gitlab.example.com/teama/ci-lib/build@v1";
+        let why = format!("$TAG is also used at {label}:3 (script)");
+        let row = format!(".gitlab-ci.yml:4  gitlab-ci:image  skipped ({why})  ");
+        assert!(stdout.contains(&row), "{flags:?}: {stdout}\n{stderr}");
+        let note = format!(
+            "pin-toolkit: note: include {label} is read from the local copy ../lib at \
+             refs/tags/v1 ({commit})"
+        );
+        assert_eq!(lines(&run, " is read from "), [note], "{stderr}");
+        assert_eq!(run.files_api, [""; 0], "{flags:?}");
+    }
+}
