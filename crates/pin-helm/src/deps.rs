@@ -674,6 +674,9 @@ mod tests {
             ),
             (format!("\n- {{version: ~1.2,\n   {red}}}\n"), &[NO_PLACE]),
             (format!("\n- {{version: 1.2.7,\n   {red}}}\n"), &["ok"]),
+            // a trailing comma leaves the collection open
+            (format!("\n- {{version: ~1.2, {red},\n  }}\n"), &[NO_PLACE]),
+            (format!("\n- {{version: ~1.2, {red}, }}\n"), &["ok"]),
             // in a string of several lines
             (
                 format!("\n- {{{red}, version: ~1.2, alias: \"a\n    b\"}}\n"),

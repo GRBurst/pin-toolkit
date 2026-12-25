@@ -710,8 +710,13 @@ impl Walker<'_> {
             (Event::MappingEnd | Event::SequenceEnd, Some((start, depth)))
                 if self.depth == depth + 1 =>
             {
-                // the span runs past the bracket over blanks and a comment
-                self.flows.push(start..self.bytes(span)?.0 + 1);
+                // the span runs past the bracket over blanks and a comment,
+                // and after a trailing comma a mapping ends at that comma
+                let mut at = self.bytes(span)?.0;
+                if self.src.get(at) == Some(&b',') {
+                    at = skip_blanks(self.src, at + 1, self.src.len());
+                }
+                self.flows.push(start..at + 1);
                 self.flow = None;
             }
             _ => {}
@@ -1368,7 +1373,6 @@ mod tests {
         );
     }
 
-    /// §14.1 L3, D140 (F.4): the insertion point of a block `key:` null.
     #[test]
     fn flow_spans_table() {
         let masked = ScanOpts {
@@ -1392,6 +1396,12 @@ mod tests {
                 "a: &x [1]\nb: !t {c: 1}\nd: &y !t [ ]\n",
                 &["[1]", "{c: 1}", "[ ]"],
             ),
+            // after a trailing comma, the end of a mapping is not at its bracket
+            ("a: {b: 1, }\nc: [1, ]\n", &["{b: 1, }", "[1, ]"]),
+            (
+                "- {b: {c: 1,},\n   # }\n\t\r\n  }\n- d\n",
+                &["{b: {c: 1,},\n   # }\n\t\r\n  }"],
+            ),
             // keys, and what no node is made of
             ("{a: 1}: b\n? [c]\n: [d]\n", &["{a: 1}", "[c]", "[d]"]),
             ("a: [1]\n---\nb: [2]\n", &["[1]", "[2]"]),
@@ -1411,6 +1421,7 @@ mod tests {
         );
     }
 
+    /// §14.1 L3, D140 (F.4): the insertion point of a block `key:` null.
     #[test]
     fn insert_at_table() {
         let rows: [(&str, &str, bool, Option<usize>); 12] = [
