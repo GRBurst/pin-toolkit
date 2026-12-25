@@ -1,24 +1,35 @@
 //! `index.yaml` of a Helm repository, read as a hostile text: one pass, no
 //! tree, only the fields a pick needs, and no word of it in an error.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
-use saphyr_parser::{Event, Parser, ScalarStyle, StrInput};
+use saphyr_parser::{BufferedInput, Event, Parser, ScalarStyle};
 use serde::Deserialize;
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::oci::chart::is_helm_exact;
 use crate::yaml::{MAX_DEPTH, is_number};
 
+/// Entries read per index, kept or not (D741).
+pub(crate) const MAX_VERSIONS: usize = 200_000;
 /// Masterminds' limit for a version text.
 const MAX_VERSION_BYTES: usize = 256;
+
+/// Characters the YAML parser may read without giving an event: it holds a
+/// flow collection that may be a key as a whole, at about 128 bytes per
+/// character (D749).
+const MAX_PENDING: usize = 256 * 1024;
 
 const NOT_AN_INDEX: &str = "index.yaml: not a repository index";
 const DUPLICATE_KEY: &str = "index.yaml: duplicate key";
 const NUMBER: &str = "index.yaml: chart version is an unquoted number";
 const ALIAS: &str = "index.yaml: aliases are not supported";
 const TOO_DEEP: &str = "index.yaml: nested too deeply";
+const TOO_MANY: &str = "index.yaml: more than 200000 chart versions";
+const TOO_LARGE: &str = "index.yaml: flow collection or scalar too large";
 
 /// The versions of each chart in file order, with their release times
 /// (unix seconds, `None` = unknown).
@@ -84,14 +95,45 @@ impl Item {
 /// stricter than Helm.
 fn json(text: &str) -> Result<Index, String> {
     let mut json = serde_json::Deserializer::from_str(text);
-    json.deserialize_map(JsonIndex)
+    let count = Count::default();
+    json.deserialize_map(JsonIndex(&count))
         .and_then(|index| json.end().map(|()| index))
-        .map_err(|_| NOT_AN_INDEX.into())
+        .map_err(|_| {
+            if count.is_over() {
+                TOO_MANY
+            } else {
+                NOT_AN_INDEX
+            }
+            .into()
+        })
 }
 
-struct JsonIndex;
+/// What a JSON index has given so far. A chart without a version takes
+/// memory too.
+#[derive(Default)]
+struct Count {
+    charts: Cell<usize>,
+    items: Cell<usize>,
+}
 
-impl<'de> Visitor<'de> for JsonIndex {
+impl Count {
+    /// Tells this limit from an error of the text.
+    fn is_over(&self) -> bool {
+        self.charts.get().max(self.items.get()) > MAX_VERSIONS
+    }
+}
+
+fn one_more(n: &Cell<usize>) -> Result<(), &'static str> {
+    n.set(n.get() + 1);
+    if n.get() > MAX_VERSIONS {
+        return Err(TOO_MANY);
+    }
+    Ok(())
+}
+
+struct JsonIndex<'a>(&'a Count);
+
+impl<'de> Visitor<'de> for JsonIndex<'_> {
     type Value = Index;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -106,7 +148,7 @@ impl<'de> Visitor<'de> for JsonIndex {
                     api_version = Some(map.next_value::<Option<String>>()?);
                 }
                 "entries" if entries.is_none() => {
-                    entries = Some(map.next_value_seed(JsonEntries)?);
+                    entries = Some(map.next_value_seed(JsonEntries(self.0))?);
                 }
                 "apiVersion" | "entries" => return Err(A::Error::custom(DUPLICATE_KEY)),
                 _ => drop(map.next_value::<IgnoredAny>()?),
@@ -119,9 +161,9 @@ impl<'de> Visitor<'de> for JsonIndex {
     }
 }
 
-struct JsonEntries;
+struct JsonEntries<'a>(&'a Count);
 
-impl<'de> DeserializeSeed<'de> for JsonEntries {
+impl<'de> DeserializeSeed<'de> for JsonEntries<'_> {
     type Value = Index;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Index, D::Error> {
@@ -129,7 +171,7 @@ impl<'de> DeserializeSeed<'de> for JsonEntries {
     }
 }
 
-impl<'de> Visitor<'de> for JsonEntries {
+impl<'de> Visitor<'de> for JsonEntries<'_> {
     type Value = Index;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -143,7 +185,8 @@ impl<'de> Visitor<'de> for JsonEntries {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
         let mut index = Index::default();
         while let Some(chart) = map.next_key::<String>()? {
-            let versions = map.next_value_seed(JsonItems)?;
+            one_more(&self.0.charts).map_err(A::Error::custom)?;
+            let versions = map.next_value_seed(JsonItems(self.0))?;
             if index.0.insert(chart, versions).is_some() {
                 return Err(A::Error::custom(DUPLICATE_KEY));
             }
@@ -152,9 +195,9 @@ impl<'de> Visitor<'de> for JsonEntries {
     }
 }
 
-struct JsonItems;
+struct JsonItems<'a>(&'a Count);
 
-impl<'de> DeserializeSeed<'de> for JsonItems {
+impl<'de> DeserializeSeed<'de> for JsonItems<'_> {
     type Value = Vec<(String, Option<i64>)>;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
@@ -162,7 +205,7 @@ impl<'de> DeserializeSeed<'de> for JsonItems {
     }
 }
 
-impl<'de> Visitor<'de> for JsonItems {
+impl<'de> Visitor<'de> for JsonItems<'_> {
     type Value = Vec<(String, Option<i64>)>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -176,6 +219,7 @@ impl<'de> Visitor<'de> for JsonItems {
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
         let mut kept = Vec::new();
         while let Some(item) = items.next_element::<Option<Item>>()? {
+            one_more(&self.0.items).map_err(A::Error::custom)?;
             kept.extend(item.and_then(Item::kept));
         }
         Ok(kept)
@@ -207,27 +251,66 @@ fn has_elements<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     d.deserialize_any(Any)
 }
 
+/// The text on its way to the YAML parser: it ends after [`MAX_PENDING`]
+/// characters without an event.
+struct Feed<'a> {
+    text: std::str::Chars<'a>,
+    /// Characters given out since the last event.
+    pending: Rc<Cell<usize>>,
+}
+
+impl Iterator for Feed<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let pending = self.pending.get();
+        if pending == MAX_PENDING {
+            return None;
+        }
+        self.pending.set(pending + 1);
+        self.text.next()
+    }
+}
+
 /// The first document of a YAML index, read event by event. Each method
 /// reads one node, whose first event is the next one.
 struct Yaml<'a> {
-    events: Parser<'a, StrInput<'a>>,
+    events: Parser<'a, BufferedInput<Feed<'a>>>,
+    /// As in [`Feed`].
+    pending: Rc<Cell<usize>>,
     /// The open collections.
     depth: usize,
+    /// Entries of charts so far, kept or not.
+    items: usize,
     /// A key of an index was seen, so a syntax error is one of an index.
     is_index: bool,
 }
 
 impl<'a> Yaml<'a> {
     fn new(text: &'a str) -> Self {
+        let pending = Rc::default();
+        let feed = Feed {
+            text: text.chars(),
+            pending: Rc::clone(&pending),
+        };
         Self {
-            events: Parser::new_from_str(text),
+            events: Parser::new_from_iter(feed),
+            pending,
             depth: 0,
+            items: 0,
             is_index: false,
         }
     }
 
     fn next(&mut self) -> Result<Event<'a>, String> {
-        let event = match self.events.next() {
+        let event = self.events.next();
+        // Before the count starts anew: after the cut the parser still gives
+        // the events it holds.
+        if self.pending.get() == MAX_PENDING {
+            return Err(TOO_LARGE.into());
+        }
+        self.pending.set(0);
+        let event = match event {
             Some(Ok((event, _))) => event,
             Some(Err(e)) if self.is_index => {
                 let line = e.marker().line();
@@ -294,8 +377,15 @@ impl<'a> Yaml<'a> {
             other => return null(&other).map(|()| kept),
         }
         loop {
-            match self.next()? {
-                Event::SequenceEnd => return Ok(kept),
+            let event = self.next()?;
+            if event == Event::SequenceEnd {
+                return Ok(kept);
+            }
+            self.items += 1;
+            if self.items > MAX_VERSIONS {
+                return Err(TOO_MANY.into());
+            }
+            match event {
                 Event::MappingStart(..) => kept.extend(self.item()?.kept()),
                 other => null(&other)?,
             }
@@ -331,6 +421,9 @@ impl<'a> Yaml<'a> {
             Event::Scalar(..) | Event::Alias(_) => return Err(ALIAS.into()),
             _ => return Err(NOT_AN_INDEX.into()),
         };
+        if seen.len() == MAX_VERSIONS {
+            return Err(TOO_MANY.into());
+        }
         if !seen.insert(key.clone()) {
             return Err(DUPLICATE_KEY.into());
         }
@@ -679,6 +772,186 @@ generated: 2024-05-06T07:08:09Z
         ];
         for text in rows {
             assert_eq!(parse(&text), Err(NOT_AN_INDEX.into()), "{text}");
+        }
+    }
+
+    #[test]
+    fn index_limits() {
+        let max = MAX_VERSIONS;
+        assert_eq!(
+            TOO_MANY,
+            format!("index.yaml: more than {max} chart versions")
+        );
+        assert_eq!(parse(&with(&"  -\n".repeat(max))).map(|_| ()), Ok(()));
+        let nulls = |n: usize| json_of(&vec!["null"; n].join(","));
+        assert_eq!(parse(&nulls(max)).map(|_| ()), Ok(()));
+        let half = "  -\n".repeat(max / 2);
+        let kept = r#"{"name":"r","version":"1.0.0","urls":[0]}"#;
+        let charts: String = (0..=max).map(|i| format!("\n  c{i}:")).collect();
+        let json_charts: Vec<String> = (0..=max).map(|i| format!("\"{i}\":[]")).collect();
+        let rows = [
+            (with(&"  -\n".repeat(max + 1)), TOO_MANY),
+            (with(&format!("{half}  other:\n{half}  -\n")), TOO_MANY),
+            (nulls(max + 1), TOO_MANY),
+            (json_of(&vec![kept; max + 1].join(",")), TOO_MANY),
+            // Charts without a version take memory too.
+            (format!("apiVersion: v1\nentries:{charts}\n"), TOO_MANY),
+            (
+                format!(
+                    r#"{{"apiVersion":"v1","entries":{{{}}}}}"#,
+                    json_charts.join(",")
+                ),
+                TOO_MANY,
+            ),
+        ];
+        for (text, want) in rows {
+            assert_eq!(
+                parse(&text).map(|_| ()),
+                Err(want.into()),
+                "{}",
+                &text[..60]
+            );
+        }
+    }
+
+    #[test]
+    fn index_depth_is_limited() {
+        // The map of the index is the first level.
+        let deep = |levels: usize| format!("apiVersion: v1\nx:\n  {}a\n", "- ".repeat(levels - 1));
+        assert_eq!(parse(&deep(MAX_DEPTH)), Ok(Index::default()));
+        assert_eq!(parse(&deep(MAX_DEPTH + 1)), Err(TOO_DEEP.into()));
+        let flow = format!("apiVersion: v1\nx: {}\n", "[".repeat(100_000));
+        assert!(parse(&flow).is_err());
+    }
+
+    /// An alias where a version or its fate could hide.
+    #[test]
+    fn index_refuses_aliases_on_its_path() {
+        let entries = |rest: &str| format!("apiVersion: v1\nx: &a {{b: [c]}}\n{rest}\n");
+        let item =
+            |field: &str| entries(&format!("entries:\n  redis:\n  - name: redis\n    {field}"));
+        let rows = [
+            entries("entries: *a"),
+            entries("entries:\n  redis: *a"),
+            entries("entries:\n  redis:\n  - *a"),
+            entries("<<: *a"),
+            entries("entries:\n  <<: *a"),
+            item("<<: *a"),
+            item("*a : b"),
+            item("type: *a"),
+            item("version: *a"),
+            item("urls: *a"),
+            item("created: *a"),
+            entries("entries:\n  redis:\n  - name: *a"),
+        ];
+        for text in rows {
+            assert_eq!(parse(&text), Err(ALIAS.into()), "{text}");
+        }
+        // Elsewhere it is passed over, not followed.
+        let mut bomb = String::from("x0: &b0 [0, 0]\n");
+        for i in 0..200 {
+            let next = format!("x{}: &b{} [*b{i}, *b{i}, *b{i}]\n", i + 1, i + 1);
+            bomb.push_str(&next);
+        }
+        let start = std::time::Instant::now();
+        let text = format!(
+            "apiVersion: v1\n{bomb}entries:\n  redis:\n  \
+             - {{name: redis, version: 1.0.0, home: *b200, urls: [*b200]}}\n"
+        );
+        assert_eq!(names(&text), ["1.0.0"]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn index_drops_a_long_version() {
+        let long = |n: usize| format!("1.0.0-{}", "a".repeat(n - 6));
+        let item = |v: &str| format!("  - {{name: redis, version: {v}, urls: [a]}}\n");
+        let text = with(&(item(&long(256)) + &item(&long(257))));
+        assert_eq!(names(&text), [long(256)]);
+    }
+
+    #[test]
+    fn index_refuses_another_page() {
+        let pages = [
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<body class=\"a: b\">\n<p>Sign in: x</p>\n",
+            "<html>\n<style>a { b: c; }</style>\n\t<p>&copy; *x</p></html>",
+            "<p>Status: down</p>\n<p>\n",
+            "Not found",
+            "404: Not Found",
+            "\u{0}\u{1}",
+        ];
+        for page in pages {
+            assert_eq!(parse(page), Err(NOT_AN_INDEX.into()), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn index_flow_is_bounded() {
+        let zeros = |n: usize| format!("[{}0]", "0,".repeat(n));
+        // A list item, which the parser reads ahead: it may be a key.
+        let text = format!("apiVersion: v1\nx:\n- {}\n", zeros(4 << 20));
+        let yaml = Yaml::new(&text);
+        let pending = Rc::clone(&yaml.pending);
+        assert_eq!(yaml.index(), Err(TOO_LARGE.into()));
+        assert_eq!(pending.get(), MAX_PENDING);
+        let scalar = "a ".repeat(1 << 20);
+        for text in [
+            format!("apiVersion: v1\nx: \"{scalar}\"\n"),
+            format!("apiVersion: v1\nx: |\n  {scalar}\n"),
+            format!("apiVersion: v1\n# {scalar}\nx: 1\n"),
+        ] {
+            assert_eq!(parse(&text), Err(TOO_LARGE.into()), "{}", &text[..24]);
+        }
+        // Only what has no event counts.
+        let text = format!(
+            "apiVersion: v1\nx:\n{}",
+            format!("- {}\n", zeros(9999)).repeat(20)
+        );
+        assert_eq!(parse(&text), Ok(Index::default()));
+    }
+
+    /// An error is one of the fixed texts, whatever the body holds.
+    #[test]
+    fn index_errors_never_echo() {
+        let secret = "s3cr3t";
+        let deep = "- ".repeat(300);
+        let rows = [
+            format!("{secret}: ["),
+            secret.to_string(),
+            format!("{{\"{secret}\": }}"),
+            json_of(&format!(r#""{secret}""#)),
+            json_of(&format!(r#"{{"urls": "{secret}"}}"#)),
+            json_of(&format!(r#"{{"name": "{secret}", "name": "{secret}"}}"#)),
+            json_of(&format!("null, {secret}")),
+            with(&format!("  - *{secret}\n")),
+            with(&format!("  - {{home: *{secret}}}\n")),
+            with(&format!("  - !{secret}!x a\n")),
+            with(&format!("  - \"\\{secret}\"\n")),
+            with(&format!("  - {{version: 1.10, name: {secret}}}\n")),
+            with(&format!("  - {{{secret}: 1, {secret}: 2}}\n")),
+            with(&format!("  - {secret}\n")),
+            with(&format!("  - {{name: {secret}\n  - ]\n")),
+            with(&format!("  - x: &{secret} a\n    version: *{secret}\n")),
+            with(&format!("  - {secret}: {deep}{secret}\n")),
+            with(&format!("  - {secret}:\n    {deep}{secret}\n")),
+            with(&format!("  - \"{secret}{}\"\n", " ".repeat(300 * 1024))),
+        ];
+        let fixed = [
+            NOT_AN_INDEX,
+            DUPLICATE_KEY,
+            NUMBER,
+            ALIAS,
+            TOO_DEEP,
+            TOO_MANY,
+            TOO_LARGE,
+        ];
+        for text in rows {
+            let e = parse(&text).expect_err(&text);
+            let line = e.strip_prefix("index.yaml: invalid YAML at line ");
+            assert!(
+                fixed.contains(&e.as_str()) || line.is_some_and(|n| n.parse::<usize>().is_ok()),
+                "{e}"
+            );
         }
     }
 }
