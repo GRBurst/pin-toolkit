@@ -71,7 +71,7 @@ disjoint (§B.3).
 
 ### Lane C — the check in the follow phase (`.worktrees/v1e2b-c`; ∥ K; T2–T9; legs C1 T2–T4, C2 T5–T8, C3 T9a, T9)
 
-- [ ] V1e2b.T2: Branch-like (D671; VD58). `fn branch_like(git_ref: Option<&str>, l: &Located) -> bool` (§F.2). RED
+- [x] V1e2b.T2: Branch-like (D671; VD58). `fn branch_like(git_ref: Option<&str>, l: &Located) -> bool` (§F.2). RED
   (`follow.rs` tests): `branch_like_table`: no ref → yes; found at `refs/remotes/origin/R` → yes; only at `refs/heads/R`
   → yes; found at `refs/tags/R` → no; a 40-hex commit → no; a branch whose name is 40 hex →
   no; 39 hex and upper-case hex found as branches → yes. Property `branch_like_iff_no_tag_no_sha` (∀ ref × refname of

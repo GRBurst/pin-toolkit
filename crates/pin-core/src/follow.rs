@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::diag::WarnClass;
+use crate::git::is_commit_sha;
 use crate::git::read_at::{GitReadError, Located, Miss, Unusable};
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
@@ -706,6 +707,13 @@ pub(crate) enum Upstream {
     Ask(Admitted),
     /// It may not be asked: why.
     Refused(String),
+}
+
+/// The file `l`, wanted at `git_ref`, was found at a ref that can move (VD58,
+/// D671): neither a tag of the copy nor a commit id.
+#[allow(dead_code)] // build-up: V1e2b.T3
+fn branch_like(git_ref: Option<&str>, l: &Located) -> bool {
+    !l.refname.starts_with("refs/tags/") && !git_ref.is_some_and(is_commit_sha)
 }
 
 /// The check of `check-upstream` for the file `l` that a copy has at the
@@ -1530,6 +1538,69 @@ mod tests {
             commit: "c".repeat(40),
             blob: "b".repeat(40),
             size: 5,
+        }
+    }
+
+    /// [`located`], found at `refname`.
+    fn found_at(refname: &str) -> Located {
+        Located {
+            refname: refname.into(),
+            ..located()
+        }
+    }
+
+    /// Every ref as an include writes it, with every name a copy can have it
+    /// at (VD50): its folders, and the commit id itself.
+    fn refs_and_names() -> Vec<(Option<String>, String)> {
+        let sha = "0123456789abcdef".repeat(3)[..40].to_owned();
+        let refs = [
+            "v1".to_owned(),
+            "refs/tags/v1".to_owned(),
+            sha.clone(),
+            sha[..39].to_owned(),
+            sha.to_uppercase(),
+        ];
+        let mut all = vec![(None, "refs/remotes/origin/HEAD".to_owned())];
+        for r in refs {
+            for folder in ["refs/tags", "refs/remotes/origin", "refs/heads"] {
+                all.push((Some(r.clone()), format!("{folder}/{r}")));
+            }
+        }
+        all.push((Some(sha.clone()), sha));
+        all
+    }
+
+    /// D671: a ref that can move: the default branch and what is found as a
+    /// branch; not a tag, not a commit id, also when a branch is named so.
+    #[test]
+    fn branch_like_table() {
+        let sha = &"0123456789abcdef".repeat(3)[..40];
+        let upper = sha.to_uppercase();
+        let is = |git_ref: Option<&str>, at: &str| branch_like(git_ref, &found_at(at));
+        assert!(is(None, "refs/remotes/origin/HEAD"));
+        assert!(is(Some("v1"), "refs/remotes/origin/v1"));
+        assert!(is(Some("v1"), "refs/heads/v1"));
+        assert!(!is(Some("v1"), "refs/tags/v1"));
+        assert!(!is(Some(sha), sha));
+        assert!(!is(Some(sha), &format!("refs/remotes/origin/{sha}")));
+        for branch in [&sha[..39], &upper] {
+            let at = format!("refs/heads/{branch}");
+            assert!(is(Some(branch), &at), "{branch}");
+        }
+    }
+
+    /// Property (V §6.1): branch-like is "absent, or names no local tag and is
+    /// not a 40-hex SHA" (lower-case, as the API's commit ids).
+    #[test]
+    fn branch_like_iff_no_tag_no_sha() {
+        let hex = |r: &str| r.len() == 40 && r.chars().all(|c| "0123456789abcdef".contains(c));
+        for (git_ref, at) in refs_and_names() {
+            let want = match &git_ref {
+                None => true,
+                Some(r) => at != format!("refs/tags/{r}") && !hex(r),
+            };
+            let got = branch_like(git_ref.as_deref(), &found_at(&at));
+            assert_eq!(got, want, "{git_ref:?} at {at}");
         }
     }
 
