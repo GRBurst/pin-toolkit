@@ -296,3 +296,48 @@ async fn s42_api_variant_notes_copy() {
         assert!(!unusable || stderr.find(&note) < at, "{how}: {stderr}");
     }
 }
+
+/// An app that includes `build.yml` at `v1`, which holds `text` in the
+/// sibling `lib`.
+fn serving(name: &str, text: &str) -> Scene {
+    let s = Scene::new(name);
+    s.app(&[(".gitlab-ci.yml", &pipeline(&at_v1("teama/ci-lib")))]);
+    let lib = s.repo("g/lib", "teama/ci-lib");
+    lib.tag("v1", &lib.commit(&[("build.yml", text)]));
+    s.trust_group();
+    s
+}
+
+/// The include of [`serving`] is too large: its pipeline's use is skipped,
+/// one warning, and the copy decided, so GitLab is not asked for the file
+/// (D645).
+async fn too_large(s: &Scene, flags: &[&str]) {
+    let run = s.run("g/app", flags).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let reason = format!("include {LABEL} could not be read (too large)");
+    let row = format!(".gitlab-ci.yml:8  gitlab-ci:image  skipped ({reason})  ");
+    assert!(stdout.contains(&row), "{flags:?}: {stdout}\n{stderr}");
+    let warnings = lines(&run, "pin-toolkit: warning: ");
+    assert_eq!(warnings, [format!("pin-toolkit: warning: {reason}")]);
+    assert_eq!(run.files_api, [""; 0], "{flags:?}");
+}
+
+/// S43 (local variant, VD54): a file of a copy whose alias expansion is over
+/// the node budget, though it is a few hundred bytes.
+#[tokio::test]
+async fn s43_local_too_large() {
+    let bomb = include_str!("fixtures/follow-budget/gitlab/teama/ci-lib/bomb.yml");
+    assert!(bomb.len() < 1 << 10, "the file is under the byte cap");
+    let s = serving("s43", bomb);
+    too_large(&s, &[]).await;
+}
+
+/// VD54, D645: a blob over 1 MiB is not read, and no other source is asked.
+#[tokio::test]
+async fn local_blob_over_cap_no_fallback() {
+    let padding = "# 0123456789abcdef\n".repeat(60_000);
+    let s = serving("cap", &format!("{READER}{UNUSED}{padding}"));
+    for flags in [&[][..], &["--api-includes"]] {
+        too_large(&s, flags).await;
+    }
+}
