@@ -8,7 +8,9 @@ use std::sync::Arc;
 use pin_core::edit::{Splice, apply};
 use pin_core::oci::RegistryClient;
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
-use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
+use pin_core::policy::{
+    BaseSettings, Policy, RegistryPrefix, Rule, Settings, Style, Trust, What, Whose,
+};
 use pin_core::report::{ReasonClass, Report, Status};
 use pin_core::run::{AgePolicy, BasicAuth, Ctx, ResolverEnv, RunOptions, UpdatePolicy, pin_file};
 use pin_core::ver::semver::Constraint;
@@ -122,10 +124,15 @@ fn dependency(item: &str) -> String {
 
 /// `helm:chart-dependency` is off.
 fn off() -> Policy {
+    off_for(None, Trust::default())
+}
+
+/// `helm:chart-dependency` is off for `whose`, judged by `trust`.
+fn off_for(whose: Option<Whose>, trust: Trust) -> Policy {
     let rule = Rule {
         what: Some(What::parse("helm:chart-dependency").unwrap()),
         where_: None,
-        whose: None,
+        whose,
         set: Settings {
             style: Some(Style::Off),
             ..Settings::NONE
@@ -137,7 +144,28 @@ fn off() -> Policy {
         style: Style::Digest,
         update: UpdatePolicy::for_tests(),
     };
-    Policy::new(base, vec![rule], Arc::new(Trust::default()))
+    Policy::new(base, vec![rule], Arc::new(trust))
+}
+
+/// D744: a `whose` rule sees where a dependency comes from.
+#[tokio::test]
+async fn a_whose_rule_sees_the_chart_of_a_dependency() {
+    let repo = Repo::start().await;
+    for (entry, text, status) in [
+        ("r/x/redis", redis("~1.2"), Status::Skipped),
+        ("r/y", redis("~1.2"), Status::Pinned),
+        ("h.example/p", oci("~1.2"), Status::Skipped),
+        ("h.example/q", oci("~1.2"), Status::Pinned),
+    ] {
+        let trust = Trust {
+            registries: vec![RegistryPrefix::parse_entry(entry).unwrap()],
+            ..Trust::default()
+        };
+        let policy = off_for(Some(Whose::Own), trust);
+        let ctx = repo.ctx(UpdatePolicy::for_tests()).with_policy(policy);
+        let found = plan(&ctx, &text).await;
+        assert_eq!(found[0].status, status, "{entry}: {found:?}");
+    }
 }
 
 /// B5, B11, B16, B22, B27, B35: what is known without the repository.
