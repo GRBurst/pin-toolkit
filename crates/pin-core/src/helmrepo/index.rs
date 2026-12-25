@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use saphyr_parser::{BufferedInput, Event, Parser, ScalarStyle};
 use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::oci::chart::is_helm_exact;
@@ -218,11 +219,33 @@ impl<'de> Visitor<'de> for JsonItems<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
         let mut kept = Vec::new();
-        while let Some(item) = items.next_element::<Option<Item>>()? {
+        while let Some(item) = items.next_element::<Option<JsonItem>>()? {
             one_more(&self.0.items).map_err(A::Error::custom)?;
-            kept.extend(item.and_then(Item::kept));
+            kept.extend(item.and_then(|JsonItem(item)| item.kept()));
         }
         Ok(kept)
+    }
+}
+
+/// An [`Item`] written as a JSON object. The derived `Item` would also take
+/// an array of its fields, which Go refuses.
+struct JsonItem(Item);
+
+impl<'de> Deserialize<'de> for JsonItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = JsonItem;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<JsonItem, A::Error> {
+                Item::deserialize(MapAccessDeserializer::new(map)).map(JsonItem)
+            }
+        }
+        d.deserialize_map(Object)
     }
 }
 
@@ -754,6 +777,9 @@ generated: 2024-05-06T07:08:09Z
             json_of(r#"{"version": ["1.0.0"]}"#),
             json_of(r#"{"urls": "a"}"#),
             json_of(r#""1.0.0""#),
+            // An entry as the array of its fields.
+            json_of(r#"["redis", "application", "9.9.9", null, ["a"]]"#),
+            json_of("[]"),
             // A duplicate key: stricter than Helm, where the last one wins.
             json_of(r#"{"version": "1.0.0", "version": "2.0.0"}"#),
             r#"{"apiVersion": "v1", "entries": {"a": [], "a": []}}"#.into(),
