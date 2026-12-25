@@ -53,6 +53,21 @@ pub enum DepTarget {
     },
 }
 
+impl DepTarget {
+    /// What reports and `ignore` patterns name (D736).
+    pub fn reference(&self) -> String {
+        match self {
+            DepTarget::Dep {
+                name,
+                repo,
+                version,
+                ..
+            } => reference(Some(repo), name, version),
+            DepTarget::Skip { reference, .. } => reference.clone(),
+        }
+    }
+}
+
 /// Helm reads exactly these two names.
 pub fn is_deps_file(path: &Path) -> bool {
     let name = path.file_name().and_then(OsStr::to_str);

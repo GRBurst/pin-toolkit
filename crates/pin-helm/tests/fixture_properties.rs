@@ -12,7 +12,7 @@ use pin_core::plugin::{Finding, Plugin};
 use pin_core::report::Status;
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 use pin_helm::values::{DigestForm, DigestSlot, FIELDS, ImageMap, ValuesTarget, Write};
-use pin_helm::{Helm, KINDS};
+use pin_helm::{Helm, HelmTarget, KINDS};
 
 fn scan(text: &str) -> Vec<Node> {
     yaml::scan(
@@ -240,6 +240,9 @@ async fn rescan_over_all_fixtures() {
             .unwrap();
         assert_eq!(targets.len(), run.findings.len(), "{}", fx.stem);
         for (t, f) in targets.iter().zip(&run.findings) {
+            let HelmTarget::Values(t) = t else {
+                panic!("{t:?}")
+            };
             if !matches!(f.status, Status::Pinned | Status::Updated) {
                 continue;
             }
@@ -395,7 +398,7 @@ async fn closure_over_all_fixtures() {
     assert_eq!(target_lines(text), [0, 0]);
     let rows = reg.plan(text, &selection()).await;
     assert_eq!(rows.iter().map(|f| f.line).collect::<Vec<_>>(), [0, 0]);
-    assert_eq!(KINDS.len(), 1);
+    assert_eq!(KINDS.len(), 2);
 }
 
 /// D217, VD56: a row is skipped or unresolved iff it carries a reason class.

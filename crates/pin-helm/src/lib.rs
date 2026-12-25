@@ -1,5 +1,7 @@
-//! The `helm` plugin (spec §4 H2/H3): container images in Helm values files.
+//! The `helm` plugin (spec §4): the dependencies of a chart (H1) and the
+//! container images in Helm values files (H2/H3).
 
+mod dep_policy;
 pub mod deps;
 pub mod edit;
 pub mod values;
@@ -7,6 +9,7 @@ pub mod values;
 #[cfg(test)]
 mod test_corpus;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use pin_core::oci::{ImageDecision, ImageRef, decide_image, pin_inline_image};
@@ -17,22 +20,39 @@ use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{Notice, ReasonClass, Skip, Status};
 use pin_core::run::Ctx;
 
+use crate::deps::{DepTarget, is_deps_file};
 use crate::edit::map_edit;
 use crate::values::{ImageMap, ValuesTarget, discover};
 
 /// The plugin id (the `what` of its rules, P §8.4).
 pub const ID: &str = "helm";
 
+/// Kind id of the dependencies in `Chart.yaml` and `requirements.yaml`.
+pub const CHART_DEPENDENCY: &str = "chart-dependency";
+
 /// Kind id of the images in values files.
 pub const VALUES_IMAGE: &str = "values-image";
 
 /// The kinds this plugin finds.
-pub const KINDS: [KindSpec; 1] = [KindSpec {
-    id: VALUES_IMAGE,
-    help: "image references in Helm values files: image strings (H2) and image maps (H3)",
-}];
+pub const KINDS: [KindSpec; 2] = [
+    KindSpec {
+        id: CHART_DEPENDENCY,
+        help: "chart dependencies in Chart.yaml and requirements.yaml (H1)",
+    },
+    KindSpec {
+        id: VALUES_IMAGE,
+        help: "image references in Helm values files: image strings (H2) and image maps (H3)",
+    },
+];
 
-/// The helm plugin: images in `values*.yaml`.
+/// One thing a file of this plugin holds; its name says which (D727).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelmTarget {
+    Values(ValuesTarget),
+    Dep(DepTarget),
+}
+
+/// The helm plugin: chart dependencies, and images in `values*.yaml`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Helm;
 
@@ -47,48 +67,66 @@ impl PluginMeta for Helm {
 }
 
 impl Helm {
-    /// `discover` when `values-image` is on, else nothing.
-    fn found(text: &str, on: &KindSet, tag_digest: bool) -> Result<Vec<ValuesTarget>, ScanError> {
-        if on.contains(VALUES_IMAGE) {
-            discover(text, tag_digest)
-        } else {
-            Ok(Vec::new())
+    /// What the kind of the file finds in it, when it is on, else nothing.
+    fn found(
+        path: &Path,
+        text: &str,
+        on: &KindSet,
+        tag_digest: bool,
+        aliases: &BTreeMap<String, String>,
+    ) -> Result<Vec<HelmTarget>, ScanError> {
+        if is_deps_file(path) {
+            if !on.contains(CHART_DEPENDENCY) {
+                return Ok(Vec::new());
+            }
+            let found = deps::discover(text, aliases)?;
+            return Ok(found.into_iter().map(HelmTarget::Dep).collect());
         }
+        if !on.contains(VALUES_IMAGE) {
+            return Ok(Vec::new());
+        }
+        let found = discover(text, tag_digest)?;
+        Ok(found.into_iter().map(HelmTarget::Values).collect())
     }
 }
 
 impl Plugin for Helm {
-    type Target = ValuesTarget;
+    type Target = HelmTarget;
     type Parsed = ();
 
-    /// `discover` with the O2 default (`tag_digest` on), when `values-image`
-    /// is on. `Err` = the file is not valid YAML (§6.9).
-    fn scan(&self, _path: &Path, text: &str, on: &KindSet) -> Result<Vec<ValuesTarget>, ScanError> {
-        Self::found(text, on, true)
+    /// The O2 default (`tag_digest` on), no aliases. `Err` = the file is not
+    /// valid YAML (§6.9).
+    fn scan(&self, path: &Path, text: &str, on: &KindSet) -> Result<Vec<HelmTarget>, ScanError> {
+        Self::found(path, text, on, true, &BTreeMap::new())
     }
 
-    /// `discover` with the selection's `tag_digest` (D143).
+    /// With the selection's `tag_digest` (D143) and aliases.
     fn scan_selected(
         &self,
-        _path: &Path,
+        path: &Path,
         text: &str,
         sel: &Selection,
-    ) -> Result<Vec<ValuesTarget>, ScanError> {
-        Self::found(text, &sel.kinds, sel.tag_digest)
+    ) -> Result<Vec<HelmTarget>, ScanError> {
+        Self::found(path, text, &sel.kinds, sel.tag_digest, &sel.aliases)
     }
 
     /// What `ignore` patterns match (§F.9): the string, the composed
     /// reference of a map, the decoded or composed reference of a skip
-    /// (D154).
-    fn ignore_key(&self, t: &ValuesTarget) -> Option<String> {
+    /// (D154), the chart with its repository and version (D736).
+    fn ignore_key(&self, t: &HelmTarget) -> Option<String> {
         Some(match t {
-            ValuesTarget::Inline { value, .. } => value.clone(),
-            ValuesTarget::Map(m) => m.reference.clone(),
-            ValuesTarget::Skip { reference, .. } => reference.clone(),
+            HelmTarget::Dep(d) => d.reference(),
+            HelmTarget::Values(ValuesTarget::Inline { value, .. }) => value.clone(),
+            HelmTarget::Values(ValuesTarget::Map(m)) => m.reference.clone(),
+            HelmTarget::Values(ValuesTarget::Skip { reference, .. }) => reference.clone(),
         })
     }
 
-    async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &ValuesTarget) -> Finding {
+    async fn resolve(&self, ctx: &Ctx, src: &Source<'_>, t: &HelmTarget) -> Finding {
+        let t = match t {
+            HelmTarget::Dep(d) => return dep_policy::resolve(ctx, src, d).await,
+            HelmTarget::Values(v) => v,
+        };
         match t {
             ValuesTarget::Inline {
                 line,
@@ -103,16 +141,17 @@ impl Plugin for Helm {
                 old,
                 reason,
                 ..
-            } => finding(*line, reference, old).skipped(Skip::new(ReasonClass::Policy, *reason)),
+            } => finding(VALUES_IMAGE, *line, reference, old)
+                .skipped(Skip::new(ReasonClass::Policy, *reason)),
         }
     }
 }
 
-/// An unresolved finding of this plugin's kind, no edits.
-fn finding(line: usize, reference: &str, old: &str) -> Finding {
+/// An unresolved finding, no edits.
+fn finding(kind: &'static str, line: usize, reference: &str, old: &str) -> Finding {
     Finding {
         line,
-        kind: VALUES_IMAGE,
+        kind,
         reference: reference.to_string(),
         old: old.to_string(),
         new: None,
@@ -129,7 +168,7 @@ fn finding(line: usize, reference: &str, old: &str) -> Finding {
 /// (D208), else the decision of `decide_image` on its composed reference,
 /// written by `map_edit` (§F.12).
 async fn resolve_map(ctx: &Ctx, src: &Source<'_>, m: &ImageMap) -> Finding {
-    let mut f = finding(m.line, &m.reference, &m.reference);
+    let mut f = finding(VALUES_IMAGE, m.line, &m.reference, &m.reference);
     let Ok(r) = ImageRef::parse(&m.reference) else {
         return f.skipped(Skip::new(ReasonClass::Policy, "unparseable reference"));
     };
@@ -186,13 +225,13 @@ async fn resolve_map(ctx: &Ctx, src: &Source<'_>, m: &ImageMap) -> Finding {
 mod tests {
     use super::*;
 
-    /// D132/D133: one kind; the help names both forms.
+    /// D132/D133: the help of `values-image` names both forms.
     #[test]
     fn meta() {
         assert_eq!(Helm.id(), "helm");
         let ids: Vec<_> = Helm.kinds().iter().map(|k| k.id).collect();
-        assert_eq!(ids, ["values-image"]);
-        let help = Helm.kinds()[0].help;
+        assert_eq!(ids, ["chart-dependency", "values-image"]);
+        let help = Helm.kinds()[1].help;
         assert!(help.contains("H2") && help.contains("H3"), "{help}");
     }
 
@@ -202,7 +241,9 @@ mod tests {
         let text = "image: nginx:1.25\n";
         let on = KindSet::defaults(&KINDS);
         let found = Helm.scan(Path::new("values.yaml"), text, &on).unwrap();
-        assert_eq!(found, discover(text, true).unwrap());
+        let values = discover(text, true).unwrap();
+        let values: Vec<_> = values.into_iter().map(HelmTarget::Values).collect();
+        assert_eq!(found, values);
         assert_eq!(found.len(), 1);
         let mut off = on;
         off.set(VALUES_IMAGE, false);

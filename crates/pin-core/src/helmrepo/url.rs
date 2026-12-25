@@ -54,13 +54,17 @@ impl RepoUrl {
             .map_err(|_| RepoUrlError::Unsupported)
     }
 
-    /// The URL of `index.yaml`: one trailing `/` is dropped, as Helm does.
+    /// The URL of `index.yaml`.
     pub(crate) fn index_url(&self) -> reqwest::Url {
         let mut url = self.0.clone();
-        let path = url.path();
-        let path = format!("{}/index.yaml", path.strip_suffix('/').unwrap_or(path));
-        url.set_path(&path);
+        url.set_path(&format!("{}/index.yaml", self.path()));
         url
+    }
+
+    /// The path without one trailing `/`, as Helm drops it.
+    pub(crate) fn path(&self) -> &str {
+        let path = self.0.path();
+        path.strip_suffix('/').unwrap_or(path)
     }
 
     /// Lowercase, without the port.

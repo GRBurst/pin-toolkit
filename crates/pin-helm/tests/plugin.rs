@@ -12,7 +12,7 @@ use pin_core::plugin::{KindSet, Plugin, RefPatterns, Selection};
 use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
 use pin_core::report::{ReasonClass, Status};
 use pin_helm::values::ValuesTarget;
-use pin_helm::{Helm, VALUES_IMAGE};
+use pin_helm::{Helm, HelmTarget, VALUES_IMAGE};
 
 const NO_TAG: &str = "no tag; the chart may supply it";
 
@@ -200,7 +200,10 @@ async fn ignore_matches_reference() {
         .map(|t| Helm.ignore_key(t).unwrap())
         .collect();
     assert_eq!(keys, ["nginx:1.25", "alpine:3.20", "nginx:1.25"]);
-    assert!(matches!(targets[2], ValuesTarget::Map(_)));
+    assert!(matches!(
+        targets[2],
+        HelmTarget::Values(ValuesTarget::Map(_))
+    ));
 }
 
 /// D143: the selection's `tag_digest` reaches the scan.
@@ -408,7 +411,7 @@ async fn refused_repin_drops_the_notice() {
     let mut targets = Helm
         .scan(Path::new("values.yaml"), &text, &selection().kinds)
         .unwrap();
-    let Some(ValuesTarget::Map(m)) = targets.first_mut() else {
+    let Some(HelmTarget::Values(ValuesTarget::Map(m))) = targets.first_mut() else {
         panic!("{targets:?}")
     };
     m.tag.value = format!("1.25.3 x@{stale}");
