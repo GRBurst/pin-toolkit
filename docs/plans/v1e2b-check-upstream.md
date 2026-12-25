@@ -11,9 +11,10 @@ PD71, PT-C22, PT-C34 (k); main spec `docs/superpowers/specs/2026-11-09-pin-toolk
 N1, M-G close-out 2). Built on `docs/plans/v1e2a-local-sources.md` ("2a").
 
 Branch and review status:
-- Branch `v1e2b`, worktree `/home/pallon/projects/pin-toolkit/.worktrees/v1e2b`, from `main` after V1e-2a's merge.
-  **BA** = that merge, recorded by T0 as a named commit (never `merge-base`, D343). Planned against `v1e2a` at
-  `32793999`; T0 corrects §A.2.
+- Branch `v1e2b`, worktree `/home/pallon/projects/pin-toolkit/.worktrees/v1e2b`, from `integrate-v1e` (V1e-1d, V1e-2a and
+  release 0.2.0 merged). **BA = `3e632a25`** (its tip, T0; a named commit, never `merge-base`, D343). Planned against
+  `v1e2a` at `32793999`; T0 corrected §A.2. Lanes 0, C and K run one after the other in this one worktree (main,
+  2026-12-25): no Fork A, no Join A; GATE, NIX and DRIFT run where Join A stood.
 - Review dir `$RD = /home/pallon/projects/pin-toolkit/.superpowers/sdd/2026-12-25-v1e2b/` (not committed). §O is the
   owner's plain-language overview (copy: `$RD/overview.md`). The owner answered Q1 (a) and (b) on 2026-12-25 and said to
   continue (§L).
@@ -51,7 +52,7 @@ Acceptance:
 
 ### Lane 0 — base and scaffold (serial; worktree `v1e2b`; target `.target-v1e2b`)
 
-- [ ] V1e2b.T0: Base and inventory. Record BA; GATE and NIX at BA into `$RD/base.md`. Run every §A.3 grep, correct §A.2
+- [x] V1e2b.T0: Base and inventory. Record BA; GATE and NIX at BA into `$RD/base.md`. Run every §A.3 grep, correct §A.2
   in place and end it with a line starting `A.2 verified at BA (`. Count `ProjectEnv {`, `GitlabHosts {` and `Layer {`
   literals without `..` (a new one joins T1's, T13's or T10's `files:`). List every test that enumerates the switches
   (§A.3 last grep); one that §A.2 lacks joins T10's or T11's permitted changes. Confirm that 2a's T38 to T40 are closed
@@ -380,15 +381,15 @@ move, ask GitLab first and use the checkout only when GitLab gives no text. The 
 `sources` URL in the user's own global config is refused unless the *repository* lists its host, although the user's own
 `[hosts]` allows it (N1; owner approved option B on 2026-12-10).
 
-**A.2 Touch points at `32793999`** (T0 corrects them at BA).
+**A.2 Touch points at BA** (`3e632a25`).
 - C, pin-core: `follow.rs` `Sources::entry` l.118, `Admitted` l.307, `Admitted::local` l.318, `admit_as` l.397,
   `admit_on` l.429, `route` l.504, `try_url` l.566, `in_resolve_set` l.691, texts l.700–946, `reads_not_allowed` l.943.
   `run/pass/follow.rs` `phase` l.43: the slot l.127, the reads l.140, the loop over the outcomes l.152–238, `next_read`
   l.284. `run/remote.rs` `file_key` l.25, `read_file` l.50 (the hint), `local_file` l.105. `run.rs`
-  `warn_follow_once` l.935, `warn_local_once` l.946, `note_follow_text_once` l.967, `flush_follow_overflow` l.983.
+  `warn_follow_once` l.937, `warn_local_once` l.948, `note_follow_text_once` l.969, `flush_follow_overflow` l.985.
   `git/read_at.rs` `Located` l.61, `commit_at` l.422 (a commit id's `refname` is the id). `git.rs` `is_commit_sha` l.10
   (lower-case only). `plugin.rs` `ProjectEnv` l.343.
-- K: `keys.rs` names l.232, row l.697, name list l.1321, env list l.1513 (count 42). `config/mod.rs` l.174, l.352,
+- K: `keys.rs` names l.232, row l.697, name list l.1321, env list l.1513 (count 42), the doc of `trusted-groups` l.639. `config/mod.rs` l.174, l.352,
   l.469, l.773, l.2391, l.3369; `config/global.rs` l.176, l.472, l.506; `config/repo.rs` l.284, l.451; `config/env.rs`
   l.92, l.248; `cli.rs` l.149, l.463, l.978, l.1001; `defaults.rs` l.93, l.223; `show.rs` l.608, tests l.1019, l.1065,
   l.1119, l.1777; `project_env.rs` l.43; `gate.rs` `GitlabHosts` l.68, `SWITCH_FIELDS` l.127, `api_includes_hosts`
@@ -396,7 +397,20 @@ move, ask GitLab first and use the checkout only when GitLab gives no text. The 
   tests l.540, l.556; `nix/hm-module.nix` l.54, l.148; `config/schema.rs` l.155 reads the table.
 - Tests: `tests/config_layers.rs` l.1715, l.1758, l.1803, l.2683; `tests/cli.rs` l.178, l.708; `tests/follow_base.rs`
   l.42, l.50, l.694, l.696; `tests/sources_hosts.rs` l.449 (VD44 with a repository entry and the host in the global
-  `[hosts]`: already the negative case of D682); `tests/readme_keys.rs` l.661.
+  `[hosts]`: already the negative case of D682); `tests/readme_keys.rs` l.661. README: `config show` block l.1919, key
+  table l.1971, Security rows l.2298.
+
+A.2 verified at BA (every §A.3 grep hits; between `32793999` and BA `follow.rs`, `run/pass/follow.rs`, `run/remote.rs`,
+`git/read_at.rs`, `gate.rs`, `cli.rs` and `show.rs` are unchanged, `run.rs` moved by two lines). T0 also found:
+- `ProjectEnv {` without `..`: `project_env.rs` l.32 only (and `Default`). `GitlabHosts {` without `..`: `gate.rs` l.90
+  (`of`), l.787, l.1750 (tests; T13). `Layer {` without `..`: none in tests; the builders `global.rs` l.506, `env.rs`
+  l.248, `cli.rs` l.463 end in `..Layer::default()` or list the switch.
+- No other test enumerates the switches: `tests/remote_gate.rs` names the ones its own file turns on.
+- No unit figure of this plan depends on the model budget. V1e-1d's merge changed what a use costs (80 units, D638, D707)
+  and what a file's unread documents cost (D710 moot); GitLab's text passes the same charge as a copy's.
+- V1e-2a's T38 to T40 are closed; security review 5's L1 is fixed (`c2cf8ec0`, in BA).
+- Carry-over added to lane K (T10b): the description of `trusted-groups` in `keys.rs`, the schema and the Home Manager
+  option names group files only; it must name the checkouts directly inside a listed folder, too (V1e-2a's t40a report).
 
 **A.3 Greps T0 runs** (each must hit): `grep -n 'fn next_read' crates/pin-core/src/run/pass/follow.rs`; `grep -n 'Before
 any request is under way' crates/pin-core/src/run/pass/follow.rs`; `grep -n 'fn try_url' crates/pin-core/src/follow.rs`;
