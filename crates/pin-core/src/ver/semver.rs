@@ -1,6 +1,9 @@
 //! Helm versions and version ranges: Masterminds semver v3.4.0 (M8b, D724).
 
 use std::cmp::Ordering;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::oci::chart::is_helm_exact;
 
@@ -103,6 +106,156 @@ fn compare_part(s: &str, o: &str) -> Ordering {
             (Err(_), Ok(_)) => Ordering::Greater,
             (Err(_), Err(_)) => s.cmp(o),
         },
+    }
+}
+
+/// A version range as Helm reads it (`NewConstraint`): OR groups of AND
+/// comparisons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Constraint {
+    any: Vec<Group>,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    all: Vec<Cmp>,
+    /// Some comparison names a prerelease, so the group admits them.
+    pre: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cmp {
+    op: Op,
+    con: Version,
+    /// A part is missing or a wildcard.
+    dirty: bool,
+    minor_dirty: bool,
+    patch_dirty: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    TildeOrEqual,
+    Not,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+    Tilde,
+    Caret,
+}
+
+// The regex parts of upstream's `constraints.go`, verbatim except that Go's
+// `\s` (ASCII only) is written as its class.
+const OPS: &str = r"=||!=|>|<|>=|=>|<=|=<|~|~>|\^";
+const CV: &str = r"v?([0-9|xX*]+)(\.[0-9|xX*]+)?(\.[0-9|xX*]+)?(-([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?(\+([0-9A-Za-z\-]+(\.[0-9A-Za-z\-]+)*))?";
+const S: &str = r"[\t\n\f\r ]";
+
+fn regex(pattern: String) -> Regex {
+    Regex::new(&pattern).expect("a constant pattern")
+}
+
+/// `constraintRegex`: one comparison.
+static ONE: LazyLock<Regex> = LazyLock::new(|| regex(format!("^{S}*({OPS}){S}*({CV}){S}*$")));
+/// `constraintRangeRegex`: a hyphen range.
+static RANGE: LazyLock<Regex> = LazyLock::new(|| regex(format!("{S}*({CV}){S}+-{S}+({CV}){S}*")));
+/// `findConstraintRegex`: the comparisons of a segment.
+static FIND: LazyLock<Regex> = LazyLock::new(|| regex(format!("({OPS}){S}*({CV})")));
+/// `validConstraintRegex`: a whole AND segment.
+static VALID: LazyLock<Regex> = LazyLock::new(|| {
+    regex(format!(
+        "^({S}*({OPS}){S}*({CV}){S}*)((?:{S}+|,{S}*)({OPS}){S}*({CV}){S}*)*$"
+    ))
+});
+
+/// Upstream `rewriteRange`: `a - b` becomes `>= a, <= b `.
+fn rewrite_range(s: &str) -> String {
+    let mut out = s.to_string();
+    for m in RANGE.captures_iter(s) {
+        let new = format!(">= {}, <= {} ", &m[1], &m[11]);
+        out = out.replacen(&m[0], &new, 1);
+    }
+    out
+}
+
+/// Upstream `parseConstraint`.
+fn comparison(s: &str) -> Option<Cmp> {
+    let m = ONE.captures(s)?;
+    let group = |i| m.get(i).map_or("", |g| g.as_str());
+    let (major, minor, patch, pre) = (group(3), group(4), group(5), group(6));
+    let op = match group(1) {
+        "" | "=" => Op::TildeOrEqual,
+        "!=" => Op::Not,
+        ">" => Op::Gt,
+        "<" => Op::Lt,
+        ">=" | "=>" => Op::Ge,
+        "<=" | "=<" => Op::Le,
+        "~" | "~>" => Op::Tilde,
+        "^" => Op::Caret,
+        _ => return None,
+    };
+    // A part that is missing or a wildcard becomes 0.
+    let open = |part: &str| {
+        let part = part.strip_prefix('.').unwrap_or(part);
+        matches!(part, "" | "x" | "X" | "*")
+    };
+    let (con, dirty, minor_dirty, patch_dirty) = if open(major) {
+        (format!("0.0.0{pre}"), true, false, false)
+    } else if open(minor) {
+        (format!("{major}.0.0{pre}"), true, true, false)
+    } else if open(patch) {
+        (format!("{major}{minor}.0{pre}"), true, false, true)
+    } else {
+        (group(2).to_string(), false, false, false)
+    };
+    Some(Cmp {
+        op,
+        con: Version::parse(&con)?,
+        dirty,
+        minor_dirty,
+        patch_dirty,
+    })
+}
+
+impl Constraint {
+    /// Upstream `NewConstraint`, for texts up to 256 bytes.
+    pub fn parse(s: &str) -> Option<Constraint> {
+        if s.len() > MAX_LEN {
+            return None;
+        }
+        let any = rewrite_range(s)
+            .split("||")
+            .map(|segment| {
+                if !VALID.is_match(segment) {
+                    return None;
+                }
+                let all: Vec<Cmp> = FIND
+                    .find_iter(segment)
+                    .map(|m| comparison(m.as_str()))
+                    .collect::<Option<_>>()?;
+                let pre = all.iter().any(|c| !c.con.is_stable());
+                // An empty group would match every version.
+                (!all.is_empty()).then_some(Group { all, pre })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Constraint {
+            any,
+            text: s.to_string(),
+        })
+    }
+
+    /// It names one version: a single bare or `=` comparison of a full one.
+    pub fn is_exact(&self) -> bool {
+        matches!(
+            self.any.as_slice(),
+            [g] if matches!(g.all.as_slice(), [c] if c.op == Op::TildeOrEqual && !c.dirty)
+        )
+    }
+
+    /// As written.
+    pub fn as_str(&self) -> &str {
+        &self.text
     }
 }
 
@@ -257,5 +410,123 @@ mod tests {
             exact += usize::from(want);
         }
         assert!(exact > 1000, "non-vacuous: {exact}");
+    }
+
+    fn c(s: &str) -> Constraint {
+        Constraint::parse(s).unwrap_or_else(|| panic!("constraint {s:?}"))
+    }
+
+    /// Upstream `TestNewConstraint` (text, OR groups, comparisons of the
+    /// first one; `0, 0` = refused), then rows of our own.
+    #[test]
+    fn constraint_parse_table() {
+        let long = format!("{}1.2.3", " ".repeat(252));
+        let rows: &[(&str, usize, usize)] = &[
+            (">= 1.1", 1, 1),
+            (">40.50.60, < 50.70", 1, 2),
+            ("2.0", 1, 1),
+            ("v2.3.5-20161202202307-sha.e8fc5e5", 1, 1),
+            (">= bar", 0, 0),
+            ("BAR >= 1.2.3", 0, 0),
+            (">= 1.2.3 < 2.0", 1, 2),
+            (">= 1.2.3 < 2.0 || => 3.0 < 4", 2, 2),
+            (">= 1.2.3, < 2.0", 1, 2),
+            (">= 1.2.3, < 2.0 || => 3.0, < 4", 2, 2),
+            ("3 - 4 || => 3.0, < 4", 2, 2),
+            ("12.3.4.1234", 0, 0),
+            ("12.23.4.1234", 0, 0),
+            ("12.3.34.1234", 0, 0),
+            ("12.3.34 ~1.2.3", 1, 2),
+            ("12.3.34~ 1.2.3", 0, 0),
+            ("1.0.0 - 2.0.0, <=2.0.0", 1, 3),
+            // ours
+            (">=1.0<2.0", 0, 0),
+            ("foo", 0, 0),
+            ("1|2", 0, 0),
+            ("~1.2 # x", 0, 0),
+            ("", 0, 0),
+            ("1.2 ||", 0, 0),
+            // Go's `\s` is ASCII: no-break space separates nothing
+            (">=1.0\u{a0}<2.0", 0, 0),
+            ("~\u{a0}1.2", 0, 0),
+            ("99999999999999999999", 0, 0),
+            (&long, 0, 0),
+            (&long[1..], 1, 1),
+        ];
+        for (s, ors, first) in rows {
+            match Constraint::parse(s) {
+                None => assert_eq!(*ors, 0, "{s:?} is refused"),
+                Some(c) => {
+                    assert_eq!((c.any.len(), c.any[0].all.len()), (*ors, *first), "{s:?}");
+                    assert_eq!(c.as_str(), *s);
+                }
+            }
+        }
+    }
+
+    /// Upstream `TestParseConstraint`: the operator and the version of one
+    /// comparison.
+    #[test]
+    fn constraint_operator_table() {
+        let rows = [
+            (">= 1.2", Op::Ge, "1.2.0"),
+            ("1.0", Op::TildeOrEqual, "1.0.0"),
+            ("<= 1.2", Op::Le, "1.2.0"),
+            ("=< 1.2", Op::Le, "1.2.0"),
+            ("=> 1.2", Op::Ge, "1.2.0"),
+            ("v1.2", Op::TildeOrEqual, "1.2.0"),
+            ("=1.5", Op::TildeOrEqual, "1.5.0"),
+            ("> 1.3", Op::Gt, "1.3.0"),
+            ("< 1.4.1", Op::Lt, "1.4.1"),
+            ("< 40.50.10", Op::Lt, "40.50.10"),
+            ("!=1.x", Op::Not, "1.0.0"),
+            ("~1.2", Op::Tilde, "1.2.0"),
+            ("~>1.2", Op::Tilde, "1.2.0"),
+            ("^1", Op::Caret, "1.0.0"),
+        ];
+        for (s, op, want) in rows {
+            let got = c(s);
+            let cmp = &got.any[0].all[0];
+            assert_eq!(cmp.op, op, "{s}");
+            assert_eq!(cmp.con.precedence(&v(want)), Ordering::Equal, "{s}");
+        }
+    }
+
+    /// Upstream `TestRewriteRange`.
+    #[test]
+    fn rewrite_range_table() {
+        let rows = [
+            ("2 - 3", ">= 2, <= 3 "),
+            ("2 - 3, 2 - 3", ">= 2, <= 3 ,>= 2, <= 3 "),
+            ("2 - 3, 4.0.0 - 5.1", ">= 2, <= 3 ,>= 4.0.0, <= 5.1 "),
+            ("2 - 3 4.0.0 - 5.1", ">= 2, <= 3 >= 4.0.0, <= 5.1 "),
+            ("1.0.0 - 2.0.0 <=2.0.0", ">= 1.0.0, <= 2.0.0 <=2.0.0"),
+        ];
+        for (s, want) in rows {
+            assert_eq!(rewrite_range(s), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn is_exact_table() {
+        for s in ["1.2.3", "v1.2.3", "=1.2.3", "= v1.2.3", "1.2.3-rc.1"] {
+            assert!(c(s).is_exact(), "{s}");
+        }
+        for s in [
+            "1.2",
+            "1",
+            "~1.2.3",
+            "^1.2.3",
+            ">=1.2.3",
+            "!=1.2.3",
+            "1.x",
+            "1.2.x",
+            "*",
+            "1.2.3 || 1.2.4",
+            "1.2.3 1.2.3",
+            "1.2.3 - 1.2.3",
+        ] {
+            assert!(!c(s).is_exact(), "{s}");
+        }
     }
 }
