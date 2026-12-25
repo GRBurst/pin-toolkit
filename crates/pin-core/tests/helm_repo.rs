@@ -460,3 +460,83 @@ fn basic_auth_debug_is_redacted() {
         assert!(!text.contains("s3cr3t") && !text.contains("us3r"), "{text}");
     }
 }
+
+/// Two charts; the answer takes long enough for lookups to overlap.
+fn slow_index() -> ResponseTemplate {
+    let more = "  mysql:\n  - {name: mysql, version: 9.0.0, urls: [a]}\n  none: []\n";
+    ok(format!("{INDEX}{more}")).set_delay(Duration::from_millis(100))
+}
+
+#[tokio::test]
+async fn one_request_per_repository() {
+    let server = serving(slow_index()).await;
+    let url = |tail: &str| RepoUrl::parse(&format!("{}/x{tail}", server.uri())).unwrap();
+    let (repo, slash) = (url(""), url("/"));
+    let ctx = ctx(env(&[]));
+    let mysql = Ok(vec![("9.0.0".to_string(), None)]);
+    let got = tokio::join!(
+        ctx.helm_versions(&repo, "redis"),
+        ctx.helm_versions(&repo, "mysql"),
+        ctx.helm_versions(&repo, "none"),
+        ctx.helm_versions(&slash, "redis"),
+        ctx.helm_versions(&slash, "mysql"),
+        ctx.helm_versions(&slash, "none"),
+        ctx.helm_versions(&repo, "redis"),
+        ctx.helm_versions(&slash, "redis"),
+    );
+    assert_eq!((&got.0, &got.3), (&index_versions(), &index_versions()));
+    assert_eq!((&got.6, &got.7), (&index_versions(), &index_versions()));
+    assert_eq!((&got.1, &got.4), (&mysql, &mysql));
+    assert_eq!((&got.2, &got.5), (&Ok(vec![]), &Ok(vec![])));
+    assert_eq!(ctx.helm_versions(&repo, "mysql").await, mysql);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    // Another path is another repository.
+    assert!(ctx.helm_versions(&url("/y"), "redis").await.is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn errors_are_memoised() {
+    let server = serving(ResponseTemplate::new(404)).await;
+    let repo = RepoUrl::parse(&format!("{}/x", server.uri())).unwrap();
+    let ctx = ctx(env(&[]));
+    for chart in ["redis", "mysql"] {
+        assert_eq!(
+            ctx.helm_versions(&repo, chart).await,
+            Err("index.yaml: 404 Not Found".into())
+        );
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unknown_chart_is_an_error() {
+    let server = serving(slow_index()).await;
+    let repo = RepoUrl::parse(&format!("{}/x", server.uri())).unwrap();
+    assert_eq!(
+        ctx(env(&[])).helm_versions(&repo, "nope").await,
+        Err("chart nope not in index.yaml".into())
+    );
+}
+
+#[tokio::test]
+async fn helm_client_is_lazy() {
+    let server = serving(slow_index()).await;
+    let ctx = ctx(env(&[]));
+    assert!(ctx.resolvers_built().is_empty());
+    let repo = RepoUrl::parse(&format!("{}/x", server.uri())).unwrap();
+    assert_eq!(ctx.helm_versions(&repo, "redis").await, index_versions());
+    assert_eq!(ctx.resolvers_built(), ["helm-repo"]);
+}
+
+/// The hook for plugin tests, whose files name an https repository.
+#[tokio::test]
+async fn base_url_replaces_the_host() {
+    let server = serving(slow_index()).await;
+    let mut env = env(&[]);
+    env.base_urls.helm = BTreeMap::from([("charts.example".to_string(), server.uri())]);
+    assert_eq!(
+        redis(env, "https://charts.example/x").await,
+        index_versions()
+    );
+}

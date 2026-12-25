@@ -5,4 +5,5 @@ mod index;
 mod url;
 
 pub(crate) use client::HelmRepoClient;
+pub(crate) use index::Index;
 pub use url::{RepoUrl, RepoUrlError};

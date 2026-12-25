@@ -21,6 +21,9 @@ pub(crate) struct HelmRepoClient {
     limits: Limits,
     /// [`ResolverEnv::helm_repos`].
     logins: BTreeMap<String, Option<BasicAuth>>,
+    /// [`BaseUrls::helm`](crate::run::BaseUrls::helm).
+    #[cfg(feature = "test-support")]
+    bases: BTreeMap<String, String>,
 }
 
 impl HelmRepoClient {
@@ -30,6 +33,8 @@ impl HelmRepoClient {
             net: Net::new(env.net.clone()),
             limits: env.limits,
             logins: env.helm_repos.clone(),
+            #[cfg(feature = "test-support")]
+            bases: env.base_urls.helm.clone(),
         })
     }
 
@@ -61,9 +66,18 @@ impl HelmRepoClient {
         Ok(None)
     }
 
+    fn url(&self, repo: &RepoUrl) -> reqwest::Url {
+        let url = repo.index_url();
+        #[cfg(feature = "test-support")]
+        if let Some(base) = self.bases.get(&repo.host_key()) {
+            return format!("{base}{}", url.path()).parse().expect("a test URL");
+        }
+        url
+    }
+
     async fn body(&self, repo: &RepoUrl, login: Option<&BasicAuth>) -> Result<String, String> {
         let transport = |e: reqwest::Error| transport_error(&e.without_url());
-        let mut request = self.http.get(repo.index_url());
+        let mut request = self.http.get(self.url(repo));
         if let Some(BasicAuth { user, password }) = login {
             // `Net::send` keeps it on this origin (D761).
             request = request.basic_auth(user, Some(password));

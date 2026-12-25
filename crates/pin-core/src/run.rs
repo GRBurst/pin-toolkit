@@ -24,7 +24,7 @@ use crate::follow::{NotRead, overflow_summary};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 #[cfg(feature = "helm-repo")]
-use crate::helmrepo::{HelmRepoClient, RepoUrl};
+use crate::helmrepo::{HelmRepoClient, Index, RepoUrl};
 use crate::moved::MovedPolicy;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use crate::net::tls::Tls;
@@ -586,6 +586,8 @@ pub struct BaseUrls {
     pub hub: Option<String>,
     /// GitLab host → API base (default `https://{host}/api/v4`).
     pub gitlab: BTreeMap<String, String>,
+    /// `RepoUrl::host_key` → base of a classic Helm repository's host.
+    pub helm: BTreeMap<String, String>,
 }
 
 /// Resource limits of the user's machine (spec §7.2 `[limits]`): set from
@@ -793,6 +795,9 @@ struct Memos {
     /// as above).
     #[cfg(feature = "gitlab")]
     gitlab_releases: Memo<(String, String), Result<BTreeMap<String, i64>, String>>,
+    /// Index URL → the parsed `index.yaml` (M8b, D740).
+    #[cfg(feature = "helm-repo")]
+    helm_index: Memo<String, Result<Rc<Index>, String>>,
 }
 
 /// One project's settings (P §8.9, §5.9; D198): its pinning policy, its
@@ -1272,7 +1277,7 @@ impl Ctx {
     }
 
     /// The resolvers built so far (attempted, including construction
-    /// errors), in the order `oci`, `gitlab`.
+    /// errors), in the order `oci`, `gitlab`, `helm-repo`.
     pub fn resolvers_built(&self) -> Vec<&'static str> {
         #[allow(unused_mut)] // no resolver feature: nothing is pushed
         let mut v = Vec::new();
@@ -1283,6 +1288,10 @@ impl Ctx {
         #[cfg(feature = "gitlab")]
         if self.gitlab.get().is_some() {
             v.push("gitlab");
+        }
+        #[cfg(feature = "helm-repo")]
+        if self.helm.get().is_some() {
+            v.push("helm-repo");
         }
         v
     }
@@ -1465,20 +1474,36 @@ impl Ctx {
             .await
     }
 
+    /// The client of classic Helm repositories, built from `env` on first
+    /// use; a construction error is cached.
+    #[cfg(feature = "helm-repo")]
+    fn helm(&self) -> Result<&HelmRepoClient, String> {
+        self.helm
+            .get_or_init(|| HelmRepoClient::new(&self.env, self.tls()?))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
     /// The versions of `chart` in the classic Helm repository `repo`, in
-    /// file order, with their release times (unix seconds). The client is
-    /// built from `env` on first use; a construction error is cached.
+    /// file order, with their release times (unix seconds). The index is
+    /// memoised per index URL, for all its charts.
     #[cfg(feature = "helm-repo")]
     pub async fn helm_versions(
         &self,
         repo: &RepoUrl,
         chart: &str,
     ) -> Result<Vec<(String, Option<i64>)>, String> {
-        let client = self
-            .helm
-            .get_or_init(|| HelmRepoClient::new(&self.env, self.tls()?));
-        let index = client.as_ref().map_err(String::clone)?.index(repo).await?;
-        Ok(index.versions(chart).unwrap_or_default().to_vec())
+        let index = self
+            .memo
+            .helm_index
+            .get(repo.index_url().into(), || async {
+                self.helm()?.index(repo).await.map(Rc::new)
+            })
+            .await?;
+        index
+            .versions(chart)
+            .map(<[_]>::to_vec)
+            .ok_or_else(|| format!("chart {chart} not in index.yaml"))
     }
 
     /// Resolve `git_ref` in `project` on GitLab `host` (`None` = the primary
