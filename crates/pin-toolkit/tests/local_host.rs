@@ -4,8 +4,6 @@
 //! (D659); one stub stands for the registries (`/h/{host}`) and the GitLab
 //! hosts (`/gl/{host}`) and logs every request.
 #![cfg(all(unix, feature = "gitlab-ci", feature = "helm"))]
-// Until T34: helpers of the later tasks.
-#![allow(dead_code, unused_imports)]
 
 mod support;
 
@@ -634,4 +632,140 @@ async fn sources_path_dir_never_printed() {
     s.map("", &format!("~/{HIDDEN}"));
     let run = s.run("g/app", &["config", "show"], &[]).await;
     assert!(run.out.stdout.contains("hidden-dir"), "{}", run.out.stdout);
+}
+
+// ---------------------------------------------------------------------------
+// T34: hostile folders (§G.2 S4, S8)
+// ---------------------------------------------------------------------------
+
+/// A run of S21's `app` does not read the include, for `local`.
+async fn not_read(s: &Scene, local: &str) {
+    let run = s.primary("g/app", &["-v"]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    assert!(stdout.contains(&unread_row(local)), "{stdout}\n{stderr}");
+    assert_eq!(lines(&run, " is read from "), [""; 0]);
+    assert_eq!(run.files_api, [""; 0]);
+}
+
+/// A run of S21's `app` reads the include from the copy `dir`.
+async fn read(s: &Scene, cwd: &str, dir: &str) {
+    let run = s.primary(cwd, &["-v"]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let note = format!("include teama/ci-lib:build.yml is read from the local copy {dir} at ");
+    assert!(stderr.contains(&note), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("teama/ci-lib:build.yml:7 (script)"),
+        "{stdout}"
+    );
+}
+
+/// S4: a link in a listed folder is no child of it, wherever it points; the
+/// checkout itself in its place is read.
+#[tokio::test]
+async fn hostile_symlink_child_skipped() {
+    let s = Scene::new("link-child");
+    s.app();
+    s.checkout("outside/lib", "teama/ci-lib", &[("build.yml", BUILD)]);
+    symlink("../outside/lib", s.home.join("g/lib")).unwrap();
+    s.trust_group();
+    not_read(&s, "no local copy").await;
+
+    std::fs::remove_file(s.home.join("g/lib")).unwrap();
+    std::fs::rename(s.home.join("outside/lib"), s.home.join("g/lib")).unwrap();
+    read(&s, "g/app", "../lib").await;
+}
+
+/// Another user owns the git dir that `store` holds, not the link to it.
+fn store_is_foreign(path: &Path) -> Owner {
+    if path.components().any(|c| c.as_os_str() == "store") {
+        Owner::Other
+    } else {
+        Owner::CurrentUser
+    }
+}
+
+/// Another user owns the link `g/lib/.git`, not what it names.
+fn git_link_is_foreign(path: &Path) -> Owner {
+    if path.ends_with("g/lib/.git") {
+        Owner::Other
+    } else {
+        Owner::CurrentUser
+    }
+}
+
+/// S4, D182: a `.git` link is judged by its own owner: outside a listed
+/// folder (a repository of the run) the user's link to another user's git dir
+/// is read and another user's link is not; in a listed folder both are
+/// (D648).
+#[tokio::test]
+async fn hostile_git_link_is_link_owner() {
+    let mut s = Scene::new("git-link");
+    s.app();
+    let repo = s.checkout("store/lib", "teama/ci-lib", &[("build.yml", BUILD)]);
+    std::fs::create_dir_all(s.home.join("g/lib")).unwrap();
+    symlink("../../store/lib/.git", s.home.join("g/lib/.git")).unwrap();
+    write(
+        &s.home,
+        "g/lib/.gitlab-ci.yml",
+        "check:\n  script: [make]\n",
+    );
+    assert!(repo.git_dir().is_dir());
+    global_toml(&s.home, "version = 1\n");
+
+    s.owner = Some(store_is_foreign);
+    read(&s, "g", "lib").await;
+    s.owner = Some(git_link_is_foreign);
+    let run = s.primary("g", &["-v"]).await;
+    let (stdout, stderr) = (&run.out.stdout, &run.out.stderr);
+    let warning = "pin-toolkit: warning: local copy lib is owned by another user; it is not read";
+    let warned = lines(&run, "pin-toolkit: warning: ");
+    assert_eq!(warned, [warning], "{stdout}\n{stderr}");
+    assert_eq!(lines(&run, " is read from "), [""; 0]);
+
+    s.trust_group();
+    read(&s, "g/app", "../lib").await;
+}
+
+/// What `build.yml` of `teama/ci-lib` does with `$TAG`.
+const READER: &str = "lib-build:\n  script:\n    - echo $TAG\n";
+
+/// S4: a tree link is no file, also when the file it names is there: nothing
+/// outside the checkout's objects is read.
+#[tokio::test]
+async fn hostile_tree_link_has_no_file() {
+    let s = Scene::new("tree-link");
+    s.app();
+    let repo = s.repo("g/lib", "teama/ci-lib");
+    let target = s.home.join("outside.yml");
+    write(&s.home, "outside.yml", READER);
+    let link = repo.blob(target.to_str().unwrap());
+    let real = repo.blob(READER);
+    let tree = repo.tree(&[
+        ("build.yml", Mode::Link, &link),
+        ("real.yml", Mode::File, &real),
+    ]);
+    publish(&repo, &repo.commit_tree(&tree));
+    s.trust_group();
+    not_read(
+        &s,
+        "local copy ../lib has no file build.yml at refs/remotes/origin/HEAD",
+    )
+    .await;
+}
+
+/// S8, D667: alternates that name each other end the lookup: the checkout
+/// cannot be opened, and the run ends.
+#[tokio::test]
+async fn hostile_alternates_loop_bounded() {
+    let s = Scene::new("alternates");
+    s.app();
+    let lib = s.checkout("g/lib", "teama/ci-lib", &[("build.yml", BUILD)]);
+    let other = s.repo("outside/other", "teama/other");
+    for (from, to) in [(&lib, &other), (&other, &lib)] {
+        let objects = to.git_dir().join("objects");
+        let file = "objects/info/alternates";
+        write(&from.git_dir(), file, &format!("{}\n", objects.display()));
+    }
+    s.trust_group();
+    not_read(&s, "local copy ../lib cannot be opened").await;
 }
