@@ -488,7 +488,7 @@ key index, the same parts in 27 MB of merged copies, and `Scalar.top`. So 14 × 
 - A pin in a context file with a followed variable and a right comment now also asks for the own registry path (one
   projects-API read per run at most, a warning where it is unknown; review 3 L3).
 - An older pin-toolkit does not read a list and reports a bump there as a moved tag.
-- Less memory for large projects; the limits are the same, and each image and include entry counts 80 units, 10 (20 before the merge with V1e-2a) more for each part of
+- Less memory for large projects; the limits are the same, and each image and include entry counts 80 units, 10 more for each part of
   its value past the eighth (D638).
 
 ### §E Scenario coverage

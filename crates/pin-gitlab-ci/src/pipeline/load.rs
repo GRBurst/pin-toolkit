@@ -53,6 +53,8 @@ pub(crate) struct Facts {
     pub declared: Vec<usize>,
     /// (document, its include entries) of the documents GitLab does not read
     /// (D630): every one but the configuration.
+    /// Their `EntryUse::entry` addresses are stale once the file is read (the
+    /// maps are gone): never match them against another map.
     pub others: Vec<(usize, Vec<EntryUse>)>,
     /// [`alias_facts`].
     pub alias_reads: Vec<(usize, usize)>,

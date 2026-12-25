@@ -814,10 +814,10 @@ config instead of the current repository's. Compare with
 nested config exits `2` even when the clone holds no CI file (hide the
 folder with `.ignore`).
 
-A `.pin-toolkit.toml` that neither you nor root own is ignored, with a
-warning (Unix). This holds in a loose folder and also inside a git
+A `.pin-toolkit.toml` that neither you nor root own is a config error of that
+project (exit `2`, Unix) when it is outside a git repository or in a
 repository whose `.git` entry neither you nor root own (a checkout another
-user made). A broken
+user made); see [Projects](#projects). A broken
 `.pin-toolkit.toml` of your own is no longer fatal: the run prints its
 report on stdout (with `--json` the full report, the error under
 `plugins.<id>.errors`) and exits `2`; before, stdout was empty. JSON gains
@@ -2051,7 +2051,8 @@ of the two keys decides, on the same layer the plugin key (so
 `config show` lists it while it decides. `limits.project-units` (global
 file, environment and command line) caps the work units of one project
 model; a unit costs about 20 B of heap, so the default (19 500 000) keeps two
-models alive within about 0.5 GB of heap for usual files (a hostile followed file
+models alive within about 0.5 GB of heap for usual files (long variable values
+need up to twice that, and a hostile followed file
 reaches about 40 B per unit, 1.3 GB for a run at the default), and a larger
 value is an informed opt-in for large configs. What each one changes is in
 [CI variables](#ci-variables). A weakening `strict-resolution` is named on
@@ -3857,7 +3858,8 @@ include the template are not checked.
 
 `limits.project-units` (default 19 500 000, bounds 100 000 to 100 000 000) caps
 the work of one project model: nodes, copies and recorded reads each cost
-units, about 20 B of heap per unit for usual files (a hostile followed file
+units, about 20 B of heap per unit for usual files (long variable values need up
+to twice that, and a hostile followed file
 reaches about 40 B per unit, 1.3 GB for a run at the default). Templates with
 many images need more units than before V1e-1d and V1e-2a. The default fits a 2 MB
 extends-heavy configuration (about 70 % of it), as one file or as many

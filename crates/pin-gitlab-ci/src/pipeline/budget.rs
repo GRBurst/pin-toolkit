@@ -18,8 +18,9 @@ use pin_core::yaml::{Doc, Tree};
 /// `limits.project-units` (D387). It bounds the work, and the heap only by the
 /// weights below: two models alive together (the post-check) peak at 500 MB on
 /// the shapes of the table in `tests/budget_memory.rs`, but shapes found later
-/// keep up to about 40 bytes per unit (measured at the default: 770 MB for one
-/// model, 1.3 GB for a whole run).
+/// keep more: about 40 bytes per unit of the default (800 MB for one model,
+/// `!reference []` by the thousand in followed files; 1.3 GB for a whole run)
+/// and up to 58 bytes per unit spent below the cap (576 MB for 10.0 M units).
 pub(crate) const MAX_UNITS: usize = pin_core::keys::DEFAULT_PROJECT_UNITS;
 
 // The weights (V1d2a.T24, D387; table in `tests/budget_memory.rs`). The aim is
