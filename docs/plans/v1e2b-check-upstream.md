@@ -149,7 +149,7 @@ disjoint (§B.3).
   `phase_upstream_component_404_reads_copy` (404 for the first template, which the copy has: the copy's text, the second
   template not asked). Planted: a 404 moves to the next alternative → `phase_upstream_component_404_reads_copy` red.
   files: crates/pin-core/src/run/pass/follow.rs · verify: TC phase_ && OPT0 · check: `grep -q 'fn phase_upstream_component_404_reads_copy' crates/pin-core/src/run/pass/follow.rs` · depends: T7
-- [ ] V1e2b.T9a: Refactor: one host test (D687; §F.5). `admit_on` and `try_url` call `may_read` instead of their own
+- [x] V1e2b.T9a: Refactor: one host test (D687; §F.5). `admit_on` and `try_url` call `may_read` instead of their own
   copies of it; the order and every text stay. No new behaviour: `TC route_`, `TC admit` and `TC phase_` list the same
   tests, all green, before and after (both runs in the commit body). Planted: `may_read` skips `remote-read-paths` →
   `admit_prefix_segment_bounded` and `route_prefix_passed_over` red. Size ≈ 25.

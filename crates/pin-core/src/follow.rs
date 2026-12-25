@@ -454,18 +454,15 @@ fn admit_on(
             file,
         } => (host, project, git_ref, file),
     };
-    let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
-        return Err(NotRead::Unreadable(unknown_host(host)));
-    };
-    if !env.remote_reads.host_allowed(&key) {
-        return Err(NotRead::Note(not_allowed(local, &key)));
-    }
-    let Some(p) = ProjectPath::parse(project) else {
+    let parsed = ProjectPath::parse(project);
+    let key = may_read(env, host, parsed.as_ref()).map_err(|why| match (why, &parsed) {
+        (Denied::NotEnabled, _) => NotRead::Unreadable(unknown_host(host)),
+        (Denied::Path(h), Some(p)) => NotRead::Note(not_allowed_for(local, &h, p)),
+        (Denied::Host(h) | Denied::Path(h), _) => NotRead::Note(not_allowed(local, &h)),
+    })?;
+    let Some(p) = parsed else {
         return Err(NotRead::Note(invalid_path(local)));
     };
-    if !env.remote_reads.allows(&key, &p) {
-        return Err(NotRead::Note(not_allowed_for(local, &key, &p)));
-    }
     Ok(Admitted {
         host: key,
         project: p,
@@ -585,17 +582,16 @@ impl Routed {
         if !env.api_sources {
             return passed(SOURCES_OFF);
         }
-        let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
-            let why = entry_host_unknown(entry, host);
-            self.read = Some(Err(NotRead::Unreadable(why)));
-            return;
+        let key = match may_read(env, host, Some(project)) {
+            Ok(key) => key,
+            Err(Denied::NotEnabled) => {
+                let why = entry_host_unknown(entry, host);
+                self.read = Some(Err(NotRead::Unreadable(why)));
+                return;
+            }
+            Err(Denied::Host(h)) => return passed(&reads_not_allowed(&h)),
+            Err(Denied::Path(_)) => return passed(PATH_NOT_ALLOWED),
         };
-        if !env.remote_reads.host_allowed(&key) {
-            return passed(&reads_not_allowed(&key));
-        }
-        if !env.remote_reads.allows(&key, project) {
-            return passed(PATH_NOT_ALLOWED);
-        }
         let a = Admitted {
             host: key,
             project: project.clone(),
