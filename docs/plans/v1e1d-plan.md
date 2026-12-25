@@ -354,9 +354,10 @@ Lane control: `git diff --quiet <fork> -- 'crates/*/src'`.
   §14.1 "V1e-1d close-out" (residuals of §K). V: S55 and S62 variants amended, S71–S75, rows 93–95 (§E), §5.4 step 6, §5.7,
   §5.9. `docs/plans/v1e1-outline.md` row ticked; `v1e2-outline.md`'s remark on 1d corrected if that file is on `main`.
   files: docs/superpowers/specs/{2026-11-09-pin-toolkit-design.md,2026-11-12-variable-resolution-design.md}, docs/plans/v1e1-outline.md · verify: `cargo test -p pin-toolkit --test readme_keys` · check: `grep -q 'V1e-1d close-out' docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` · depends: T31
-- [ ] V1e1d.T33: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only): BA..HEAD against this plan. Output
+- [x] V1e1d.T33: FINAL REVIEW (Opus, `model: "anthropic/claude-opus-5-5"`, read-only): BA..HEAD against this plan. Output
   `$RD/final-review-1.md`; fixes `T33a…`, spot check each; then GATE and NIX at the tip.
   files: — · verify: verdict approve · check: — · depends: T32
+- [x] V1e1d.T33a: README fixes from `final-review.md` M1, M2, L1–L3: the memory bound holds for typical configs only; a heavy project may reach `limits.project-units` earlier (skipped uses, exit 0; raise the setting to lift it); the comment correction covers pins whose tag comes from a variable; L2 and L3 wording. files: README.md, docs/plans/v1e1d-plan.md · verify: `scripts/check-readme-anchors.sh`, `cargo test -p pin-toolkit --test readme_keys` · depends: T33
 
 ## Design notes (not router tasks; read first)
 

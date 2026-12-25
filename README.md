@@ -1162,8 +1162,8 @@ What else a run prints changes:
 **Behaviour changes (V1e-1d).** The `# <tag>` comment of a pin is kept right,
 and one comment can list several tags.
 
-- **A wrong version in a comment is corrected.** A pin whose digest is right
-  but whose comment names another version of the same image reads `pinned (tag
+- **A wrong version in a comment is corrected.** A pin whose tag comes from a
+  variable and whose digest is right, but whose comment names another version of the same image reads `pinned (tag
   comment 1.0 corrected to 1.1, same digest)`; `--check` exits `1` until a run
   has done it. This also overwrites a hand-written version (`# 3.19.1` beside
   `TAG: "3"` becomes `# 3`). Only versions (`1.0`, `v2`) that are tags of the
@@ -1173,12 +1173,12 @@ and one comment can list several tags.
   same run (before, the old one stayed).
 - **Several tags on one line.** `services: [$REG/api:$A@…, $REG/worker:$B@…]
   # 2.4.1, 2.5.0` is pinned. The tags follow the order of the images whose own
-  text names no tag (`$REG/app:$TAG`, `$IMG`; an image without any tag counts
+  text names no literal tag (`$REG/app:$TAG`, `$IMG`; an image without any tag counts
   as `latest`). An image with its own tag, such as `$REG/busybox:1.36`, is not
   listed; equal tags stay one tag. A line that needed one comment per tag (exit
   `1`) is now re-pinned (exit `0`).
 - **A literal image keeps the comment for itself.** Beside an image written
-  literally (`reg.example.com/busybox:1.36`) the first pins on the line are
+  literally (`reg.example.com/busybox:1.36`) the pins of the other images on the line are
   `skipped (no safe place for comment)`. Only `$REG/busybox:1.36` works; or put
   the literal image on its own line.
 - When the number of tags does not match the images (one was removed by hand),
@@ -1204,8 +1204,10 @@ and one comment can list several tags.
   string (before, into it).
 - An older pin-toolkit does not read a list and reports a bump there as a moved
   tag.
-- **Memory.** Large projects use less memory and the limits are the same. Each
-  image and include entry counts 80 units, and 20 more for each part of its
+- **Memory.** Large projects use less memory. A heavy project may now reach
+  `limits.project-units` earlier than before; its uses past the limit are
+  skipped, and the run still exits `0`. Raise `limits.project-units` to lift it.
+  Each image and include entry counts 80 units, and 20 more for each part of its
   value past the eighth.
 
 **CI variables are resolved.** A reference held by a CI variable
@@ -1998,7 +2000,7 @@ of the two keys decides, on the same layer the plugin key (so
 `config show` lists it while it decides. `limits.project-units` (global
 file, environment and command line) caps the work units of one project
 model; a unit costs about 20 B of heap, more for long variable values, so the default
-(19 500 000) keeps two models alive within about 0.5 GB of heap, and a larger
+(19 500 000) keeps two models alive within about 0.5 GB of heap for typical configs (long values or image names with many parts need more), and a larger
 value is an informed opt-in for large configs. What each one changes is in
 [CI variables](#ci-variables). A weakening `strict-resolution` is named on
 stderr: the guard warning for an environment variable or flag, a warning for
