@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::Path;
 
-use pin_core::edit::trailing_comment;
+use pin_core::edit::{existing_comment, trailing_comment};
 use pin_core::helmrepo::{RepoUrl, RepoUrlError};
 use pin_core::oci::ChartRef;
 use pin_core::oci::chart::is_helm_exact;
 use pin_core::plugin::ScanError;
 use pin_core::text::LineIndex;
-use pin_core::ver::semver::Constraint;
+use pin_core::ver::semver::{Constraint, Version};
 use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
 
 use crate::values::{
@@ -38,6 +38,8 @@ pub struct Dep {
     pub repo: Repo,
     /// The version as written, without quotes.
     pub constraint: Constraint,
+    /// The range an exact version was pinned from.
+    pub recorded: Option<Constraint>,
 }
 
 /// One entry of `dependencies`.
@@ -274,16 +276,20 @@ impl File<'_> {
         }
         let repo = repo?;
         let constraint = Constraint::parse(value).ok_or("unparseable version")?;
-        if !is_exact(&repo, &constraint) {
-            self.comment_place(version)?;
-        }
+        let (line, end) = (version.line, version.span.end);
+        let recorded = match current(&repo, &constraint) {
+            None => self.comment_place(version).map(|()| None)?,
+            Some(v) if self.versions[line] == 1 => recorded(self.text, &self.lines, line, end, &v),
+            Some(_) => None,
+        };
         Ok(Dep {
-            line: version.line,
+            line,
             start: version.span.start,
-            end: version.span.end,
+            end,
             name,
             repo,
             constraint,
+            recorded,
         })
     }
 }
@@ -312,14 +318,37 @@ impl File<'_> {
     }
 }
 
-/// Helm takes this version without looking for others (D728).
-fn is_exact(repo: &Repo, c: &Constraint) -> bool {
-    c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(c.as_str())
+/// The version of `c` when it names one, so that Helm takes it without
+/// looking for others (D728).
+fn current(repo: &Repo, c: &Constraint) -> Option<Version> {
+    let written = c.as_str().trim();
+    let exact = c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(written);
+    let version = written.strip_prefix('=').unwrap_or(written);
+    exact.then(|| Version::parse(version.trim())).flatten()
+}
+
+/// The range `current` was pinned from: the only comment after the token
+/// that ends at `end`, if it is a range with `current` in it (D733).
+fn recorded(
+    text: &str,
+    lines: &LineIndex,
+    line: usize,
+    end: usize,
+    current: &Version,
+) -> Option<Constraint> {
+    let rest = &text[end..lines.line_end(line)?];
+    if rest.matches('#').count() != 1 {
+        return None;
+    }
+    let body = existing_comment(text, lines, line, end)?;
+    let range = Constraint::parse(&text[body])?;
+    (!range.is_exact() && range.matches(current)).then_some(range)
 }
 
 impl Dep {
-    pub fn is_exact(&self) -> bool {
-        is_exact(&self.repo, &self.constraint)
+    /// The version, `None` for a range.
+    pub fn current(&self) -> Option<Version> {
+        current(&self.repo, &self.constraint)
     }
 }
 
@@ -673,6 +702,49 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got, *want, "{text:?}");
+        }
+    }
+
+    /// D733: only a comment that a pin may have written is a range.
+    #[test]
+    fn recorded_constraint_table() {
+        for (rest, want) in [
+            ("  # ~1.2", Some("~1.2")),
+            (" #~1.2 ", Some("~1.2")),
+            ("  # 1", Some("1")),
+            ("  # >=1 <2 || ^3", Some(">=1 <2 || ^3")),
+            ("", None),
+            ("  #", None),
+            ("  # note", None),
+            ("  # note ~1.2", None),
+            ("  # a # ~1.2", None),
+            ("  # ~1.2 # a", None),
+            // one version, a number, and a range without 1.2.7
+            ("  # 1.2.7", None),
+            ("  # 42", None),
+            ("  # ~1.3", None),
+        ] {
+            let text = chart(&format!(
+                "name: redis\nversion: 1.2.7{rest}\nrepository: https://r/x\n"
+            ));
+            let found = found(&text);
+            let [DepTarget::Dep(d)] = &found[..] else {
+                panic!("{found:?}")
+            };
+            assert_eq!(d.recorded.as_ref().map(Constraint::as_str), want, "{rest}");
+        }
+        // a line with two versions does not say whose the comment is
+        let item = "{name: redis, version: 1.2.7, repository: https://r/x}";
+        for (items, want) in [
+            (item.to_string(), Some("~1.2")),
+            (format!("{item}, {item}"), None),
+        ] {
+            for t in found(&format!("dependencies: [{items}]  # ~1.2\n")) {
+                let DepTarget::Dep(d) = t else {
+                    panic!("{t:?}")
+                };
+                assert_eq!(d.recorded.as_ref().map(Constraint::as_str), want);
+            }
         }
     }
 

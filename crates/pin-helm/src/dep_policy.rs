@@ -8,8 +8,8 @@ use pin_core::oci::chart::chart_versions;
 use pin_core::plugin::{Finding, Source};
 use pin_core::policy::{Location, Style, Where};
 use pin_core::report::{ReasonClass, Skip, Status};
-use pin_core::run::Ctx;
-use pin_core::ver::semver::{Dated, highest_match};
+use pin_core::run::{Ctx, UpdatePolicy};
+use pin_core::ver::semver::{Bump, Dated, Version, highest_match, pick_update};
 
 use crate::deps::{Dep, DepTarget, Repo};
 use crate::{CHART_DEPENDENCY, ID, finding};
@@ -35,41 +35,69 @@ pub(crate) async fn resolve(ctx: &Ctx, src: &Source<'_>, t: &DepTarget) -> Findi
         let why = format!("pinning off by {}", d.rule);
         return f.skipped(Skip::new(ReasonClass::Off, why));
     }
-    if dep.is_exact() {
-        f.status = Status::Ok;
-        return f;
-    }
-    match pin(ctx, src, dep).await {
-        Ok((token, edits)) => {
-            f.status = Status::Pinned;
-            f.new = Some(token);
-            f.edits = edits;
-            f
+    let change = match dep.current() {
+        None => pin(ctx, src, dep).await.map(Some),
+        Some(v) if d.update.enabled => update(ctx, dep, &v, &d.update).await,
+        Some(_) => Ok(None),
+    };
+    let (status, version, comment) = match change {
+        Ok(Some(change)) => change,
+        Ok(None) => {
+            f.status = Status::Ok;
+            return f;
         }
-        Err(e) => f.unresolved(e),
+        Err(e) if e.class == ReasonClass::Policy => return f.skipped(e),
+        Err(e) => return f.unresolved(e),
+    };
+    if !version.is_full() {
+        // Helm would read it as a range
+        return f.unresolved(error("index version is not N.N.N"));
     }
+    let token = requote(&f.old, version.as_str());
+    f.status = status;
+    f.edits = vec![Splice::replace(dep.start, dep.end, token.clone())];
+    f.edits.extend(comment);
+    f.new = Some(token);
+    f
 }
 
 fn error(text: impl Into<Cow<'static, str>>) -> Skip {
     Skip::new(ReasonClass::Error, text)
 }
 
-/// The version of a range as the new token, and the edits that write it and
-/// keep the range as a comment.
-async fn pin(ctx: &Ctx, src: &Source<'_>, dep: &Dep) -> Result<(String, Vec<Splice>), Skip> {
+/// The new version, and the comment to add.
+type Change = (Status, Version, Option<Splice>);
+
+/// The version Helm takes for a range; a comment keeps the range.
+async fn pin(ctx: &Ctx, src: &Source<'_>, dep: &Dep) -> Result<Change, Skip> {
     let range = dep.constraint.as_str();
     let versions = versions(ctx, dep).await?;
     let version = highest_match(&dep.constraint, &versions)
         .ok_or_else(|| error(format!("no version of {} matches {range}", dep.name)))?;
-    if !version.is_full() {
-        // Helm would read it as a range
-        return Err(error("index version is not N.N.N"));
-    }
-    let token = requote(&src.text[dep.start..dep.end], version.as_str());
     let comment = trailing_comment(src.text, &src.lines, dep.line, dep.end, range)
         .ok_or_else(|| error("internal: no place for the comment"))?;
-    let edit = Splice::replace(dep.start, dep.end, token.clone());
-    Ok((token, vec![edit, comment]))
+    Ok((Status::Pinned, version.clone(), Some(comment)))
+}
+
+/// `--update`: a newer version than `current`, if there is one. The line
+/// keeps its comment.
+async fn update(
+    ctx: &Ctx,
+    dep: &Dep,
+    current: &Version,
+    u: &UpdatePolicy,
+) -> Result<Option<Change>, Skip> {
+    let versions = versions(ctx, dep).await?;
+    let host = match &dep.repo {
+        Repo::Index(url) => url.host_key(),
+        Repo::Oci(c) => c.host.clone(),
+    };
+    let range = dep.recorded.as_ref();
+    match pick_update(current, range, &versions, u, ctx.now_unix, &host) {
+        Bump::Keep => Ok(None),
+        Bump::To(version) => Ok(Some((Status::Updated, version, None))),
+        Bump::Blocked(why) => Err(Skip::new(ReasonClass::Policy, why)),
+    }
 }
 
 /// The versions Helm chooses from.

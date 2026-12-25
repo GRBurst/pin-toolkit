@@ -10,7 +10,7 @@ use pin_core::oci::RegistryClient;
 use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
 use pin_core::policy::{BaseSettings, Policy, Rule, Settings, Style, Trust, What};
 use pin_core::report::{ReasonClass, Status};
-use pin_core::run::{BasicAuth, Ctx, ResolverEnv, UpdatePolicy};
+use pin_core::run::{AgePolicy, BasicAuth, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::semver::Constraint;
 use pin_helm::{CHART_DEPENDENCY, Helm, KINDS};
 use wiremock::matchers::path;
@@ -18,6 +18,20 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Out of order, as an index may be.
 const REDIS: [&str; 5] = ["1.2.5", "2.0.0", "1.3.0-rc.1", "1.2.7", "1.9.0"];
+
+/// A chart whose newest version is younger than two weeks at [`NOW`], and one
+/// whose newest version has no date.
+const AGED: &str = "  young:
+  - {name: young, version: 1.2.5, urls: [a], created: 2024-01-01T00:00:00Z}
+  - {name: young, version: 1.2.6, urls: [a], created: 2024-02-01T00:00:00Z}
+  - {name: young, version: 1.2.7, urls: [a], created: 2024-06-01T00:00:00Z}
+  undated:
+  - {name: undated, version: 1.2.6, urls: [a], created: 2024-02-01T00:00:00Z}
+  - {name: undated, version: 1.2.7, urls: [a]}
+";
+
+/// 2024-06-05.
+const NOW: i64 = 1_717_545_600;
 
 /// The `index.yaml` of a repository with these charts.
 fn index(charts: &[(&str, &[&str])]) -> String {
@@ -39,7 +53,7 @@ struct Repo {
 impl Repo {
     async fn start() -> Self {
         let server = MockServer::start().await;
-        let charts = index(&[("redis", &REDIS), ("odd", &["1.1.0", "1.2"])]);
+        let charts = index(&[("redis", &REDIS), ("odd", &["1.1.0", "1.2"])]) + AGED;
         for (at, body) in [
             ("/x/index.yaml", charts),
             ("/bad/index.yaml", "a: [".into()),
@@ -68,7 +82,7 @@ impl Repo {
     fn ctx(&self, update: UpdatePolicy) -> Ctx {
         let hosts = HashMap::from([("h.example".to_string(), self.server.uri())]);
         let client = RegistryClient::new(Default::default(), hosts);
-        Ctx::new(update, 0, self.env()).with_oci(Ok(client))
+        Ctx::new(update, NOW, self.env()).with_oci(Ok(client))
     }
 
     async fn plan(&self, text: &str) -> Vec<Finding> {
@@ -391,6 +405,103 @@ async fn second_run_is_ok_without_request() {
     let found = repo.plan(&once).await;
     assert_eq!((found[0].status, found[0].edits.len()), (Status::Ok, 0));
     assert_eq!(repo.requests().await, requests);
+}
+
+fn update() -> UpdatePolicy {
+    UpdatePolicy {
+        enabled: true,
+        ..UpdatePolicy::for_tests()
+    }
+}
+
+/// B24: inside the recorded range, else inside the major version; the
+/// comment stays.
+#[tokio::test]
+async fn update_table() {
+    let repo = Repo::start().await;
+    let major = UpdatePolicy {
+        allow_major: true,
+        ..update()
+    };
+    let (minor, ok) = (update(), Status::Ok);
+    for (policy, written, status, after) in [
+        (&minor, "1.2.5  # ~1.2", Status::Updated, "1.2.7  # ~1.2"),
+        (&major, "1.2.5  # ~1.2", Status::Updated, "1.2.7  # ~1.2"),
+        (&minor, "1.2.7  # ~1.2", ok, "1.2.7  # ~1.2"),
+        (&minor, "1.2.5", Status::Updated, "1.9.0"),
+        (&minor, "\"=1.2.5\"", Status::Updated, "\"1.9.0\""),
+        (&minor, "v1.2.5", Status::Updated, "1.9.0"),
+        (&major, "1.2.5", Status::Updated, "2.0.0"),
+        (&minor, "1.9.0  # ~1.2", ok, "1.9.0  # ~1.2"),
+        (&minor, "2.0.0", ok, "2.0.0"),
+        (&minor, "3.0.0", ok, "3.0.0"),
+        (&minor, "~1.2", Status::Pinned, "1.2.7  # ~1.2"),
+        (&minor, "1.2.5  # note", Status::Updated, "1.9.0  # note"),
+        (
+            &minor,
+            "1.2.5 # a # ~1.2",
+            Status::Updated,
+            "1.9.0 # a # ~1.2",
+        ),
+    ] {
+        for text in [redis, oci] {
+            let found = plan(&repo.ctx(policy.clone()), &text(written)).await;
+            let [f] = &found[..] else { panic!("{found:?}") };
+            assert_eq!((f.status, &f.reason), (status, &None), "{written}: {f:?}");
+            assert_eq!(edited(&text(written), &found), text(after), "{written}");
+            let token = |v: &str| v.split(" #").next().unwrap().trim_end().to_string();
+            assert_eq!(f.old, token(written));
+            assert_eq!(f.new, (status != ok).then(|| token(after)));
+        }
+    }
+    // the version of the repository is no version Helm would keep
+    let text = redis("1.1.0").replace("name: redis", "name: odd");
+    let found = plan(&repo.ctx(update()), &text).await;
+    assert_eq!(found[0].status, Status::Unresolved);
+    assert_eq!(
+        found[0].reason.as_deref(),
+        Some("index version is not N.N.N")
+    );
+}
+
+/// B25; a first pin has no age guard (D735).
+#[tokio::test]
+async fn update_age_table() {
+    let repo = Repo::start().await;
+    let unknown =
+        |host: &str| format!("release age unknown ({host}; pin.release-age-unknown = block)");
+    let named =
+        |name: &str, version: &str| redis(version).replace("name: redis", &format!("name: {name}"));
+    let young = "release age: no candidate ≥ 14d".to_string();
+    use AgePolicy::{Allow, Block};
+    for (text, unknown_age, want) in [
+        (named("young", "1.2.5"), Block, Ok("1.2.6")),
+        (named("young", "1.2.6"), Block, Err(young.clone())),
+        (named("young", "1.2.6 # ~1.2"), Allow, Err(young)),
+        (named("undated", "1.2.5"), Block, Ok("1.2.6")),
+        (named("undated", "1.2.5"), Allow, Ok("1.2.7")),
+        (named("undated", "1.2.6"), Block, Err(unknown("r"))),
+        (oci("1.2.5"), Block, Err(unknown("h.example"))),
+        (oci("1.2.5"), Allow, Ok("1.9.0")),
+        (named("young", "~1.2"), Block, Ok("1.2.7")),
+    ] {
+        let policy = UpdatePolicy {
+            min_age_days: 14,
+            unknown_age,
+            ..update()
+        };
+        let found = plan(&repo.ctx(policy), &text).await;
+        let [f] = &found[..] else { panic!("{found:?}") };
+        match want {
+            Ok(version) => assert_eq!(f.new.as_deref(), Some(version), "{f:?}"),
+            Err(reason) => {
+                assert_eq!(f.status, Status::Skipped, "{f:?}");
+                assert_eq!(f.reason.as_deref(), Some(reason.as_str()));
+                assert_eq!(f.reason_class, Some(ReasonClass::Policy));
+                assert!(f.edits.is_empty(), "{f:?}");
+            }
+        }
+    }
 }
 
 /// The name of a file says what is looked for in it (D727).
