@@ -114,8 +114,7 @@ impl Sources {
         .get_or_insert(e);
     }
 
-    /// The entry for a want of `project`, and its slot; `in_followed_file`
-    /// sees only the trusted one (row 73).
+    /// [`Sources::entry`], and its slot.
     pub(crate) fn found(
         &self,
         project: &str,
@@ -128,7 +127,8 @@ impl Sources {
             .or(trusted.as_ref().map(|e| (Slot::Trusted, e)))
     }
 
-    /// [`Sources::found`] without the slot.
+    /// The entry for a want of `project`; `in_followed_file` sees only the
+    /// trusted one (row 73).
     pub fn entry(&self, project: &str, in_followed_file: bool) -> Option<&SourceEntry> {
         self.found(project, in_followed_file).map(|(_, e)| e)
     }
