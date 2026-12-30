@@ -304,7 +304,11 @@ async fn run_mode(
     let mut renv = resolver_env(p, &run_eff, BTreeSet::new(), ignored, diag, debug)?;
     renv.gitlab.bound = bound_tokens(&run_eff, &p.env);
     renv.helm_repos = helm_bindings(&run_eff, &p.env);
-    renv.helm_passwords = helm_passwords(&run_eff, &p.env);
+    // No credential helper gets a helm password, also not one of a binding
+    // without a user, whose login pin-core never sees.
+    let passwords = helm_passwords(&run_eff, &p.env);
+    let helper = std::mem::take(&mut renv.cred_locations.helper_env);
+    renv.cred_locations.helper_env = helper.without_values(passwords.iter().map(String::as_str));
     // The path D45 names in its hint (composed in pin-core). Set even with
     // `--no-config`, where the hint cannot occur: `gitlab-hosts` is a
     // repository key, so no non-primary host is enabled (decision A).
@@ -1007,7 +1011,7 @@ fn helm_bindings(
 }
 
 /// Every password a helm-repo binding names that is set, also without a
-/// user: no credential helper sees one.
+/// user.
 fn helm_passwords(eff: &Effective, env: &BTreeMap<String, String>) -> Vec<String> {
     eff.hosts
         .values()
@@ -1253,7 +1257,8 @@ ca-file = "/c"
         assert_eq!(helm_passwords(&eff, &host_vars()), PASSWORDS);
     }
 
-    /// The run hands the bindings of the run level to the resolvers.
+    /// The run hands the bindings of the run level to the resolvers, and a
+    /// credential helper none of their passwords.
     #[cfg(unix)]
     #[tokio::test]
     async fn helm_bindings_reach_the_resolvers() {
@@ -1269,6 +1274,10 @@ ca-file = "/c"
         .unwrap();
         let mut env = host_vars();
         env.insert("HOME".into(), dir.join("home").display().to_string());
+        // Names that a helper may see.
+        for (name, value) in [("AWS_A", "s3cr3t"), ("AWS_B", "other"), ("AWS_C", "p")] {
+            env.insert(name.into(), value.into());
+        }
         let args = ["pin-toolkit", "--check", "--global-config"];
         let mut args: Vec<std::ffi::OsString> = args.map(Into::into).into();
         args.push(config.into());
@@ -1283,13 +1292,15 @@ ca-file = "/c"
         };
         let seen = std::cell::RefCell::new(None);
         let out = execute(p, |renv| {
-            *seen.borrow_mut() = Some((renv.helm_repos.clone(), renv.helm_passwords.clone()));
+            // `Debug` of the helper env names its variables only.
+            let helper = format!("{:?}", renv.cred_locations.helper_env);
+            *seen.borrow_mut() = Some((renv.helm_repos.clone(), helper));
         })
         .await;
         assert_eq!(out.code, 0, "{}", out.stderr);
-        let (repos, passwords) = seen.into_inner().expect("a run");
+        let (repos, helper) = seen.into_inner().expect("a run");
         assert_eq!(logins(&repos), LOGINS);
-        assert_eq!(passwords, PASSWORDS);
+        assert_eq!(helper, r#"{"AWS_C", "HOME"}"#);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
