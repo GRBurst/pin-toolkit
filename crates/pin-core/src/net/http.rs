@@ -460,6 +460,7 @@ async fn execute(
     trace: &Trace,
     http: &dyn Fn() -> String,
 ) -> reqwest::Result<reqwest::Response> {
+    let sent = credentials(&request);
     let (result, hop) = HOPS
         .scope(RefCell::default(), async {
             let result = follow_all(client, request).await;
@@ -474,7 +475,8 @@ async fn execute(
             trace.emit(|| {
                 let at = hop
                     .as_ref()
-                    .map(|hop| format!(" (at {})", redact_url(hop)))
+                    .map(|hop| hide_echo(hop.as_str(), &redact_url(hop), &sent))
+                    .map(|hop| format!(" (at {hop})"))
                     .unwrap_or_default();
                 format!("{} -> error: {}{at}", http(), transport_error(&e))
             });
@@ -489,13 +491,82 @@ async fn execute(
         let www = resp
             .headers()
             .get(reqwest::header::WWW_AUTHENTICATE)
-            .map(|v| sanitise_www(&redact_www(&String::from_utf8_lossy(v.as_bytes()))));
+            .map(|v| String::from_utf8_lossy(v.as_bytes()))
+            .map(|v| hide_echo(&v, &sanitise_www(&redact_www(&v)), &sent));
         match www {
             Some(www) => format!("{} -> {status} www-authenticate: {www}", http()),
             None => format!("{} -> {status}", http()),
         }
     });
     Ok(resp)
+}
+
+/// `base64("user:password")` (standard alphabet, padding optional) ->
+/// `(user, password)`, split at the first `:`; anything else -> `None`.
+pub(crate) fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
+    let mut bits: u32 = 0;
+    let mut n = 0;
+    let mut out = Vec::with_capacity(b64.len() * 3 / 4);
+    for c in b64.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    let (user, password) = text.split_once(':')?;
+    (!user.is_empty()).then(|| (user.to_string(), password.to_string()))
+}
+
+/// The credentials in `request` as its server could send them back: the
+/// login without its scheme or padding, the password of a Basic login, and
+/// the refresh token of a token request (D752).
+fn credentials(request: &reqwest::Request) -> Vec<String> {
+    let header = |name: &str| {
+        let value = request.headers().get(name)?;
+        Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+    };
+    let mut found = Vec::new();
+    if let Some(login) = header("authorization") {
+        let login = login.split_once(' ').map_or(&*login, |(_, login)| login);
+        found.extend(decode_basic_auth(login).map(|(_, password)| password));
+        found.push(login.trim_end_matches('=').to_string());
+    }
+    found.extend(
+        ["private-token", "job-token"]
+            .into_iter()
+            .filter_map(header),
+    );
+    if let Some(form) = request.body().and_then(reqwest::Body::as_bytes) {
+        let mut url = request.url().clone();
+        url.set_query(Some(&String::from_utf8_lossy(form)));
+        let tokens = url
+            .query_pairs()
+            .filter(|(name, _)| name == "refresh_token");
+        found.extend(tokens.map(|(_, token)| token.into_owned()));
+    }
+    found
+}
+
+/// `shown`, the debug-line form of the server's `text`; `REDACTED` when the
+/// text repeats one of the credentials `sent` to it. As a whole: a gap would
+/// show where a short password occurs.
+fn hide_echo(text: &str, shown: &str, sent: &[String]) -> String {
+    let echoes = |secret: &String| !secret.is_empty() && text.contains(secret.as_str());
+    match sent.iter().any(echoes) {
+        true => "REDACTED".to_string(),
+        false => shown.to_string(),
+    }
 }
 
 /// The debug-line form of a request URL (design §5): no userinfo, no
@@ -662,6 +733,34 @@ mod tests {
 
     fn u(s: &str) -> reqwest::Url {
         reqwest::Url::parse(s).unwrap()
+    }
+
+    /// D752: what a server could send back.
+    #[test]
+    fn credentials_of_a_request() {
+        let client = reqwest::Client::new();
+        let get = || client.get("https://h.example/");
+        let form = "grant_type=refresh_token&service=s&refresh_token=r%2Bt";
+        for (request, want) in [
+            (get(), &[][..]),
+            (get().header("accept", "a/b"), &[]),
+            (get().basic_auth("me", Some("p:w")), &["p:w", "bWU6cDp3"]),
+            (get().basic_auth("me", Some("pw")), &["pw", "bWU6cHc"]),
+            (get().bearer_auth("tok.en"), &["tok.en"]),
+            (get().header("PRIVATE-TOKEN", "glpat-1"), &["glpat-1"]),
+            (get().header("JOB-TOKEN", "a b"), &["a b"]),
+            (client.post("https://h.example/").body(form), &["r+t"]),
+        ] {
+            assert_eq!(credentials(&request.build().unwrap()), want);
+        }
+    }
+
+    #[test]
+    fn echoed_credentials_are_hidden() {
+        let sent = ["pw".to_string(), String::new()];
+        assert_eq!(hide_echo("a pw b", "shown", &sent), "REDACTED");
+        assert_eq!(hide_echo("a p w b", "shown", &sent), "shown");
+        assert_eq!(hide_echo("a pw b", "shown", &[]), "shown");
     }
 
     /// O5/D111: the request carries the configured timeout.

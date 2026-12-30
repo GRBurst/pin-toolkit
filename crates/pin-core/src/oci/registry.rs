@@ -298,35 +298,8 @@ pub(crate) fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
     entry
         .get("auth")
         .and_then(serde_json::Value::as_str)
-        .and_then(decode_basic_auth)
+        .and_then(crate::net::http::decode_basic_auth)
         .map(|(user, password)| HostCreds::Basic { user, password })
-}
-
-/// `base64("user:password")` (standard alphabet, padding optional) ->
-/// `(user, password)`, split at the first `:`; anything else -> `None`.
-fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
-    let mut bits: u32 = 0;
-    let mut n = 0;
-    let mut out = Vec::with_capacity(b64.len() * 3 / 4);
-    for c in b64.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        bits = (bits << 6) | u32::from(v);
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    let text = String::from_utf8(out).ok()?;
-    let (user, password) = text.split_once(':')?;
-    (!user.is_empty()).then(|| (user.to_string(), password.to_string()))
 }
 
 /// Token cache key: `[host, realm, service, scope, cred_id]` (design §6.2).
