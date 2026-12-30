@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -161,12 +161,14 @@ impl<'a> Item<'a> {
             }
         }
         let mut items: Vec<_> = items.into_values().collect();
-        let mut lists: HashMap<&[PathSeg], usize> = HashMap::new();
-        for item in &items {
-            *lists.entry(item.path).or_default() += 1;
-        }
+        // Helm takes the last of two lists, so no item is surely one it reads
+        // (D750). An empty list `[]` has no node.
+        let mut seen = HashSet::new();
+        let twice = items.iter().any(|item| !seen.insert(item.path))
+            || first_document(nodes)
+                .any(|n| matches!(path_of(n), [PathSeg::Key(root)] if root == "dependencies"));
         for item in &mut items {
-            item.duplicate |= lists[item.path] > 1;
+            item.duplicate |= twice;
         }
         items
     }
@@ -324,8 +326,8 @@ impl File<'_> {
 /// The version of `c` when it names one, so that Helm takes it without
 /// looking for others (D728).
 fn current(repo: &Repo, c: &Constraint) -> Option<Version> {
+    let exact = c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(c.as_str());
     let written = c.as_str().trim();
-    let exact = c.is_exact() || matches!(repo, Repo::Oci(_)) && is_helm_exact(written);
     let version = written.strip_prefix('=').unwrap_or(written);
     exact.then(|| Version::parse(version.trim())).flatten()
 }
@@ -380,6 +382,8 @@ fn repo(written: &str, name: &str, aliases: &BTreeMap<String, String>) -> Result
         None => written,
     };
     match RepoUrl::parse(url) {
+        // no index has such a chart, and trust would read it as a path (D751)
+        Ok(_) if name.contains('/') => Err("unparseable reference".into()),
         Ok(url) => Ok(Repo::Index(url)),
         Err(_) if url.starts_with("file://") => Err(LOCAL.into()),
         Err(RepoUrlError::Unsupported) if url.starts_with("oci://") => oci(url, name),
@@ -554,6 +558,7 @@ mod tests {
         // the chart reference
         ("name: \"app:1.0\"\nversion: ~1.2\nrepository: oci://h.example/p\n", 1, "app:1.0:~1.2", "~1.2", "unparseable reference"),
         ("name: App\nversion: 1.2.7\nrepository: oci://h.example/p\n", 1, "App:1.2.7", "1.2.7", "unparseable reference"),
+        ("name: x/redis\nversion: ~1.2\nrepository: https://r\n", 1, "x/redis:~1.2", "~1.2", "unparseable reference"),
     ];
 
     /// The lines before the first item in [`chart`].
@@ -605,10 +610,23 @@ mod tests {
         // an item that another place sees, and `dependencies` twice
         let item = "- name: redis\n  version: ~1.2\n  repository: https://r/x\n";
         let seen = format!("dependencies:\n{}x: *d\n", item.replace("- ", "- &d\n  "));
-        let twice = format!("dependencies:\n{item}dependencies:\n{item}");
+        let twice = |n, second: &str| {
+            let first = item.repeat(n);
+            format!("x: &x 1\ndependencies:\n{first}dependencies:{second}\n")
+        };
+        let list = format!("\n{}", item.trim_end());
         for (text, reasons) in [
             (seen, &["anchored value"][..]),
-            (twice, &["duplicate key"; 2][..]),
+            // Helm takes the last list, also when it is shorter or empty
+            (twice(1, &list), &["duplicate key"; 2][..]),
+            (twice(2, &list), &["duplicate key"; 3][..]),
+            (twice(2, ""), &["duplicate key"; 2][..]),
+            (twice(1, " *x"), &["duplicate key", "alias or tag"][..]),
+            // in the order of the file
+            (
+                format!("x: &x 1\ndependencies:\n- *x\n{item}- *x\n"),
+                &["alias or tag", "none", "alias or tag"][..],
+            ),
         ] {
             let found = found(&text);
             let why: Vec<_> = (found.iter())

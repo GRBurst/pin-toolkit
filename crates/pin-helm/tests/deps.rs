@@ -327,6 +327,14 @@ async fn an_unresolved_oci_range_has_a_reason() {
     }
 }
 
+/// Helm reads no version from a text with blanks around it, but a range.
+#[tokio::test]
+async fn an_oci_version_between_blanks_is_a_range() {
+    let repo = Repo::start().await;
+    let found = repo.plan(&oci("\" 1.2 \"")).await;
+    assert_eq!(found[0].new.as_deref(), Some("\"1.2.7\""), "{found:?}");
+}
+
 /// B7: Helm takes such a version as the tag, without a list.
 #[tokio::test]
 async fn oci_version_with_missing_parts_is_exact() {
