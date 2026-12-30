@@ -200,7 +200,7 @@ Lane C ends with TC '' && TT ''.
   eff.check_upstream`; T1's marker goes. RED: `build_check_upstream_after_gate` (as `build_api_sources_after_gate`:
   denied → `false`, allowed → `true`). Stub: T1's `false`. Size ≈ 2.
   files: crates/pin-toolkit/src/project_env.rs · verify: TT build_ && OPT0 · check: `grep -q 'fn build_check_upstream_after_gate' crates/pin-toolkit/src/project_env.rs` · depends: T11
-- [ ] V1e2b.T13: The gate knows the widened hosts (D683). `GitlabHosts.trusted_sources`: the URL hosts of the trusted
+- [x] V1e2b.T13: The gate knows the widened hosts (D683). `GitlabHosts.trusted_sources`: the URL hosts of the trusted
   slot; `api_sources_hosts` = allowed ∩ (resolve set ∪ trusted URL hosts), for the hosts of `sources`. RED:
   `api_sources_gate_names_widened_host` (the repository sets only `api-sources = true`, the global file maps a project
   to a host outside the resolve set and allows it: the request names that host),

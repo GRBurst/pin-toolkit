@@ -71,6 +71,9 @@ pub struct GitlabHosts {
     /// The hosts of the `sources` URL entries of both slots (`api-sources`,
     /// D481), [`host_key`] forms.
     pub sources: BTreeSet<String>,
+    /// Those of the trusted slot: read outside the resolve set too, where
+    /// remote reads are allowed (D682).
+    pub trusted_sources: BTreeSet<String>,
 }
 
 impl GitlabHosts {
@@ -85,18 +88,22 @@ impl GitlabHosts {
             .chain(listed)
             .filter_map(|h| host_key(&h))
             .collect();
+        let url_host = |v: &SourceValue| match v {
+            SourceValue::Url { host, .. } => Some(host.clone()),
+            SourceValue::Local(_) => None,
+        };
         let (repo, trusted) = (&eff.sources.repo, &eff.sources.trusted);
-        let values = (repo.values().map(|(_, v)| v)).chain(trusted.values().map(|(_, v, _)| v));
-        let sources = values
-            .filter_map(|v| match v {
-                SourceValue::Url { host, .. } => Some(host.clone()),
-                SourceValue::Local(_) => None,
-            })
+        let trusted_sources: BTreeSet<String> = (trusted.values())
+            .filter_map(|(_, v, _)| url_host(v))
+            .collect();
+        let sources = (repo.values().filter_map(|(_, v)| url_host(v)))
+            .chain(trusted_sources.iter().cloned())
             .collect();
         Self {
             resolve,
             allowed: crate::config::remote_reads(eff, primary),
             sources,
+            trusted_sources,
         }
     }
 }
@@ -165,15 +172,17 @@ fn api_includes_hosts(c: &HostCtx) -> SwitchHosts {
 }
 
 /// `api-sources`' hosts (D481, §F.8): none used without a URL entry,
-/// else the URL hosts in the resolve set that remote reads may reach
-/// (VD44 and the host test of `follow::route`).
+/// else the URL hosts in the resolve set (VD44) or of a trusted entry
+/// (D682) that remote reads may reach (the host test of `follow::route`).
 fn api_sources_hosts(c: &HostCtx) -> SwitchHosts {
     if c.gitlab.sources.is_empty() {
         return SwitchHosts::Unused;
     }
+    let g = &c.gitlab;
+    let enabled = |h: &&String| g.resolve.contains(*h) || g.trusted_sources.contains(*h);
     SwitchHosts::Hosts(
-        (c.gitlab.sources.iter())
-            .filter(|h| c.gitlab.resolve.contains(*h) && c.gitlab.allowed.host_allowed(h))
+        (g.sources.iter())
+            .filter(|h| enabled(h) && g.allowed.host_allowed(h))
             .cloned()
             .collect(),
     )
@@ -798,6 +807,7 @@ mod tests {
                 hosts: [("gitlab.example.com".to_string(), None)].into(),
             },
             sources: BTreeSet::new(),
+            trusted_sources: BTreeSet::new(),
         };
         assert_eq!(api_includes_hosts(&c), hosts(&["gitlab.example.com"]));
     }
@@ -864,6 +874,52 @@ mod tests {
         assert_eq!(api_sources_hosts(&c), hosts(&["url.example"]));
     }
 
+    /// A gate context whose resolve set is the primary, with the hosts of
+    /// `global`'s `[hosts]` and the `sources` entries `repo` and `trusted`.
+    fn widened_ctx(
+        global: &str,
+        repo: &[(&str, &str)],
+        trusted: &[(&str, &str)],
+    ) -> (HostCtx, Effective) {
+        let mut c = ctx(global, ORIGIN, PRIMARY);
+        let mut eff = with_sources(repo, trusted);
+        let text = format!("version = 1\n{global}");
+        let layer = global::parse(Path::new("g.toml"), &text).unwrap();
+        eff.hosts = Effective::fold(&[layer]).hosts;
+        c.gitlab = GitlabHosts::of(&eff, PRIMARY);
+        (c, eff)
+    }
+
+    /// `far.example`, a GitLab host that no `gitlab-hosts` names, allowed in
+    /// the global file.
+    const FAR_ALLOWED: &str = "[hosts.\"far.example\"]\nkind = \"gitlab\"\nremote-reads = true\n";
+
+    /// V1e2b.T13 (D682, D683): the repository sets only `api-sources = true`;
+    /// the global file maps a project to a host outside the resolve set and
+    /// allows it. That host is read (D682), so the request names it.
+    #[test]
+    fn api_sources_gate_names_widened_host() {
+        let (c, _) = widened_ctx(FAR_ALLOWED, &[], &[("far.example", "c/z")]);
+        assert_eq!(api_sources_hosts(&c), hosts(&["far.example"]));
+        let (origin, mut l) = layer(Origin::Repo, None);
+        l.api_sources = Some(true);
+        let (_, req) = request(&loaded(vec![(origin, l)]), &c, SWITCH_FIELDS).expect("a request");
+        let far: BTreeSet<String> = ["far.example".to_string()].into();
+        assert_eq!((req.reads, req.hosts), (["api-sources"].into(), far));
+        // Not allowed in the global file: not read, not named (VD44).
+        let (c, _) = widened_ctx("", &[], &[("far.example", "c/z")]);
+        assert_eq!(api_sources_hosts(&c), hosts(&[]));
+    }
+
+    /// V1e2b.T13 (D682, VD44): a repository's own entry widens nothing: the
+    /// same host and `[hosts]` entry, not read and not named.
+    #[test]
+    fn api_sources_gate_repo_entry_not_widened() {
+        let (c, eff) = widened_ctx(FAR_ALLOWED, &[("far.example", "c/z")], &[]);
+        assert!(crate::config::remote_reads(&eff, PRIMARY).host_allowed("far.example"));
+        assert_eq!(api_sources_hosts(&c), hosts(&[]));
+    }
+
     /// V1e1b.T12 (D481): without a URL entry (none, or local paths only)
     /// the switch reads nothing (`Unused`); with one whose host is not
     /// reachable it names no host.
@@ -881,10 +937,10 @@ mod tests {
 
     /// V1e1b.T12 (L2, the `api-sources` form of N4): over generated URL
     /// entries, resolve sets and allowed hosts, every URL host a read
-    /// through an entry may reach (resolve set, allowed for its project)
+    /// through an entry may reach (enabled, allowed for its project)
     /// is a gate host (gate ⊇ reads), and `Unused` iff no URL entry.
-    /// "Reads" restates `follow::route`'s URL branch (resolve set, then
-    /// host, then prefix): `route` is `pub(crate)` in pin-core by design
+    /// "Reads" restates `follow::route`'s URL branch (resolve set or a
+    /// trusted entry's host (D682), then host, then prefix): `route` is `pub(crate)` in pin-core by design
     /// (plan T34's visibility grep), so it cannot be called from here.
     /// pin-core's `route_*` tests pin that branch, and the binary-level
     /// tests (`tests/sources_api.rs`, T21, T22) tie the two (T18b,
@@ -927,9 +983,10 @@ mod tests {
                     }
                     c.gitlab.allowed = RemoteReads { hosts };
                     let got = api_sources_hosts(&c);
-                    let reads = chosen.iter().filter(|(h, p)| {
+                    let reads = chosen.iter().filter(|e @ (h, p)| {
                         let p = ProjectPath::parse(p).unwrap();
-                        c.gitlab.resolve.contains(*h) && c.gitlab.allowed.allows(h, &p)
+                        let enabled = c.gitlab.resolve.contains(*h) || trusted.contains(e);
+                        enabled && c.gitlab.allowed.allows(h, &p)
                     });
                     match &got {
                         SwitchHosts::Unused => assert!(chosen.is_empty(), "{chosen:?}"),
@@ -1860,6 +1917,7 @@ mod tests {
                             hosts: key.iter().map(|k| (k.clone(), None)).collect(),
                         },
                         sources: BTreeSet::new(),
+                        trusted_sources: BTreeSet::new(),
                     };
                     if key.is_some() {
                         asked += 1;
