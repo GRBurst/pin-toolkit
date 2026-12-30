@@ -1,4 +1,4 @@
-//! V1e2b.T14 (`docs/plans/v1e2b-check-upstream.md`): the switch
+//! V1e2b.T14–T15 (`docs/plans/v1e2b-check-upstream.md`): the switch
 //! `check-upstream` through the binary. The scene, and what is checked after
 //! every run, are in `support/upstream.rs` (§G.1).
 #![cfg(all(feature = "gitlab-ci", feature = "helm"))]
@@ -10,7 +10,7 @@ mod upstream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use support::{MARKER, ScriptedTerminal, digest_of, write};
-use upstream::{Expect, LIB, LIB_URL, Opts, PRIMARY, Read, STALE, Scene};
+use upstream::{Expect, FRESH, LIB, LIB_URL, Opts, PRIMARY, Ran, Read, STALE, Scene};
 
 /// The request for `file` of `project` at `git_ref` on the primary, without a
 /// token.
@@ -189,5 +189,164 @@ async fn s48_on_asks_gitlab() {
         assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{way}");
         assert!(stdout.contains(SHARED), "{way}: {stdout}\n{stderr}");
         assert_eq!(ran.lines("local copy"), [""; 0], "{way}");
+    }
+}
+
+/// S48's scenes for the properties, each with what the switch alone asks for:
+/// no `ref`; a branch; a component at a branch; and beside an include that is
+/// asked for, those that are not: a tag, a file that the copy lacks, a project
+/// without a copy.
+fn scenes(name: &str) -> Vec<(Scene, Vec<Read>)> {
+    let scene = |which: &str, includes: &str| {
+        let s = Scene::new(&format!("{name}-{which}"));
+        s.app(&format!("include:\n{includes}{USES_TAG}"));
+        s
+    };
+    let include = |project: &str, more: &str| format!("  - project: {project}\n    {more}\n");
+    let build = asked(LIB, "HEAD", "build.yml");
+
+    let head = scene("head", &include(LIB, "file: build.yml"));
+
+    let branch = scene(
+        "branch",
+        &include("teama/tools", "ref: dev\n    file: run.yml"),
+    );
+    let git = "git@gitlab.example.com:teama/tools.git";
+    branch.checkout("tools", git, Some("dev"), &[("run.yml", STALE)]);
+    branch.serve(PRIMARY, "teama/tools", "run.yml", 200, FRESH);
+
+    let component = format!("  - component: {PRIMARY}/{LIB}/build@main\n");
+    let component = scene("component", &component);
+    let template = "templates/build.yml";
+    component.checkout("lib", LIB_URL, None, &[(template, STALE)]);
+    component.serve(PRIMARY, LIB, template, 200, FRESH);
+
+    let includes = [
+        include(LIB, "file: [build.yml, new.yml]"),
+        include(LIB, "ref: v1\n    file: tagged.yml"),
+        include("teama/other", "file: x.yml"),
+    ];
+    let mixed = scene("mixed", &includes.concat());
+    mixed.tag("lib", "v1", &[("tagged.yml", OTHER)]);
+    for (project, file) in [
+        (LIB, "new.yml"),
+        (LIB, "tagged.yml"),
+        ("teama/other", "x.yml"),
+    ] {
+        mixed.serve(PRIMARY, project, file, 200, FRESH);
+    }
+
+    vec![
+        (head, vec![build.clone()]),
+        (branch, vec![asked("teama/tools", "dev", "run.yml")]),
+        (component, vec![asked(LIB, "main", template)]),
+        (mixed, vec![build]),
+    ]
+}
+
+/// The modes of a run: report, edit, edit with updates.
+const MODES: [&[&str]; 3] = [&["-v", "--check"], &["-v"], &["-v", "--update"]];
+
+async fn run(s: &Scene, cwd: &str, argv: &[&str], more: &[&str], expect: Expect) -> Ran {
+    let argv = [argv, more].concat();
+    let opts = Opts {
+        cwd,
+        argv: &argv,
+        expect,
+        ..Opts::default()
+    };
+    s.run(opts).await
+}
+
+/// VD66: a default run reads the copies and asks GitLab for no file.
+#[tokio::test]
+async fn upstream_default_no_request() {
+    for (s, _) in scenes("default") {
+        for mode in MODES {
+            let ran = run(&s, "g/app", mode, &[], Expect::None).await;
+            let read = ran.lines(" is read from the local copy ");
+            assert!(!read.is_empty(), "{mode:?}: {}", ran.out.stderr);
+        }
+    }
+}
+
+/// VD66: the switch alone asks for the files that a copy has at a branch, and
+/// for nothing else.
+#[tokio::test]
+async fn upstream_adds_only_its_requests() {
+    for (s, want) in scenes("adds") {
+        for mode in MODES {
+            let ran = run(&s, "g/app", mode, &["--check-upstream"], Expect::Upstream).await;
+            assert_eq!(ran.reads, want, "{mode:?}: {}", ran.out.stderr);
+        }
+    }
+}
+
+/// V §10: no run writes to a checkout, whatever GitLab answers. `run` compares
+/// the bytes of all of them, `.git` included.
+#[tokio::test]
+async fn upstream_checkouts_bytes_unchanged() {
+    for (s, asked) in scenes("bytes") {
+        for (status, body) in [(200, FRESH), (503, "")] {
+            for r in &asked {
+                s.serve(&r.host, &r.project, &r.file, status, body);
+            }
+            for mode in MODES {
+                run(&s, "g/app", mode, &[], Expect::None).await;
+                run(&s, "g/app", mode, &["--check-upstream"], Expect::Upstream).await;
+            }
+        }
+    }
+}
+
+/// P5: a run in the group folder gives the rows of a run inside `app`.
+#[tokio::test]
+async fn upstream_group_equals_inside_app() {
+    for (s, want) in scenes("group") {
+        let on = &["--check", "--check-upstream"][..];
+        let inside = run(&s, "g/app", on, &[], Expect::Upstream).await;
+        let group = run(&s, "g", on, &[], Expect::Upstream).await;
+        let from_app = group
+            .out
+            .stdout
+            .replace("app/.gitlab-ci.yml", ".gitlab-ci.yml");
+        let from_app = from_app.replace("local copy lib", "local copy ../lib");
+        assert_eq!(from_app, inside.out.stdout);
+        assert!(from_app.contains("$TAG"), "{from_app}");
+        assert_eq!((inside.reads, group.reads), (want.clone(), want));
+    }
+}
+
+/// V §10: what the first run pinned, the second leaves as it is.
+#[tokio::test]
+async fn upstream_second_run_no_edit() {
+    for (s, _) in scenes("twice") {
+        let file = s.path("g/app/.gitlab-ci.yml");
+        let text = || std::fs::read_to_string(&file).unwrap();
+        let tool = "tool:\n  image: registry.example.com/teama/tool:1.0\n";
+        s.app(&format!("{}{tool}", text()));
+        let before = text();
+        let on = &["-v", "--check-upstream"][..];
+        run(&s, "g/app", on, &[], Expect::Upstream).await;
+        let first = text();
+        assert_ne!(first, before, "the first run pins `tool`");
+        run(&s, "g/app", on, &[], Expect::Upstream).await;
+        assert_eq!(text(), first);
+    }
+}
+
+/// V §9: `follow = false` reads no include, so it asks for none.
+#[tokio::test]
+async fn upstream_no_follow_no_request() {
+    for (s, want) in scenes("no-follow") {
+        let on = &["-v", "--check", "--check-upstream"][..];
+        let ran = run(&s, "g/app", on, &["--no-follow"], Expect::None).await;
+        assert!(
+            ran.out.stdout.contains("follow = false"),
+            "{}",
+            ran.out.stdout
+        );
+        let ran = run(&s, "g/app", on, &[], Expect::Upstream).await;
+        assert_eq!(ran.reads, want);
     }
 }

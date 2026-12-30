@@ -228,7 +228,7 @@ after this join.
   teama/ci-lib:build.yml:7 (script))`). Test-only. Planted: `ByCi` → `s48_default_reads_copy` red (a request); read the
   copy first while on → `s48_on_asks_gitlab` red (`TAG` pinned).
   files: crates/pin-toolkit/tests/{support/upstream.rs,check_upstream.rs} · verify: `cargo test -p pin-toolkit --test check_upstream` && OPT0 · check: `grep -q 'fn s48_on_asks_gitlab' crates/pin-toolkit/tests/check_upstream.rs` · depends: Join A
-- [ ] V1e2b.T15: Properties (V §10). In `tests/check_upstream.rs`, over S48's scenes: `upstream_default_no_request`
+- [x] V1e2b.T15: Properties (V §10). In `tests/check_upstream.rs`, over S48's scenes: `upstream_default_no_request`
   (VD66), `upstream_adds_only_its_requests` (with the switch alone: at least one Files API request, and each names a
   file that a checkout of the scene has at a branch, at that checkout's origin host),
   `upstream_checkouts_bytes_unchanged` (also with `--update`), `upstream_group_equals_inside_app` (P5: equal rows from
