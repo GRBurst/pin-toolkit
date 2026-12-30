@@ -196,7 +196,7 @@ Lane C ends with TC '' && TT ''.
   `tests/config_layers.rs` "unknown read" lists the fourth name. Planted: hosts = the primary only →
   `check_upstream_gate_covers_reads` red; no `SWITCH_FIELDS` row → `switch_fields_match_table` red. Size ≈ 25.
   files: crates/pin-core/src/policy/remote_gate.rs, crates/pin-toolkit/src/{gate.rs,terminal.rs}, crates/pin-toolkit/schemas/*.json, crates/pin-toolkit/tests/config_layers.rs, nix/hm-module.nix · verify: TC remote_gate && TT gate && TT prompt_text && TT config && NIX && OPT0 · check: `grep -q 'ask GitLab first for branch includes' crates/pin-core/src/policy/remote_gate.rs` · depends: T10
-- [ ] V1e2b.T12: `ProjectEnv` gets the value after the gate (D680; VD71). `project_env::build`: `check_upstream:
+- [x] V1e2b.T12: `ProjectEnv` gets the value after the gate (D680; VD71). `project_env::build`: `check_upstream:
   eff.check_upstream`; T1's marker goes. RED: `build_check_upstream_after_gate` (as `build_api_sources_after_gate`:
   denied → `false`, allowed → `true`). Stub: T1's `false`. Size ≈ 2.
   files: crates/pin-toolkit/src/project_env.rs · verify: TT build_ && OPT0 · check: `grep -q 'fn build_check_upstream_after_gate' crates/pin-toolkit/src/project_env.rs` · depends: T11

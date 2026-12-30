@@ -41,7 +41,7 @@ pub(crate) fn build(
         follow: eff.follow,
         api_includes: eff.api_includes,
         api_sources: eff.api_sources,
-        check_upstream: false, // build-up: V1e2b.T12
+        check_upstream: eff.check_upstream,
         sources: core_sources(&eff.sources),
         local,
         group_dirs: group_dirs.to_vec(),
@@ -381,6 +381,31 @@ mod tests {
         };
         assert!(!gated(GateMode::Deny), "a denied repository switch");
         assert!(gated(GateMode::Allow), "guard: an allowed one stays on");
+    }
+
+    /// V1e2b.T12 (D680, VD71): the repository's `check-upstream = true` is the
+    /// value after the gate, as `api-includes` is.
+    #[test]
+    fn build_check_upstream_after_gate() {
+        let repo = Layer {
+            origin: Origin::Repo,
+            check_upstream: Some(true),
+            ..Layer::default()
+        };
+        let gated = |mode: GateMode| {
+            let eff = gated_eff(repo.clone(), mode);
+            build(
+                Path::new("/repo"),
+                &GitlabEnv::default(),
+                &eff,
+                None,
+                &[],
+                LocalCopies::default(),
+            )
+            .check_upstream
+        };
+        assert!(!gated(GateMode::Deny), "a denied repository switch");
+        assert!(gated(GateMode::Allow), "an allowed one stays on");
     }
 
     /// The effective configuration of `repo` (a repository layer) after the
