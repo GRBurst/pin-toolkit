@@ -11,6 +11,7 @@ mod export;
 mod gate;
 mod ignore_files;
 pub mod known;
+mod local;
 mod project_env;
 mod project_files;
 mod projects;
@@ -20,6 +21,7 @@ mod stderr;
 pub mod terminal;
 pub mod walk;
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::Write;
@@ -27,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pin_core::diag::{Diagnostic, Diagnostics, Level, Severity, WarnClass, settle};
+use pin_core::follow::LocalCopies;
 use pin_core::net::Trace;
 use pin_core::net::tls::CaCerts;
 use pin_core::plugin::ProjectEnv;
@@ -494,6 +497,12 @@ async fn run_mode(
         .filter(|pr| !pr.routed.routes.is_empty())
         .count()
         > 1;
+    // D647: the run's repositories and each listed group folder are looked
+    // at once, whatever number of projects may read from them, and only if
+    // one follows includes.
+    let roots: Vec<PathBuf> = prepared.iter().map(|pr| pr.project.root.clone()).collect();
+    let run_copies = LazyCell::new(|| local::run_candidates(p, &roots));
+    let group_scan = local::GroupScan::new(diag);
     for pr in prepared {
         let name = several.then(|| pr.project.display.clone());
         ctx.set_project(pin_core::run::ProjectSettings {
@@ -508,12 +517,26 @@ async fn run_mode(
             .loaded
             .as_ref()
             .map_or(&[][..], |l| l.group_dirs.as_slice());
+        let copies = if eff.follow && routes.iter().any(|r| r.plugin.id() == "gitlab-ci") {
+            local::copies(
+                p,
+                &run_copies,
+                &group_scan,
+                group_dirs,
+                run_cfg.listed_groups(),
+                &eff.sources,
+                run_cfg.home.as_deref(),
+            )
+        } else {
+            LocalCopies::default()
+        };
         let env = project_env::build(
             &pr.project.root,
             &gitlab,
             eff,
             pr.project.origin.clone(),
             group_dirs,
+            copies,
         );
         let (r, unread) = run_one(&routes, &ctx, options, &pr.project.root, env).await;
         // D405: the ignore files the pass's listing did not read; the walk's
@@ -1344,6 +1367,44 @@ ca-file = "/c"
         let w = not_read_warning(&root, &root, &outside);
         assert_eq!(w.file, "../global-ignore");
         assert_eq!(w.message, "ignore file not read (not readable)");
+    }
+
+    /// V1e2a.T15 (D640, D647): a run looks for local copies in the listed
+    /// folder its projects lie in: a folder over the cap is noted, once for
+    /// both projects.
+    #[cfg(feature = "gitlab-ci")]
+    #[tokio::test]
+    async fn local_copies_looked_for_in_group() {
+        use local::tests::{process, scratch};
+        let s = scratch("run-group");
+        for rel in ["a", "b"] {
+            s.dir(&format!("h/G/{rel}/.git"));
+            s.write(
+                &format!("h/G/{rel}/.gitlab-ci.yml"),
+                "job: {script: [make]}\n",
+            );
+        }
+        let groups = "version = 1\ntrusted-groups = [\"~/G\"]\n";
+        s.write("h/cfg/pin-toolkit/config.toml", groups);
+        let run = || async {
+            let mut p = process(&s.0.join("h/G"), None);
+            p.args = ["pin-toolkit", "-v", "--dry-run"]
+                .map(OsString::from)
+                .into();
+            p.git_ceiling = Some(s.0.clone());
+            for (var, dir) in [("HOME", "h"), ("XDG_CONFIG_HOME", "h/cfg")] {
+                p.env
+                    .insert(var.into(), s.0.join(dir).display().to_string());
+            }
+            let out = execute(p, |_| {}).await;
+            assert_eq!(out.code, 0, "{out:?}");
+            out.stderr.matches("the rest are not looked at").count()
+        };
+        assert_eq!(run().await, 0, "two entries");
+        for n in 0..2047 {
+            s.write(&format!("h/G/f{n}"), "");
+        }
+        assert_eq!(run().await, 1);
     }
 
     /// `FsFiles` names its files under the canonical root: through a

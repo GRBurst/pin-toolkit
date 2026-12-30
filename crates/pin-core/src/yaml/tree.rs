@@ -12,6 +12,9 @@ use super::*; // Walker, Frame, ScalarRef, Node, Style, ScanError, token_span, o
 pub struct Doc {
     pub index: usize,
     pub root: Option<Tree>,
+    /// The tokens holding a line break that are no value of `root`
+    /// ([`scan_breaks`]).
+    pub breaks: Vec<Range<usize>>,
 }
 
 /// A value node.
@@ -191,6 +194,7 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
             nodes: Vec::new(),
             flows: Vec::new(),
             flow: None,
+            breaks: Vec::new(),
             depth: 0,
             path_bytes: 0,
             path_max: *left,
@@ -199,11 +203,13 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
         docs: Vec::new(),
         hidden: None,
     };
+    let mut at = 0;
     for item in Parser::new_from_str(&src) {
         let (ev, span) = item.map_err(|e| ScanError {
             line: Some(e.marker().line()),
             msg: format!("invalid YAML: {}", e.info()),
         })?; // unreachable: parse() accepted src
+        super::parsed(&mut at, span.end.index());
         b.event(ev, &span)?;
     }
     *left -= b.w.path_bytes;
@@ -256,15 +262,6 @@ fn internal(msg: &str) -> ScanError {
     }
 }
 
-fn style_of(style: ScalarStyle) -> Style {
-    match style {
-        ScalarStyle::Plain => Style::Plain,
-        ScalarStyle::SingleQuoted => Style::Single,
-        ScalarStyle::DoubleQuoted => Style::Double,
-        ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
-    }
-}
-
 impl Builder<'_> {
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
         let at_key = matches!(self.open.last(), Some(Open::Map { key: None, .. }));
@@ -281,7 +278,13 @@ impl Builder<'_> {
             Event::DocumentStart(_) => self.docs.push(Doc {
                 index: self.docs.len(),
                 root: None,
+                breaks: Vec::new(),
             }),
+            Event::DocumentEnd => {
+                if let Some(doc) = self.docs.last_mut() {
+                    doc.breaks = std::mem::take(&mut self.w.breaks);
+                }
+            }
             Event::Scalar(value, style, anchor, tag) => {
                 let props = anchor > 0 || tag.is_some();
                 if at_key {
@@ -559,6 +562,29 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// D639: `scan_breaks` and the tree keep the same tokens, whole: keys, and
+    /// what is below a local tag or a complex key; no value, and none on one
+    /// line.
+    #[test]
+    fn breaks_are_the_tokens_that_are_no_value() {
+        let t = "? \"k\n  1\"\n: \"v\n  1\"\none: !foo [\"t\n  2\", {a: 'u\n  3'}]\n\
+                 ---\n? [w\n  4]\n: &x !!str \"v\n  2\"\n? !bar \"y\n  5\"\n: !foo\n---\n1\n";
+        let (nodes, breaks) = scan_breaks(t).unwrap();
+        assert_eq!(nodes, scan(t, ScanOpts::default()).unwrap());
+        let texts: Vec<&str> = breaks.iter().map(|r| &t[r.clone()]).collect();
+        let want = [
+            "\"k\n  1\"",
+            "\"t\n  2\"",
+            "'u\n  3'",
+            "w\n  4",
+            "\"y\n  5\"",
+        ];
+        assert_eq!(texts, want);
+        let of_docs: Vec<_> = docs(t).into_iter().map(|d| d.breaks).collect();
+        assert_eq!(of_docs.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2, 0]);
+        assert_eq!(of_docs.concat(), breaks);
     }
 
     /// V1e1a.T46b (D567): `tree_within` takes a file's path bytes from a

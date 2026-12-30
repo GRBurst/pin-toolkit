@@ -3,12 +3,17 @@
 //! why a file is not read ([`NotRead`]) and the user-visible texts of the
 //! follow phase (§F.6 of the V1e-1a plan). Generic: no GitLab words.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
+use crate::diag::WarnClass;
+use crate::git::read_at::{GitReadError, Located, Miss, Unusable};
 use crate::origin::FileId;
 use crate::plugin::ProjectEnv;
 use crate::policy::ProjectPath;
 use crate::registry_host::host_key;
+use crate::share::{TEXT_MAX, clip};
+use crate::term::escape;
 
 /// What a plugin asks to read (V §5.3; D445 adds `Refused`). Ordered by
 /// host, project, ref, file.
@@ -47,6 +52,13 @@ pub struct Want {
     pub pos: (FileId, usize),
 }
 
+/// Wants decided per followed file (D546): GitLab expands at most 150
+/// includes per pipeline (the model's `MAX_INCLUDES`), so a followed file's
+/// later wants are only counted as not read at the limit. Its list of wants
+/// may end after one more (D701). Run files are the project's own, metered
+/// with its model.
+pub const MAX_WANTS_PER_FILE: usize = 151;
+
 /// What `Plugin::externals` walks (D506).
 #[derive(Clone, Copy, Debug)]
 pub enum Scope<'a> {
@@ -67,7 +79,8 @@ pub enum Slot {
 /// What a `[plugins.gitlab-ci.sources]` entry names (V §5.3, D482).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// A local path (global or trusted group layer): not read until V1e-2 (D480).
+    /// A local path (global or trusted group layer): its verdict is
+    /// [`LocalCopies::entry`] (D650, D651).
     Local { path: String },
     /// A URL: `project` on `host` (`host_key` form; VD44 checks the resolve set at read time).
     GitLab { host: String, project: ProjectPath },
@@ -116,10 +129,103 @@ impl Sources {
 pub(crate) enum Via {
     Api,
     Url,
+    /// A local copy's git objects (D652).
+    Local,
 }
 
-/// A read that passed `admit` (D443, D507): no public constructor; `host`
-/// in `host_key` form (D512).
+/// Where a local copy was found, in source order (D651).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LocalKind {
+    /// A `sources` path.
+    Sources,
+    /// A repository of the run.
+    Run,
+    /// A direct child of a listed group folder (D606).
+    Group,
+}
+
+/// A checkout that may serve a project's files (D640).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalCopy {
+    /// Canonical.
+    pub dir: PathBuf,
+    /// `dir` for messages: relative to the cwd, escaped, clipped; empty for
+    /// [`LocalKind::Sources`], whose directory is never printed (D654).
+    pub shown: String,
+    /// The origin's host (`host_key` form): the file host of what is read
+    /// from it (D652).
+    pub host: String,
+    /// The origin's path.
+    pub project: ProjectPath,
+    pub kind: LocalKind,
+    /// Another user's, and not a listed folder's child: not read (D648).
+    pub foreign: bool,
+}
+
+/// Why a `sources` path gives no copy (D650).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalRefusal {
+    /// Not a checkout of the entry's project.
+    NotCheckout,
+    /// Owned by another user (D648).
+    Foreign,
+}
+
+/// The local copies of a run, found and qualified by the caller (D640).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalCopies {
+    /// The verdict on each `sources` path, by ASCII-lowercased project.
+    entries: BTreeMap<String, Result<LocalCopy, LocalRefusal>>,
+    /// The copies found without an entry.
+    auto: Vec<LocalCopy>,
+}
+
+impl LocalCopies {
+    /// The verdict on the `sources` path of `key`; the first one stays.
+    pub fn set_entry(&mut self, key: &ProjectPath, v: Result<LocalCopy, LocalRefusal>) {
+        let key = key.as_str().to_ascii_lowercase();
+        self.entries.entry(key).or_insert(v);
+    }
+
+    /// A copy found without an entry (`Run` or `Group`), kept in source
+    /// order, then push order (VD39, VD43).
+    pub fn push_auto(&mut self, c: LocalCopy) {
+        let at = self.auto.partition_point(|x| x.kind <= c.kind);
+        self.auto.insert(at, c);
+    }
+
+    /// The verdict on the `sources` path of `project`.
+    pub fn entry(&self, project: &str) -> Option<&Result<LocalCopy, LocalRefusal>> {
+        let key = ProjectPath::parse(project)?.as_str().to_ascii_lowercase();
+        self.entries.get(&key)
+    }
+
+    /// The copies of `project` on `host` found without an entry, in source
+    /// order: the origin's host and path are the want's (VD48).
+    pub fn candidates<'a>(
+        &'a self,
+        host: &'a str,
+        project: &'a str,
+    ) -> impl Iterator<Item = &'a LocalCopy> {
+        let host = host_key(host);
+        self.auto.iter().filter(move |c| {
+            host.as_ref() == Some(&c.host) && c.project.as_str().eq_ignore_ascii_case(project)
+        })
+    }
+}
+
+/// Finds a file in a local copy without reading it (D641).
+pub(crate) trait Locate {
+    fn locate(
+        &self,
+        c: &LocalCopy,
+        git_ref: Option<&str>,
+        file: &str,
+    ) -> Result<Located, GitReadError>;
+}
+
+/// A read that passed `admit` (D443, D507), or of a local copy (D652): no
+/// public constructor; `host` in `host_key` form (D512).
 ///
 /// `admitted_type_is_public`, the twin of the two guards below:
 /// ```
@@ -173,6 +279,30 @@ pub(crate) enum Via {
 /// let env = pin_core::plugin::ProjectEnv { api_sources: true, sources, ..Default::default() };
 /// let _ = env;
 /// ```
+/// `local_copies_are_public` (V1e-2a, D640), the twin of `locate_is_crate_private`:
+/// ```
+/// use pin_core::follow::{LocalCopies, LocalCopy, LocalKind, LocalRefusal};
+/// let project = pin_core::policy::ProjectPath::parse("teama/ci-lib").unwrap();
+/// let copy = LocalCopy {
+///     dir: "/srv/ci-lib".into(),
+///     shown: "../ci-lib".into(),
+///     host: "gitlab.example.com".into(),
+///     project: project.clone(),
+///     kind: LocalKind::Run,
+///     foreign: false,
+/// };
+/// let mut local = LocalCopies::default();
+/// local.set_entry(&project, Err(LocalRefusal::NotCheckout));
+/// local.push_auto(copy);
+/// let _ = local.entry("teama/ci-lib");
+/// let _ = local.candidates("gitlab.example.com", "teama/ci-lib").count();
+/// let env = pin_core::plugin::ProjectEnv { local, ..Default::default() };
+/// let _ = env;
+/// ```
+/// `locate_is_crate_private` (V1e-2a, D640):
+/// ```compile_fail,E0603
+/// use pin_core::follow::Locate;
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Admitted {
     host: String,
@@ -182,6 +312,18 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    /// A file of the local copy `c`: its address is the copy's origin, not
+    /// the host the include names (D652, VD59). No switch, no host test:
+    /// nothing is sent (VD66).
+    fn local(c: &LocalCopy, git_ref: Option<&str>, file: &str) -> Self {
+        Self {
+            host: c.host.clone(),
+            project: c.project.clone(),
+            git_ref: git_ref.map(Into::into),
+            file: file.into(),
+        }
+    }
+
     pub fn host(&self) -> &str {
         &self.host
     }
@@ -224,19 +366,38 @@ pub enum NotRead {
     Transport { text: String, class: String },
 }
 
-/// Admission (§F.3, D444): the only way to an [`Admitted`].
+/// Why a file found in a local copy is not read: size and encoding as on
+/// the API path (D645).
+pub(crate) fn unread(e: GitReadError) -> NotRead {
+    let why = match e {
+        GitReadError::TooLarge => TOO_LARGE,
+        GitReadError::NotUtf8 => NOT_UTF8,
+        GitReadError::Unusable(Unusable::Spent) => READS_SPENT,
+        GitReadError::NotFound(_) | GitReadError::Unusable(_) => BAD_OBJECT,
+    };
+    NotRead::Unreadable(why.into())
+}
+
+/// Admission (§F.3, D444): the only way to an [`Admitted`] that is requested.
 /// Order (D444): `NotFollowed`, the switch, the plugin's own refusal, the
 /// resolve set, the allowed host, the parsed path (VD75), the path prefix.
 pub(crate) fn admit(env: &ProjectEnv, e: &External) -> Result<Admitted, NotRead> {
-    admit_on(env, e, env.api_includes, NOT_READ_OFF)
+    admit_with(env, e, NO_LOCAL_COPY)
+}
+
+/// `admit` when the local sources did not serve `e`: `local` says why (the
+/// `<local>` of the reasons, D654).
+fn admit_with(env: &ProjectEnv, e: &External, local: &str) -> Result<Admitted, NotRead> {
+    admit_on(env, e, env.api_includes, &not_read_off(local), local)
 }
 
 /// `admit` with the switch of `via` (`Url`: `api_sources`, `SOURCES_OFF`),
-/// for a same-source read (D477).
+/// for a same-source read (D477). A read of a local copy is not admitted
+/// (VD66): what the copy does not serve is the API's.
 pub(crate) fn admit_as(env: &ProjectEnv, e: &External, via: Via) -> Result<Admitted, NotRead> {
     match via {
-        Via::Api => admit(env, e),
-        Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF),
+        Via::Api | Via::Local => admit(env, e),
+        Via::Url => admit_on(env, e, env.api_sources, SOURCES_OFF, NO_LOCAL_COPY),
     }
 }
 
@@ -264,8 +425,14 @@ pub(crate) fn same_source(file: &External, e: &External) -> bool {
     host && p1.eq_ignore_ascii_case(p2) && r1 == r2
 }
 
-/// `admit` with the switch `on` (else the note `off`).
-fn admit_on(env: &ProjectEnv, e: &External, on: bool, off: &str) -> Result<Admitted, NotRead> {
+/// `admit_with` with the switch `on` (else the note `off`).
+fn admit_on(
+    env: &ProjectEnv,
+    e: &External,
+    on: bool,
+    off: &str,
+    local: &str,
+) -> Result<Admitted, NotRead> {
     let (host, project, git_ref, file) = match e {
         External::Refused(Refusal::NotFollowed) => return Err(NotRead::NotFollowed),
         _ if !on => return Err(NotRead::Note(off.into())),
@@ -281,13 +448,13 @@ fn admit_on(env: &ProjectEnv, e: &External, on: bool, off: &str) -> Result<Admit
         return Err(NotRead::Unreadable(unknown_host(host)));
     };
     if !env.remote_reads.host_allowed(&key) {
-        return Err(NotRead::Note(not_allowed(&key)));
+        return Err(NotRead::Note(not_allowed(local, &key)));
     }
     let Some(p) = ProjectPath::parse(project) else {
-        return Err(NotRead::Note(INVALID_PATH.into()));
+        return Err(NotRead::Note(invalid_path(local)));
     };
     if !env.remote_reads.allows(&key, &p) {
-        return Err(NotRead::Note(not_allowed_for(&key, &p)));
+        return Err(NotRead::Note(not_allowed_for(local, &key, &p)));
     }
     Ok(Admitted {
         host: key,
@@ -297,70 +464,225 @@ fn admit_on(env: &ProjectEnv, e: &External, on: bool, off: &str) -> Result<Admit
     })
 }
 
-/// A want's route (D473): `used` is the entry a `Via::Url` read went
-/// through; `None` for `Api` and same-source reads.
-pub(crate) struct Routed {
-    pub note: Option<String>,
-    pub read: Result<(Admitted, Via), NotRead>,
-    pub used: Option<SourceEntry>,
+/// Which sources a route tries (D660): all alternatives of a want go
+/// through the local ones before the API is asked for any.
+#[derive(Clone, Copy)]
+pub(crate) enum Pass<'a> {
+    /// The `sources` entry (its URL, if used, decides), then the copies found
+    /// without one: the run's repositories, the group folders' checkouts
+    /// (D651).
+    Local,
+    /// `Local` without the entry: its URL was used, and its project moved
+    /// (D474, D651).
+    Moved,
+    /// The API, after the miss `local` (the `<local>` of a reason, D654).
+    Api { local: &'a str },
 }
 
-/// The source order (D473): no entry → `admit`; a local entry, an off
-/// switch, a URL host not allowed or a prefix not covering the URL
-/// project → passed over (a note naming the entry, then `admit`); a URL
-/// host outside the resolve set → unreadable, no fallback (VD44); else the
-/// URL's host and project with the want's ref and file.
-pub(crate) fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> Routed {
-    let api = |note| Routed {
-        note,
-        read: admit(env, e).map(|a| (a, Via::Api)),
-        used: None,
-    };
-    let External::Project {
-        project,
-        git_ref,
-        file,
-        ..
-    } = e
-    else {
-        return api(None);
-    };
-    let Some(entry) = env.sources.entry(project, in_followed_file) else {
-        return api(None);
-    };
-    let passed = |why: &str| api(Some(not_used(entry, why)));
-    let Source::GitLab { host, project: up } = &entry.source else {
-        return passed(LOCAL_LATER);
-    };
-    if !env.api_sources {
-        return passed(SOURCES_OFF);
+/// What one pass found for a want (D473, D651).
+#[derive(Default)]
+pub(crate) struct Routed {
+    /// A URL entry was passed over.
+    pub note: Option<String>,
+    /// Unusable copies were passed over (D662).
+    pub notes: Vec<String>,
+    /// Checkouts that are not read (D650, D648).
+    pub warns: Vec<(WarnClass, String)>,
+    /// `None`: no local source serves the want; never after [`Pass::Api`].
+    pub read: Option<Result<(Admitted, Via), NotRead>>,
+    /// Why the first copy tried does not serve the want (D654).
+    pub first_miss: Option<String>,
+    /// The entry the read goes through; `None` for the API and same-source
+    /// reads.
+    pub used: Option<SourceEntry>,
+    /// What a [`Via::Local`] read reads.
+    pub local: Option<(LocalCopy, Located)>,
+}
+
+/// The source order (D651) for the pass `pass`: nothing is read yet, and a
+/// local source needs no switch (VD66).
+pub(crate) fn route(
+    env: &ProjectEnv,
+    loc: &dyn Locate,
+    e: &External,
+    in_followed_file: bool,
+    pass: Pass<'_>,
+) -> Routed {
+    let mut r = Routed::default();
+    match (pass, e) {
+        (Pass::Api { local }, _) => {
+            r.read = Some(admit_with(env, e, local).map(|a| (a, Via::Api)));
+        }
+        // The API pass says why.
+        (_, External::Refused(_)) => {}
+        (
+            _,
+            External::Project {
+                host,
+                project,
+                git_ref,
+                file,
+            },
+        ) => {
+            let at = (git_ref.as_deref(), file.as_str());
+            let entry = env.sources.entry(project, in_followed_file);
+            if let Some(entry) = entry.filter(|_| !matches!(pass, Pass::Moved)) {
+                match &entry.source {
+                    Source::GitLab { host, project } => r.try_url(env, entry, host, project, at),
+                    Source::Local { .. } => r.try_path(loc, entry, env.local.entry(project), at),
+                }
+            }
+            r.try_found(loc, env.local.candidates(host, project), at);
+        }
     }
-    let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
-        let why = entry_host_unknown(entry, host);
-        let (note, used) = (None, None);
-        return Routed {
-            note,
-            read: Err(NotRead::Unreadable(why)),
-            used,
+    r
+}
+
+/// `e` in the copy `c` its includer was read from, through the `sources`
+/// entry `used` or found without one (D652). `None`: the copy does not have
+/// it; [`route`] looks everywhere, there again, and says so.
+pub(crate) fn same_copy(
+    loc: &dyn Locate,
+    c: &LocalCopy,
+    used: Option<&SourceEntry>,
+    e: &External,
+) -> Option<Routed> {
+    let External::Project { git_ref, file, .. } = e else {
+        return None;
+    };
+    let mut r = Routed::default();
+    let name = used.map_or(LocalAt::Copy(c), LocalAt::Entry);
+    r.try_copy(loc, name, c, (git_ref.as_deref(), file));
+    r.read.is_some().then_some(r)
+}
+
+/// The ref and the file of a want.
+type RefFile<'a> = (Option<&'a str>, &'a str);
+
+impl Routed {
+    /// The URL of `entry` (D473): an off switch, a host not allowed or a
+    /// prefix not covering `project` passes the entry over (a note); a host
+    /// outside the resolve set ends the route (VD44).
+    fn try_url(
+        &mut self,
+        env: &ProjectEnv,
+        entry: &SourceEntry,
+        host: &str,
+        project: &ProjectPath,
+        (git_ref, file): RefFile<'_>,
+    ) {
+        let mut passed = |why: &str| self.note = Some(not_used(entry, why));
+        if !env.api_sources {
+            return passed(SOURCES_OFF);
+        }
+        let Some(key) = host_key(host).filter(|k| in_resolve_set(env, k)) else {
+            let why = entry_host_unknown(entry, host);
+            self.read = Some(Err(NotRead::Unreadable(why)));
+            return;
         };
-    };
-    if !env.remote_reads.host_allowed(&key) {
-        return passed(&reads_not_allowed(&key));
+        if !env.remote_reads.host_allowed(&key) {
+            return passed(&reads_not_allowed(&key));
+        }
+        if !env.remote_reads.allows(&key, project) {
+            return passed(PATH_NOT_ALLOWED);
+        }
+        let a = Admitted {
+            host: key,
+            project: project.clone(),
+            git_ref: git_ref.map(Into::into),
+            file: file.into(),
+        };
+        self.read = Some(Ok((a, Via::Url)));
+        self.used = Some(entry.clone());
     }
-    if !env.remote_reads.allows(&key, up) {
-        return passed(PATH_NOT_ALLOWED);
+
+    /// The local path of `entry` with its `verdict` (D650): a warning when
+    /// it is not looked into. No checkout is no copy, another user's is one
+    /// that was tried (D666).
+    fn try_path(
+        &mut self,
+        loc: &dyn Locate,
+        entry: &SourceEntry,
+        verdict: Option<&Result<LocalCopy, LocalRefusal>>,
+        at: RefFile<'_>,
+    ) {
+        let name = LocalAt::Entry(entry);
+        match verdict {
+            Some(Ok(c)) => self.try_copy(loc, name, c, at),
+            Some(Err(LocalRefusal::Foreign)) => {
+                self.warns.push((WarnClass::Trust, entry_foreign(entry)));
+                self.missed(name, LocalWhy::Foreign);
+            }
+            Some(Err(LocalRefusal::NotCheckout)) | None => {
+                let text = entry_not_checkout(entry);
+                self.warns.push((WarnClass::Follow, text));
+            }
+        }
     }
-    let (project, git_ref, file) = (up.clone(), git_ref.clone(), file.clone());
-    let a = Admitted {
-        host: key,
-        project,
-        git_ref,
-        file,
-    };
-    Routed {
-        note: None,
-        read: Ok((a, Via::Url)),
-        used: Some(entry.clone()),
+
+    /// The copies `found` without an entry, in source order, until the route
+    /// ends; a folder found twice is tried once. Another user's is not looked
+    /// into, a warning (D648).
+    fn try_found<'a>(
+        &mut self,
+        loc: &dyn Locate,
+        found: impl Iterator<Item = &'a LocalCopy>,
+        at: RefFile<'_>,
+    ) {
+        let mut tried = BTreeSet::new();
+        for c in found.filter(|c| tried.insert(&c.dir)) {
+            if self.read.is_some() {
+                return;
+            }
+            let name = LocalAt::Copy(c);
+            if c.foreign {
+                self.warns.push((WarnClass::Trust, foreign_copy(&c.shown)));
+                self.missed(name, LocalWhy::Foreign);
+            } else {
+                self.try_copy(loc, name, c, at);
+            }
+        }
+    }
+
+    /// Looks for the file in `c`, called `name` in the texts. Found, or found
+    /// and not readable (D645), it ends the route.
+    fn try_copy(
+        &mut self,
+        loc: &dyn Locate,
+        name: LocalAt<'_>,
+        c: &LocalCopy,
+        (git_ref, file): RefFile<'_>,
+    ) {
+        let why = match loc.locate(c, git_ref, file) {
+            Ok(l) => {
+                let a = Admitted::local(c, git_ref, file);
+                self.read = Some(Ok((a, Via::Local)));
+                self.local = Some((c.clone(), l));
+                if let LocalAt::Entry(e) = name {
+                    self.used = Some(e.clone());
+                }
+                return;
+            }
+            Err(e @ (GitReadError::TooLarge | GitReadError::NotUtf8)) => {
+                self.read = Some(Err(unread(e)));
+                return;
+            }
+            Err(GitReadError::NotFound(what)) => LocalWhy::Missing {
+                what,
+                git_ref,
+                file,
+            },
+            Err(GitReadError::Unusable(why)) => {
+                self.notes.push(passed_over(name, why));
+                LocalWhy::Unusable(why)
+            }
+        };
+        self.missed(name, why);
+    }
+
+    /// The first miss is the want's `<local>` (D654).
+    fn missed(&mut self, name: LocalAt<'_>, why: LocalWhy<'_>) {
+        self.first_miss.get_or_insert_with(|| local_miss(name, why));
     }
 }
 
@@ -376,6 +698,8 @@ fn in_resolve_set(env: &ProjectEnv, key: &str) -> bool {
 // `could not be read (…)`; `S40_TAIL` and `FOLLOW_OFF` follow
 // `include <label> `.
 
+/// The `<local>` of a want for which no local copy was tried (D654).
+pub const NO_LOCAL_COPY: &str = "no local copy";
 /// Row 82: `include <label> is not read (no local copy; api-includes = false)`.
 pub const NOT_READ_OFF: &str = "no local copy; api-includes = false";
 pub const INVALID_PATH: &str = "no local copy; invalid project path";
@@ -390,6 +714,14 @@ pub const PATTERN: &str = "its path uses a wildcard or a variable";
 pub const TOO_LARGE: &str = "too large";
 /// D452.
 pub const NOT_UTF8: &str = "not UTF-8";
+/// D653: a file located in a local copy whose object is broken or gone.
+pub const BAD_OBJECT: &str = "its git object in the local copy cannot be read";
+/// D697, D700 ([`LOOKUP_CAP`](crate::git::read_at::LOOKUP_CAP),
+/// [`WORK_TIME`](crate::git::read_at::WORK_TIME)), after a copy's name.
+pub const LOOKUPS_SPENT: &str =
+    "is not searched (limit of 1 GiB or 60 s for git folders per run reached)";
+/// D700: a file located in a local copy, and no time left to read it.
+pub const READS_SPENT: &str = "limit of 60 s for git folders per run reached";
 /// D453, rendered `bind it in <global config path>`.
 pub const HINT_BIND: &str = "bind it in";
 /// D453.
@@ -407,17 +739,40 @@ pub const L5_NONE_SENT: &str = "send-followed-text is on: text from followed fil
 /// The `api-includes` gate prompt line (D454).
 pub const GATE_PROMPT: &str = "read included files of other projects through the GitLab Files API";
 
+// The reasons of an include that neither a local source nor the API
+// serves: `local` is its `<local>` (D654); with `NO_LOCAL_COPY`, the consts
+// above.
+
+/// Row 82: `api-includes` is off.
+pub fn not_read_off(local: &str) -> String {
+    format!("{local}; api-includes = false")
+}
+
+pub fn invalid_path(local: &str) -> String {
+    format!("{local}; invalid project path")
+}
+
+pub fn moved(local: &str) -> String {
+    format!("{local}; project moved")
+}
+
 /// Row 91: remote reads to `h` are not allowed.
-pub fn not_allowed(h: &str) -> String {
-    format!("no local copy; remote reads to {h} are not allowed")
+pub fn not_allowed(local: &str, h: &str) -> String {
+    format!("{local}; {}", reads_not_allowed(h))
 }
 
 /// Row 91: remote reads to `h` are not allowed for `p`.
-pub fn not_allowed_for(h: &str, p: &ProjectPath) -> String {
-    format!(
-        "no local copy; remote reads to {h} are not allowed for {}",
-        p.as_str()
-    )
+pub fn not_allowed_for(local: &str, h: &str, p: &ProjectPath) -> String {
+    format!("{} for {}", not_allowed(local, h), p.as_str())
+}
+
+/// `text` of a read, which knows no local source, with the want's `local`
+/// for its `no local copy` (D654).
+pub(crate) fn relocal(text: String, local: &str) -> String {
+    match text.strip_prefix(NO_LOCAL_COPY) {
+        Some(end) if end.starts_with("; ") => format!("{local}{end}"),
+        _ => text,
+    }
 }
 
 /// Row 43b: an include host outside the resolve set; C3's `<why>`
@@ -426,9 +781,23 @@ pub fn unknown_host(h: &str) -> String {
     format!("host not enabled: {h}")
 }
 
-/// D504: the one warning at the include limit.
+/// The line of a note or a warning about the include `label`, which can be
+/// text of a followed file: cut (D698).
+pub(crate) fn include_line(label: &str, text: &str) -> String {
+    format!("include {} {text}", clip(label, TEXT_MAX))
+}
+
+/// D504: the one warning at the include limit; the label cut (D698).
 pub fn limit_summary(n: usize, first: &str) -> String {
+    let first = clip(first, TEXT_MAX);
     format!("{LIMIT}: {n} include(s) not read, first {first}")
+}
+
+/// D701: [`limit_summary`] when a followed file can have more includes than
+/// were counted.
+pub fn limit_summary_cut(n: usize, first: &str) -> String {
+    let first = clip(first, TEXT_MAX);
+    format!("{LIMIT}: at least {n} include(s) not read, first {first}")
 }
 
 /// D505: the one warning for the dropped `follow` warnings.
@@ -445,7 +814,6 @@ pub fn catalog_version(v: &str) -> String {
 // key and layer, never the want's spelling or the URL (VD74).
 
 pub const SOURCES_OFF: &str = "api-sources = false";
-pub const LOCAL_LATER: &str = "local paths are not read in this version";
 /// Row 91 / PD71's sources form for a 3xx: `… is not used (project moved)`.
 pub const PROJECT_MOVED: &str = "project moved";
 /// Row 91's sources form for a URL project outside its host's
@@ -453,28 +821,122 @@ pub const PROJECT_MOVED: &str = "project moved";
 /// together are the URL (VD74).
 pub const PATH_NOT_ALLOWED: &str = "the URL's project is outside the host's remote-read-paths";
 
+/// `sources entry <K> (<layer> config)`: how every text names an entry.
+fn entry_name(e: &SourceEntry) -> String {
+    format!("sources entry {} ({} config)", e.key, e.layer)
+}
+
 /// `sources entry <K> (<layer> config) is not used (<why>)` (D475, VD74).
 pub fn not_used(e: &SourceEntry, why: &str) -> String {
-    format!(
-        "sources entry {} ({} config) is not used ({why})",
-        e.key, e.layer
-    )
+    format!("{} is not used ({why})", entry_name(e))
 }
 
 /// D578 (VD74): `sources entry <K> (<layer> config): <class>` (a `could
 /// not be read` tail), a read through the entry that failed in transport:
 /// the error's class, never its request URL.
 pub fn entry_failed(e: &SourceEntry, class: &str) -> String {
-    format!("sources entry {} ({} config): {class}", e.key, e.layer)
+    format!("{}: {class}", entry_name(e))
 }
 
 /// VD44: `sources entry <K> (<layer> config): host not enabled: <h>` (a
 /// `could not be read` tail).
 pub fn entry_host_unknown(e: &SourceEntry, h: &str) -> String {
-    format!(
-        "sources entry {} ({} config): host not enabled: {h}",
-        e.key, e.layer
-    )
+    format!("{}: host not enabled: {h}", entry_name(e))
+}
+
+/// D650, a `follow` warning: `sources entry <K> (<layer> config): not a
+/// checkout of <K>`.
+pub fn entry_not_checkout(e: &SourceEntry) -> String {
+    format!("{}: not a checkout of {}", entry_name(e), e.key)
+}
+
+/// D650, D648, a `trust` warning: `sources entry <K> (<layer> config):
+/// owned by another user`.
+pub fn entry_foreign(e: &SourceEntry) -> String {
+    format!("{}: owned by another user", entry_name(e))
+}
+
+/// A local copy in a text: by its folder as `shown`, or, for the path of a
+/// `sources` entry, by the entry: its folder is never printed (D654).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalAt<'a> {
+    Copy(&'a LocalCopy),
+    Entry(&'a SourceEntry),
+}
+
+/// Why a local copy did not serve a want.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalWhy<'a> {
+    /// It has no `file` at `git_ref` (`None`: the remote's default branch).
+    Missing {
+        what: Miss,
+        git_ref: Option<&'a str>,
+        file: &'a str,
+    },
+    Unusable(Unusable),
+    /// Another user's, so it is not read (D648).
+    Foreign,
+}
+
+/// The `<local>` of a reason (V §6.1 L2, D654): `local copy <dir> …` or
+/// `local copy of sources entry <K> (<layer> config) …`. The ref and the
+/// file, the want's text, are escaped and clipped as `<dir>` is (D669).
+pub fn local_miss(at: LocalAt<'_>, why: LocalWhy<'_>) -> String {
+    let copy = match at {
+        LocalAt::Copy(c) => format!("local copy {}", c.shown),
+        LocalAt::Entry(e) => format!("local copy of {}", entry_name(e)),
+    };
+    let why = match why {
+        LocalWhy::Missing {
+            what,
+            git_ref,
+            file,
+        } => {
+            let shown = |text: &str| escape(&clip(text, TEXT_MAX)).into_owned();
+            let at = shown(git_ref.unwrap_or("refs/remotes/origin/HEAD"));
+            match what {
+                Miss::NoRef => format!("has no {at}"),
+                Miss::NoFile => format!("has no file {} at {at}", shown(file)),
+                // It was one when it was found.
+                Miss::NoCheckout => "cannot be opened".into(),
+            }
+        }
+        LocalWhy::Unusable(why) => match why {
+            Unusable::Reftable => "uses reftable",
+            Unusable::Sha256 => "is a SHA-256 repository",
+            Unusable::LacksObject { promisor: true } => "lacks an object (partial clone)",
+            Unusable::LacksObject { promisor: false } => "lacks an object",
+            Unusable::Open => "cannot be opened",
+            Unusable::Spent => LOOKUPS_SPENT,
+        }
+        .into(),
+        LocalWhy::Foreign => "is owned by another user".into(),
+    };
+    format!("{copy} {why}")
+}
+
+/// D662, a `verbose` note: `<local>; it is passed over`, for a copy that
+/// cannot be used, whatever later source serves the want.
+pub fn passed_over(at: LocalAt<'_>, why: Unusable) -> String {
+    let miss = local_miss(at, LocalWhy::Unusable(why));
+    format!("{miss}; it is passed over")
+}
+
+/// D655 (VD40), a `verbose` note `include <label> <text>`: `is read from
+/// the local copy <dir> at <refname> (<commit>)`, or `is read from sources
+/// entry <K> (<layer> config) at …`.
+pub fn read_local(c: &LocalCopy, entry: Option<&SourceEntry>, l: &Located) -> String {
+    let from = match entry {
+        Some(e) => entry_name(e),
+        None => format!("the local copy {}", c.shown),
+    };
+    format!("is read from {from} at {} ({})", l.refname, l.commit)
+}
+
+/// D648, a `trust` warning: `local copy <dir> is owned by another user; it
+/// is not read`.
+pub fn foreign_copy(shown: &str) -> String {
+    format!("local copy {shown} is owned by another user; it is not read")
 }
 
 /// Row 91 without `no local copy`: remote reads to `h` are not allowed.
@@ -521,6 +983,29 @@ mod tests {
 
     fn on(host: &str, path: &str) -> External {
         project(host, path, Some("v1"), "ci/a.yml")
+    }
+
+    /// What both passes together give.
+    struct Both {
+        note: Option<String>,
+        warns: Vec<(WarnClass, String)>,
+        read: Result<(Admitted, Via), NotRead>,
+        used: Option<SourceEntry>,
+    }
+
+    /// Both passes over one alternative, no copy having any file.
+    fn route(env: &ProjectEnv, e: &External, in_followed_file: bool) -> Both {
+        let copies = Copies::default();
+        let route = |pass| super::route(env, &copies, e, in_followed_file, pass);
+        let r = route(Pass::Local);
+        let local = NO_LOCAL_COPY;
+        let read = (r.read).or_else(|| route(Pass::Api { local }).read);
+        Both {
+            note: r.note,
+            warns: r.warns,
+            read: read.expect("decided"),
+            used: r.used,
+        }
     }
 
     /// Without a `sources` entry `route` is `admit` through the API, for a
@@ -681,6 +1166,123 @@ mod tests {
         }
     }
 
+    /// A copy at `/w/<dir>` of `project` on `host`.
+    fn copy(kind: LocalKind, dir: &str, host: &str, project: &str) -> LocalCopy {
+        LocalCopy {
+            dir: format!("/w/{dir}").into(),
+            shown: dir.into(),
+            host: host.into(),
+            project: path(project),
+            kind,
+            foreign: false,
+        }
+    }
+
+    /// The `sources` entry of `key` with a local path.
+    fn local_entry(key: &str, layer: &'static str) -> SourceEntry {
+        let path = "/srv/secret".into();
+        src(key, layer, Source::Local { path })
+    }
+
+    /// The names of `s`'s candidates for `project` on `host`, in order.
+    fn shown<'a>(s: &'a LocalCopies, host: &'a str, project: &'a str) -> Vec<&'a str> {
+        s.candidates(host, project)
+            .map(|c| c.shown.as_str())
+            .collect()
+    }
+
+    /// D647, VD75: the verdict of a `sources` path is found under any
+    /// spelling of its project; the first one set stays.
+    #[test]
+    fn local_entry_case_insensitive() {
+        let c = copy(LocalKind::Sources, "lib", PRIMARY, "teama/ci-lib");
+        let mut s = LocalCopies::default();
+        s.set_entry(&path("TeamA/CI-lib"), Ok(c.clone()));
+        s.set_entry(&path("teama/ci-lib"), Err(LocalRefusal::NotCheckout));
+        s.set_entry(&path("teama/other"), Err(LocalRefusal::Foreign));
+        for spelling in ["teama/ci-lib", "TEAMA/CI-LIB", "TeamA/CI-lib"] {
+            assert_eq!(s.entry(spelling), Some(&Ok(c.clone())), "{spelling}");
+        }
+        assert_eq!(s.entry("TeamA/Other"), Some(&Err(LocalRefusal::Foreign)));
+        for none in ["teama/ci-lib2", "teama/ci-lib/", "/teama/ci-lib", ""] {
+            assert_eq!(s.entry(none), None, "{none:?}");
+        }
+        // An entry is no candidate: it is source (1), not (2) or (3).
+        assert_eq!(shown(&s, PRIMARY, "teama/ci-lib"), Vec::<&str>::new());
+    }
+
+    /// D651: a copy found without an entry serves only its origin's host
+    /// (`host_key` form) and project (case-insensitive).
+    #[test]
+    fn local_candidates_host_must_match() {
+        let mut s = LocalCopies::default();
+        s.push_auto(copy(LocalKind::Run, "a", PRIMARY, "TeamA/lib"));
+        s.push_auto(copy(LocalKind::Run, "b", "other.example", "teama/lib"));
+        s.push_auto(copy(LocalKind::Run, "c", "h.example:8443", "teama/lib"));
+        for (host, want) in [
+            (PRIMARY, vec!["a"]),
+            ("GitLab.example.com:443", vec!["a"]),
+            ("other.example", vec!["b"]),
+            ("h.example:8443", vec!["c"]),
+            ("h.example", vec![]),
+            ("evil.example", vec![]),
+            ("", vec![]),
+        ] {
+            assert_eq!(shown(&s, host, "teama/LIB"), want, "{host:?}");
+        }
+        for project in ["teama/lib2", "lib", "teama/lib/", ""] {
+            let none = Vec::<&str>::new();
+            assert_eq!(shown(&s, PRIMARY, project), none, "{project:?}");
+        }
+    }
+
+    /// VD39: the run's repositories before the group folders' children,
+    /// whatever the push order.
+    #[test]
+    fn local_candidates_run_before_group() {
+        let mut s = LocalCopies::default();
+        for (kind, dir) in [
+            (LocalKind::Group, "g1"),
+            (LocalKind::Run, "r1"),
+            (LocalKind::Group, "g2"),
+            (LocalKind::Run, "r2"),
+        ] {
+            s.push_auto(copy(kind, dir, PRIMARY, "a/b"));
+        }
+        assert_eq!(shown(&s, PRIMARY, "a/b"), ["r1", "r2", "g1", "g2"]);
+    }
+
+    /// Property (VD43): over every interleaving of six pushes of both kinds
+    /// and of two projects, the candidates are the kind-stable sort of the
+    /// pushes of the project.
+    #[test]
+    fn local_candidates_order_kept() {
+        const N: usize = 6;
+        for bits in 0..1usize << (2 * N) {
+            let pushes: Vec<LocalCopy> = (0..N)
+                .map(|i| {
+                    let kind = match bits >> i & 1 {
+                        0 => LocalKind::Run,
+                        _ => LocalKind::Group,
+                    };
+                    let project = ["a/b", "c/d"][bits >> (N + i) & 1];
+                    copy(kind, &i.to_string(), PRIMARY, project)
+                })
+                .collect();
+            let mut s = LocalCopies::default();
+            pushes.iter().for_each(|c| s.push_auto(c.clone()));
+            for project in ["a/b", "c/d"] {
+                let mut want: Vec<&LocalCopy> = pushes
+                    .iter()
+                    .filter(|c| c.project.as_str() == project)
+                    .collect();
+                want.sort_by_key(|c| c.kind);
+                let got: Vec<&LocalCopy> = s.candidates(PRIMARY, project).collect();
+                assert_eq!(got, want, "{bits:#b} {project}");
+            }
+        }
+    }
+
     const MIRROR: &str = "mirror.example";
 
     /// `teamA/lib` (repository config) → `https://mirror.example/m/lib`.
@@ -825,7 +1427,8 @@ mod tests {
         assert_eq!(r.used, None);
     }
 
-    /// D480: a local path is kept and passed over, whatever the switch.
+    /// D650: a local path without a checkout is passed over with a warning,
+    /// whatever the switch.
     #[test]
     fn route_local_passed_over() {
         let local = src(
@@ -845,9 +1448,379 @@ mod tests {
             let w = on(PRIMARY, "teama/lib");
             for followed in [false, true] {
                 let r = route(&env, &w, followed);
-                assert_eq!(r.note, Some(not_used(&local, LOCAL_LATER)));
+                let warning = (WarnClass::Follow, entry_not_checkout(&local));
+                assert_eq!((r.warns, r.note), (vec![warning], None));
                 assert_eq!(r.read, api(&env, &w));
                 assert_eq!(r.used, None);
+            }
+        }
+    }
+
+    /// What each copy, by its folder, answers; without an answer it has no
+    /// such ref. Logs the questions.
+    #[derive(Default)]
+    struct Copies {
+        answers: Vec<(&'static str, Result<Located, GitReadError>)>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Locate for Copies {
+        fn locate(
+            &self,
+            c: &LocalCopy,
+            git_ref: Option<&str>,
+            file: &str,
+        ) -> Result<Located, GitReadError> {
+            let dir = c.dir.display().to_string();
+            let asked = format!("{dir} {} {file}", git_ref.unwrap_or("-"));
+            self.asked.borrow_mut().push(asked);
+            let answer = self.answers.iter().find(|a| a.0 == dir);
+            answer.map_or(Err(GitReadError::NotFound(Miss::NoRef)), |a| a.1.clone())
+        }
+    }
+
+    fn located() -> Located {
+        Located {
+            refname: "refs/tags/v1".into(),
+            commit: "c".repeat(40),
+            blob: "b".repeat(40),
+            size: 5,
+        }
+    }
+
+    /// The local sources of `e` for a want of a run file.
+    fn local_pass(env: &ProjectEnv, copies: &Copies, e: &External) -> Routed {
+        super::route(env, copies, e, false, Pass::Local)
+    }
+
+    /// Every switch off, and a local path for `teamA/lib` with this verdict.
+    fn path_env(verdict: Option<Result<LocalCopy, LocalRefusal>>) -> ProjectEnv {
+        let mut env = ProjectEnv {
+            gitlab_primary: PRIMARY.into(),
+            ..ProjectEnv::default()
+        };
+        let (key, entry) = (path("teama/lib"), local_entry("teamA/lib", "global"));
+        env.sources.insert(Slot::Trusted, &key, entry);
+        if let Some(v) = verdict {
+            env.local.set_entry(&key, v);
+        }
+        env
+    }
+
+    /// The copy of [`path_env`]: its origin is on another host.
+    fn lib_copy() -> LocalCopy {
+        copy(LocalKind::Sources, "lib", "other.example", "TeamA/Lib")
+    }
+
+    /// `<local>` of a miss in the copy of [`path_env`].
+    fn of_entry(why: &str) -> Option<String> {
+        let entry = "sources entry teamA/lib (global config)";
+        Some(format!("local copy of {entry} {why}"))
+    }
+
+    /// D650–D652, VD66: a qualified path serves the want with no switch on;
+    /// the address read is the copy's origin, with the want's ref and file.
+    #[test]
+    fn route_local_entry_read() {
+        let env = path_env(Some(Ok(lib_copy())));
+        for in_followed_file in [false, true] {
+            let copies = Copies {
+                answers: vec![("/w/lib", Ok(located()))],
+                ..Copies::default()
+            };
+            let e = on(PRIMARY, "TEAMA/lib");
+            let r = super::route(&env, &copies, &e, in_followed_file, Pass::Local);
+            let a = Admitted {
+                host: "other.example".into(),
+                project: path("TeamA/Lib"),
+                git_ref: Some("v1".into()),
+                file: "ci/a.yml".into(),
+            };
+            assert_eq!(r.read, Some(Ok((a, Via::Local))));
+            assert_eq!(r.local, Some((lib_copy(), located())));
+            assert_eq!(r.used, Some(local_entry("teamA/lib", "global")));
+            assert_eq!((r.note, r.warns, r.first_miss), (None, vec![], None));
+            assert_eq!(copies.asked.take(), ["/w/lib v1 ci/a.yml"]);
+        }
+    }
+
+    /// S32, D650, D666: a path that is no checkout of the project gives a
+    /// warning and is not looked into; it is no copy, so there is no
+    /// `<local>`. The next source decides.
+    #[test]
+    fn route_local_entry_not_checkout_warns() {
+        let w = on(PRIMARY, "teama/lib");
+        for verdict in [Some(Err(LocalRefusal::NotCheckout)), None] {
+            let (env, copies) = (path_env(verdict), Copies::default());
+            let r = local_pass(&env, &copies, &w);
+            let entry = local_entry("teamA/lib", "global");
+            assert_eq!(r.warns, [(WarnClass::Follow, entry_not_checkout(&entry))]);
+            assert_eq!((r.read, r.note, r.first_miss), (None, None, None));
+            assert_eq!(copies.asked.take(), Vec::<String>::new());
+        }
+    }
+
+    /// D648, D666: another user's checkout is not looked into, a `trust`
+    /// warning, but it is a copy that was tried.
+    #[test]
+    fn route_local_entry_foreign_trust() {
+        let env = path_env(Some(Err(LocalRefusal::Foreign)));
+        let copies = Copies::default();
+        let r = local_pass(&env, &copies, &on(PRIMARY, "teama/lib"));
+        let entry = local_entry("teamA/lib", "global");
+        assert_eq!(r.warns, [(WarnClass::Trust, entry_foreign(&entry))]);
+        assert_eq!(r.first_miss, of_entry("is owned by another user"));
+        assert_eq!((r.read, r.note), (None, None));
+        assert_eq!(copies.asked.take(), Vec::<String>::new());
+    }
+
+    /// VD39, D645: what the copy does not have, the next source may; a file
+    /// it has but that cannot be read ends the route, as on the API path.
+    #[test]
+    fn route_local_entry_miss_then_api() {
+        let mut env = path_env(Some(Ok(lib_copy())));
+        let e = on(PRIMARY, "teama/lib");
+        let pass = |env: &ProjectEnv, why| {
+            let answers = vec![("/w/lib", Err(why))];
+            let copies = Copies {
+                answers,
+                ..Copies::default()
+            };
+            local_pass(env, &copies, &e)
+        };
+        for (why, text) in [
+            (GitReadError::NotFound(Miss::NoRef), "has no v1"),
+            (
+                GitReadError::NotFound(Miss::NoFile),
+                "has no file ci/a.yml at v1",
+            ),
+            (GitReadError::Unusable(Unusable::Reftable), "uses reftable"),
+        ] {
+            let r = pass(&env, why);
+            assert_eq!((r.read, r.local, r.used), (None, None, None), "{why:?}");
+            assert_eq!(r.first_miss, of_entry(text));
+            assert_eq!((r.note, r.warns), (None, vec![]));
+        }
+        for (why, text) in [
+            (GitReadError::TooLarge, TOO_LARGE),
+            (GitReadError::NotUtf8, NOT_UTF8),
+        ] {
+            let r = pass(&env, why);
+            assert_eq!(r.read, Some(Err(NotRead::Unreadable(text.into()))));
+        }
+        env.api_includes = true;
+        env.remote_reads.hosts.insert(PRIMARY.into(), None);
+        let r = route(&env, &e, false);
+        assert_eq!(r.read, api(&env, &e));
+        assert!(r.read.is_ok());
+    }
+
+    /// D651, D473: a URL entry that is used decides, whatever copies there
+    /// are; one entry shadows another only for the wants it serves.
+    #[test]
+    fn route_url_used_wins_over_copies() {
+        let mut env = url_env(lib_entry());
+        let key = path("teama/lib");
+        env.sources
+            .insert(Slot::Trusted, &key, local_entry("teamA/lib", "global"));
+        env.local.set_entry(&key, Ok(lib_copy()));
+        for kind in [LocalKind::Run, LocalKind::Group] {
+            env.local.push_auto(copy(kind, "lib", PRIMARY, "teama/lib"));
+        }
+        let copies = having(&["/w/lib"]);
+        let via = |in_followed_file| {
+            let e = on(PRIMARY, "teama/lib");
+            let r = super::route(&env, &copies, &e, in_followed_file, Pass::Local);
+            let (a, via) = r.read.expect("decided").expect("read");
+            (a.host, via)
+        };
+        assert_eq!(via(false), (MIRROR.into(), Via::Url));
+        assert_eq!(copies.asked.take(), Vec::<String>::new());
+        assert_eq!(via(true), ("other.example".into(), Via::Local));
+    }
+
+    /// S64: a URL entry that is not used decides nothing: a note, and the
+    /// next source.
+    #[test]
+    fn route_url_off_then_copies() {
+        let mut env = ProjectEnv {
+            api_sources: false,
+            ..url_env(lib_entry())
+        };
+        let w = on(PRIMARY, "teama/lib");
+        let r = local_pass(&env, &having(&["/w/run"]), &w);
+        assert_eq!(r.note, Some(not_used(&lib_entry(), SOURCES_OFF)));
+        assert_eq!((r.read, r.used, r.first_miss), (None, None, None));
+        env.local
+            .push_auto(copy(LocalKind::Run, "run", PRIMARY, "teama/lib"));
+        let r = local_pass(&env, &having(&["/w/run"]), &w);
+        assert_eq!(r.note, Some(not_used(&lib_entry(), SOURCES_OFF)));
+        assert_eq!(read_from(&r), Some("run"));
+        assert_eq!(r.used, None);
+    }
+
+    /// Copies that all have the file, in these folders.
+    fn having(dirs: &[&'static str]) -> Copies {
+        Copies {
+            answers: dirs.iter().map(|dir| (*dir, Ok(located()))).collect(),
+            ..Copies::default()
+        }
+    }
+
+    /// The name of the copy a route reads from.
+    fn read_from(r: &Routed) -> Option<&str> {
+        let local = matches!(r.read, Some(Ok((_, Via::Local))));
+        assert_eq!(local, r.local.is_some());
+        r.local.as_ref().map(|(c, _)| c.shown.as_str())
+    }
+
+    /// Every switch off, and these copies of `teama/lib` on the primary.
+    fn copies_env(copies: &[(LocalKind, &str)]) -> ProjectEnv {
+        let mut env = ProjectEnv {
+            gitlab_primary: PRIMARY.into(),
+            ..ProjectEnv::default()
+        };
+        for (kind, dir) in copies {
+            env.local.push_auto(copy(*kind, dir, PRIMARY, "teama/lib"));
+        }
+        env
+    }
+
+    /// VD39, D651: a repository of the run before one of a group folder; the
+    /// next is asked only when the one before does not have the file, and
+    /// the first miss is kept.
+    #[test]
+    fn route_run_repo_before_group() {
+        let env = copies_env(&[(LocalKind::Group, "group"), (LocalKind::Run, "run")]);
+        let w = on(PRIMARY, "teama/lib");
+        let copies = having(&["/w/run", "/w/group"]);
+        let r = local_pass(&env, &copies, &w);
+        assert_eq!((read_from(&r), &r.first_miss), (Some("run"), &None));
+        assert_eq!(copies.asked.take(), ["/w/run v1 ci/a.yml"]);
+
+        let copies = having(&["/w/group"]);
+        let r = local_pass(&env, &copies, &w);
+        let miss = Some("local copy run has no v1".to_owned());
+        assert_eq!((read_from(&r), &r.first_miss), (Some("group"), &miss));
+        assert_eq!(copies.asked.take().len(), 2);
+
+        let r = local_pass(&env, &Copies::default(), &w);
+        assert_eq!((r.read, r.first_miss), (None, miss));
+        assert_eq!((r.note, r.warns), (None, vec![]));
+    }
+
+    /// VD48: a copy serves only the host the want names, and only its own
+    /// project; it is not even a miss.
+    #[test]
+    fn route_candidate_other_host_skipped() {
+        let env = copies_env(&[(LocalKind::Run, "run"), (LocalKind::Group, "group")]);
+        let copies = having(&["/w/run", "/w/group"]);
+        for w in [on("other.example", "teama/lib"), on(PRIMARY, "teama/lib2")] {
+            let r = local_pass(&env, &copies, &w);
+            assert_eq!((r.read, r.first_miss), (None, None), "{w:?}");
+        }
+        assert_eq!(copies.asked.take(), Vec::<String>::new());
+        let r = local_pass(&env, &copies, &on(PRIMARY, "TeamA/Lib"));
+        assert_eq!(read_from(&r), Some("run"));
+    }
+
+    /// S41, D648: another user's checkout is not looked into, gives one
+    /// `trust` warning, though it is found twice, and is a copy that was
+    /// tried; the next one serves the want.
+    #[test]
+    fn route_foreign_candidate_warns_next() {
+        let mut env = copies_env(&[(LocalKind::Group, "own")]);
+        for kind in [LocalKind::Run, LocalKind::Group] {
+            env.local.push_auto(LocalCopy {
+                foreign: true,
+                ..copy(kind, "theirs", PRIMARY, "teama/lib")
+            });
+        }
+        let w = on(PRIMARY, "teama/lib");
+        let miss = Some("local copy theirs is owned by another user".to_owned());
+        let warning = (WarnClass::Trust, foreign_copy("theirs"));
+        for (has, from) in [(vec!["/w/theirs", "/w/own"], Some("own")), (vec![], None)] {
+            let copies = having(&has);
+            let r = local_pass(&env, &copies, &w);
+            assert_eq!((read_from(&r), &r.first_miss), (from, &miss));
+            assert_eq!(r.warns, std::slice::from_ref(&warning));
+            assert_eq!(copies.asked.take(), ["/w/own v1 ci/a.yml"]);
+        }
+    }
+
+    /// VD49, VD66: a listed folder's checkout is read with no switch on, for
+    /// a want of a run file and of a followed file; the address read is its
+    /// origin. One folder found twice is asked once.
+    #[test]
+    fn route_listed_child_read() {
+        let env = copies_env(&[(LocalKind::Run, "lib"), (LocalKind::Group, "lib")]);
+        let e = on("GitLab.Example.com:443", "TEAMA/lib");
+        for in_followed_file in [false, true] {
+            let r = super::route(
+                &env,
+                &having(&["/w/lib"]),
+                &e,
+                in_followed_file,
+                Pass::Local,
+            );
+            assert_eq!(read_from(&r), Some("lib"));
+            let read = r.read.expect("decided").expect("read").0.external();
+            let want = project(PRIMARY, "teama/lib", Some("v1"), "ci/a.yml");
+            assert_eq!(read, want);
+        }
+        let copies = Copies::default();
+        assert_eq!(local_pass(&env, &copies, &e).read, None);
+        assert_eq!(copies.asked.take().len(), 1);
+    }
+
+    /// Property (D651): with `api-includes` on and the API allowed, a want
+    /// is read from the first own copy that has the file, whatever the entry
+    /// that did not serve it and the copies before that one.
+    #[test]
+    fn route_local_hit_never_api() {
+        let kinds = [LocalKind::Run, LocalKind::Run, LocalKind::Group];
+        let dirs = ["r1", "r2", "g1"];
+        let full = ["/w/r1", "/w/r2", "/w/g1"];
+        let entries = [
+            None,
+            Some((lib_entry(), None)),
+            Some((local_entry("teamA/lib", "global"), None)),
+            Some((
+                local_entry("teamA/lib", "global"),
+                Some(Err(LocalRefusal::Foreign)),
+            )),
+            Some((local_entry("teamA/lib", "global"), Some(Ok(lib_copy())))),
+        ];
+        // Each copy has the file (0), does not (1), or has it and is another
+        // user's (2).
+        for (n, entry) in entries.iter().enumerate() {
+            for states in 0..27usize {
+                let state = |i: u32| states / 3usize.pow(i) % 3;
+                let mut env = env();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    env.local.push_auto(LocalCopy {
+                        foreign: state(i as u32) == 2,
+                        ..copy(kind, dirs[i], PRIMARY, "teama/lib")
+                    });
+                }
+                if let Some((entry, verdict)) = entry {
+                    let key = path("teama/lib");
+                    env.sources.insert(Slot::Trusted, &key, entry.clone());
+                    if let Some(v) = verdict {
+                        env.local.set_entry(&key, v.clone());
+                    }
+                }
+                let first = (0..3).find(|i| state(*i as u32) == 0);
+                let has = (0..3).filter(|i| state(*i as u32) != 1).map(|i| full[i]);
+                let copies = having(&has.collect::<Vec<_>>());
+                let w = on(PRIMARY, "teama/lib");
+                assert!(admit(&env, &w).is_ok(), "the API would serve it");
+                for in_followed_file in [false, true] {
+                    let r = super::route(&env, &copies, &w, in_followed_file, Pass::Local);
+                    let want = first.map(|i| dirs[i]);
+                    assert_eq!(read_from(&r), want, "{n} {states}");
+                    assert_eq!(r.read.is_some(), want.is_some(), "{n} {states}");
+                }
             }
         }
     }
@@ -970,6 +1943,375 @@ mod tests {
         );
     }
 
+    /// §F.6 (D650): the entry's key as written, twice, and its layer.
+    #[test]
+    fn entry_verdict_texts_as_in_f6() {
+        let e = local_entry("teamA/ci-lib", "group");
+        assert_eq!(
+            entry_not_checkout(&e),
+            "sources entry teamA/ci-lib (group config): not a checkout of teamA/ci-lib"
+        );
+        assert_eq!(
+            entry_foreign(&e),
+            "sources entry teamA/ci-lib (group config): owned by another user"
+        );
+        assert_eq!(
+            foreign_copy("../lib"),
+            "local copy ../lib is owned by another user; it is not read"
+        );
+    }
+
+    /// §F.6 (D646, D654): every form of `<local>`; a `sources` path is named
+    /// by its entry, never by its folder.
+    #[test]
+    fn local_miss_texts_as_in_f6() {
+        let c = copy(LocalKind::Run, "../lib", PRIMARY, "teama/ci-lib");
+        let missing = |what, git_ref| LocalWhy::Missing {
+            what,
+            git_ref,
+            file: "ci/a.yml",
+        };
+        let v1 = Some("v1");
+        let lacks = |promisor| LocalWhy::Unusable(Unusable::LacksObject { promisor });
+        let all = [
+            (missing(Miss::NoRef, v1), "has no v1"),
+            (
+                missing(Miss::NoRef, None),
+                "has no refs/remotes/origin/HEAD",
+            ),
+            (missing(Miss::NoFile, v1), "has no file ci/a.yml at v1"),
+            (
+                missing(Miss::NoFile, None),
+                "has no file ci/a.yml at refs/remotes/origin/HEAD",
+            ),
+            (missing(Miss::NoCheckout, v1), "cannot be opened"),
+            (LocalWhy::Unusable(Unusable::Reftable), "uses reftable"),
+            (
+                LocalWhy::Unusable(Unusable::Sha256),
+                "is a SHA-256 repository",
+            ),
+            (lacks(true), "lacks an object (partial clone)"),
+            (lacks(false), "lacks an object"),
+            (LocalWhy::Unusable(Unusable::Open), "cannot be opened"),
+            (
+                LocalWhy::Unusable(Unusable::Spent),
+                "is not searched (limit of 1 GiB or 60 s for git folders per run reached)",
+            ),
+            (LocalWhy::Foreign, "is owned by another user"),
+        ];
+        let e = local_entry("teamA/ci-lib", "global");
+        for (why, text) in all {
+            let at = LocalAt::Copy(&c);
+            assert_eq!(local_miss(at, why), format!("local copy ../lib {text}"));
+            assert_eq!(
+                local_miss(LocalAt::Entry(&e), why),
+                format!("local copy of sources entry teamA/ci-lib (global config) {text}")
+            );
+        }
+    }
+
+    /// §F.6 (D655, VD40): the folder, the ref that matched and the commit;
+    /// for a `sources` path the entry instead of the folder.
+    #[test]
+    fn read_local_texts_as_in_f6() {
+        let commit = "c".repeat(40);
+        let c = copy(LocalKind::Run, "../lib", PRIMARY, "teama/lib");
+        assert_eq!(
+            read_local(&c, None, &located()),
+            format!("is read from the local copy ../lib at refs/tags/v1 ({commit})")
+        );
+        let entry = local_entry("teamA/lib", "global");
+        assert_eq!(
+            read_local(&c, Some(&entry), &located()),
+            format!(
+                "is read from sources entry teamA/lib (global config) at refs/tags/v1 ({commit})"
+            )
+        );
+    }
+
+    /// Why `e`, a want of a run file, is not read (the tail of a note).
+    fn reason(env: &ProjectEnv, copies: &Copies, e: &External) -> String {
+        let r = local_pass(env, copies, e);
+        assert_eq!(r.read, None);
+        let local = r.first_miss.as_deref().unwrap_or(NO_LOCAL_COPY);
+        let api = super::route(env, copies, e, false, Pass::Api { local });
+        match api.read {
+            Some(Err(NotRead::Note(why))) => why,
+            read => panic!("{read:?}"),
+        }
+    }
+
+    /// Copies that answer so, by folder.
+    fn failing(answers: &[(&'static str, GitReadError)]) -> Copies {
+        Copies {
+            answers: answers.iter().map(|(d, e)| (*d, Err(*e))).collect(),
+            ..Copies::default()
+        }
+    }
+
+    const NO_FILE: GitReadError = GitReadError::NotFound(Miss::NoFile);
+    const REFTABLE: GitReadError = GitReadError::Unusable(Unusable::Reftable);
+
+    /// D654, V §6.1 L2: every reason names the first miss in source order,
+    /// not the last one.
+    #[test]
+    fn local_reason_first_miss() {
+        let mut env = copies_env(&[(LocalKind::Group, "group"), (LocalKind::Run, "run")]);
+        let copies = failing(&[("/w/run", NO_FILE), ("/w/group", REFTABLE)]);
+        let e = on(PRIMARY, "teama/lib");
+        let miss = "local copy run has no file ci/a.yml at v1";
+        let off = format!("{miss}; api-includes = false");
+        assert_eq!(reason(&env, &copies, &e), off);
+        env.api_includes = true;
+        let host = format!("{miss}; remote reads to {PRIMARY} are not allowed");
+        assert_eq!(reason(&env, &copies, &e), host);
+        env.remote_reads = with_paths(&["acme"]).remote_reads;
+        let path = format!("{host} for teama/lib");
+        assert_eq!(reason(&env, &copies, &e), path);
+        let copies = failing(&[("/w/run", REFTABLE), ("/w/group", NO_FILE)]);
+        let env = copies_env(&[(LocalKind::Group, "group"), (LocalKind::Run, "run")]);
+        let off = "local copy run uses reftable; api-includes = false";
+        assert_eq!(reason(&env, &copies, &e), off);
+    }
+
+    /// D654: `no local copy` when no copy was tried: there is none for the
+    /// want, or its `sources` path is no checkout of the project.
+    #[test]
+    fn local_reason_none_tried_is_no_local_copy() {
+        let e = on(PRIMARY, "teama/lib");
+        let other = copies_env(&[(LocalKind::Run, "run")]);
+        for (env, e) in [
+            (copies_env(&[]), &e),
+            (path_env(Some(Err(LocalRefusal::NotCheckout))), &e),
+            (other, &on("other.example", "teama/lib")),
+        ] {
+            assert_eq!(reason(&env, &Copies::default(), e), NOT_READ_OFF);
+        }
+    }
+
+    /// D654, R8.3-1: a `sources` path is named by its entry, never by its
+    /// folder.
+    #[test]
+    fn local_reason_sources_names_entry() {
+        let mut c = lib_copy();
+        c.shown = "secret".into();
+        c.dir = "/w/secret".into();
+        let env = path_env(Some(Ok(c)));
+        for (why, text) in [
+            (NO_FILE, "has no file ci/a.yml at v1"),
+            (REFTABLE, "uses reftable"),
+        ] {
+            let copies = failing(&[("/w/secret", why)]);
+            let got = reason(&env, &copies, &on(PRIMARY, "teama/lib"));
+            let miss = of_entry(text).expect("a miss");
+            assert_eq!(got, format!("{miss}; api-includes = false"));
+            let r = local_pass(&env, &copies, &on(PRIMARY, "teama/lib"));
+            assert!(!format!("{:?}", (r.notes, r.warns)).contains("secret"));
+        }
+    }
+
+    /// D654: a copy is named as `shown`, which is escaped, never by its
+    /// folder's raw name.
+    #[test]
+    fn local_reason_dir_escaped() {
+        let mut env = copies_env(&[]);
+        let mut c = copy(LocalKind::Group, "x", PRIMARY, "teama/lib");
+        c.dir = "/w/li\u{1b}[31mb".into();
+        c.shown = crate::term::escape("li\u{1b}[31mb").into_owned();
+        env.local.push_auto(c);
+        let got = reason(&env, &Copies::default(), &on(PRIMARY, "teama/lib"));
+        let want = "local copy li\\u{1b}[31mb has no v1; api-includes = false";
+        assert_eq!(got, want);
+    }
+
+    /// D669 (VD62): the ref and the file are the want's text, which a
+    /// followed file may have written: escaped and clipped as the folder is.
+    /// What is said without the include's label holds neither.
+    #[test]
+    fn local_reason_ref_file_escaped() {
+        let env = copies_env(&[(LocalKind::Run, "lib")]);
+        let long = "r".repeat(TEXT_MAX + 1);
+        let clipped = format!("{}…", "r".repeat(TEXT_MAX));
+        let (bad, shown) = ("v\u{1b}[31m\u{202e}\n1", "v\\u{1b}[31m\\u{202e}\\u{a}1");
+        for (text, shown) in [(bad, shown), (long.as_str(), clipped.as_str())] {
+            for (why, says) in [
+                (
+                    GitReadError::NotFound(Miss::NoRef),
+                    format!("has no {shown}"),
+                ),
+                (NO_FILE, format!("has no file {shown} at {shown}")),
+                (REFTABLE, "uses reftable".into()),
+            ] {
+                let e = project(PRIMARY, "teama/lib", Some(text), text);
+                let copies = failing(&[("/w/lib", why)]);
+                let r = super::route(&env, &copies, &e, true, Pass::Local);
+                assert_eq!(r.first_miss, Some(format!("local copy lib {says}")));
+                assert_eq!((r.note, r.warns), (None, vec![]));
+                let noted = r.notes.concat();
+                assert!(!noted.contains("rr") && !noted.contains("31m"), "{noted}");
+            }
+        }
+    }
+
+    /// D666: another user's checkout is a copy that was tried, a `sources`
+    /// path as one found without an entry.
+    #[test]
+    fn local_reason_sources_foreign() {
+        let e = on(PRIMARY, "teama/lib");
+        let env = path_env(Some(Err(LocalRefusal::Foreign)));
+        assert_eq!(
+            reason(&env, &Copies::default(), &e),
+            "local copy of sources entry teamA/lib (global config) is owned by another user; \
+             api-includes = false"
+        );
+        let mut env = copies_env(&[]);
+        env.local.push_auto(LocalCopy {
+            foreign: true,
+            ..copy(LocalKind::Run, "lib", PRIMARY, "teama/lib")
+        });
+        assert_eq!(
+            reason(&env, &Copies::default(), &e),
+            "local copy lib is owned by another user; api-includes = false"
+        );
+    }
+
+    /// Property (D654, §F.6): `<local>` is one of the known forms and names
+    /// the first copy tried; it is `no local copy` exactly when none was.
+    #[test]
+    fn local_reason_closed_set() {
+        let says = |git_ref: &str| {
+            [
+                format!("has no {git_ref}"),
+                format!("has no file ci/a.yml at {git_ref}"),
+                "cannot be opened".into(),
+                "uses reftable".into(),
+                "is a SHA-256 repository".into(),
+                "lacks an object (partial clone)".into(),
+                "lacks an object".into(),
+                "is owned by another user".into(),
+            ]
+        };
+        let misses = [
+            GitReadError::NotFound(Miss::NoRef),
+            NO_FILE,
+            GitReadError::NotFound(Miss::NoCheckout),
+            REFTABLE,
+            GitReadError::Unusable(Unusable::Sha256),
+            GitReadError::Unusable(Unusable::LacksObject { promisor: true }),
+            GitReadError::Unusable(Unusable::LacksObject { promisor: false }),
+            GitReadError::Unusable(Unusable::Open),
+        ];
+        // A copy misses (0..8), is another user's (8) or is not there (9); an
+        // entry's path may also be no checkout (10).
+        let (foreign, absent, no_checkout) = (misses.len(), misses.len() + 1, misses.len() + 2);
+        for n in 0..11 * 10 * 10 * 2usize {
+            let (entry, run, group) = (n % 11, n / 11 % 10, n / 110 % 10);
+            let git_ref = (n / 1100 == 0).then_some("v1");
+            let mut answers = Vec::new();
+            let mut env = match entry {
+                _ if entry == absent => copies_env(&[]),
+                _ if entry == no_checkout => path_env(Some(Err(LocalRefusal::NotCheckout))),
+                _ if entry == foreign => path_env(Some(Err(LocalRefusal::Foreign))),
+                _ => {
+                    answers.push(("/w/lib", misses[entry]));
+                    path_env(Some(Ok(lib_copy())))
+                }
+            };
+            let found = [
+                (run, LocalKind::Run, "run"),
+                (group, LocalKind::Group, "group"),
+            ];
+            for ((state, kind, name), dir) in found.into_iter().zip(["/w/run", "/w/group"]) {
+                if state != absent {
+                    answers.extend(misses.get(state).map(|why| (dir, *why)));
+                    env.local.push_auto(LocalCopy {
+                        foreign: state == foreign,
+                        ..copy(kind, name, PRIMARY, "teama/lib")
+                    });
+                }
+            }
+            let e = project(PRIMARY, "teama/lib", git_ref, "ci/a.yml");
+            let why = reason(&env, &failing(&answers), &e);
+            let local = why.strip_suffix("; api-includes = false").expect("off");
+            let first = [
+                (entry, "of sources entry teamA/lib (global config)"),
+                (run, "run"),
+                (group, "group"),
+            ];
+            let first = first.into_iter().find(|(state, _)| *state <= foreign);
+            let Some((_, name)) = first else {
+                assert_eq!(local, NO_LOCAL_COPY, "{n}");
+                continue;
+            };
+            let said = local.strip_prefix(&format!("local copy {name} "));
+            let forms = says(git_ref.unwrap_or("refs/remotes/origin/HEAD"));
+            assert!(
+                said.is_some_and(|s| forms.iter().any(|f| f == s)),
+                "{n}: {local}"
+            );
+        }
+    }
+
+    /// D654, V1e-1c D500: the texts without a local copy are the forms with
+    /// `no local copy`; each form keeps its own end.
+    #[test]
+    fn consts_equal_no_local_copy_forms() {
+        assert_eq!(not_read_off(NO_LOCAL_COPY), NOT_READ_OFF);
+        assert_eq!(invalid_path(NO_LOCAL_COPY), INVALID_PATH);
+        assert_eq!(moved(NO_LOCAL_COPY), MOVED);
+        assert_eq!(not_read_off("L"), "L; api-includes = false");
+        assert_eq!(invalid_path("L"), "L; invalid project path");
+        assert_eq!(moved("L"), "L; project moved");
+        assert_eq!(
+            not_allowed("L", "h"),
+            "L; remote reads to h are not allowed"
+        );
+        let p = path("acme/app");
+        let of_path = "L; remote reads to h are not allowed for acme/app";
+        assert_eq!(not_allowed_for("L", "h", &p), of_path);
+        assert_eq!(relocal(MOVED.into(), "L"), moved("L"));
+        assert_eq!(relocal(MOVED.into(), NO_LOCAL_COPY), MOVED);
+        assert_eq!(relocal("HTTP 500".into(), "L"), "HTTP 500");
+        let bad = on(PRIMARY, "acme/../x");
+        let why = NotRead::Note(invalid_path("L"));
+        assert_eq!(admit_with(&env(), &bad, "L"), Err(why));
+    }
+
+    /// D662, V §5.3, S42: a copy that cannot be used gives a note, though a
+    /// later source serves the want; a copy without the ref or the file, or
+    /// another user's, gives none.
+    #[test]
+    fn local_unusable_noted() {
+        let mut env = path_env(Some(Ok(lib_copy())));
+        for (kind, name) in [(LocalKind::Run, "run"), (LocalKind::Group, "group")] {
+            env.local.push_auto(copy(kind, name, PRIMARY, "teama/lib"));
+        }
+        let e = on(PRIMARY, "teama/lib");
+        let lacks = GitReadError::Unusable(Unusable::LacksObject { promisor: true });
+        let copies = Copies {
+            answers: vec![
+                ("/w/lib", Err(lacks)),
+                ("/w/run", Err(REFTABLE)),
+                ("/w/group", Ok(located())),
+            ],
+            ..Copies::default()
+        };
+        let r = local_pass(&env, &copies, &e);
+        assert_eq!(read_from(&r), Some("group"));
+        let notes = [
+            "local copy of sources entry teamA/lib (global config) lacks an object (partial \
+             clone); it is passed over",
+            "local copy run uses reftable; it is passed over",
+        ];
+        assert_eq!(r.notes, notes);
+        assert_eq!((r.note, r.warns), (None, vec![]));
+        let copies = failing(&[("/w/run", NO_FILE)]);
+        assert_eq!(local_pass(&env, &copies, &e).notes, Vec::<String>::new());
+        let env = path_env(Some(Err(LocalRefusal::Foreign)));
+        let r = local_pass(&env, &Copies::default(), &e);
+        assert_eq!(r.notes, Vec::<String>::new());
+    }
+
     /// D476: the address read, in the form a followed file keeps it.
     #[test]
     fn admitted_external_is_the_address_read() {
@@ -1039,7 +2381,7 @@ mod tests {
         };
         assert_eq!(
             admit(&env, &on(PRIMARY, "acme/app")),
-            Err(NotRead::Note(not_allowed(PRIMARY)))
+            Err(NotRead::Note(not_allowed(NO_LOCAL_COPY, PRIMARY)))
         );
     }
 
@@ -1067,7 +2409,11 @@ mod tests {
         let evil = ProjectPath::parse("acme-evil/x").expect("valid");
         assert_eq!(
             admit(&env, &on(PRIMARY, "acme-evil/x")),
-            Err(NotRead::Note(not_allowed_for(PRIMARY, &evil)))
+            Err(NotRead::Note(not_allowed_for(
+                NO_LOCAL_COPY,
+                PRIMARY,
+                &evil
+            )))
         );
         assert!(admit(&env, &on(PRIMARY, "acme/app")).is_ok());
         assert!(admit(&with_paths(&["ACME/"]), &on(PRIMARY, "acme/app")).is_ok());
@@ -1140,12 +2486,16 @@ mod tests {
     fn texts_as_in_f6() {
         let p = ProjectPath::parse("acme/app").expect("valid");
         assert_eq!(
-            not_allowed_for("h.example", &p),
+            not_allowed_for(NO_LOCAL_COPY, "h.example", &p),
             "no local copy; remote reads to h.example are not allowed for acme/app"
         );
         assert_eq!(
             limit_summary(3, "project:a/b:x.yml"),
             "include limit 150 reached: 3 include(s) not read, first project:a/b:x.yml"
+        );
+        assert_eq!(
+            limit_summary_cut(3, "project:a/b:x.yml"),
+            "include limit 150 reached: at least 3 include(s) not read, first project:a/b:x.yml"
         );
         assert_eq!(
             catalog_version("~latest"),

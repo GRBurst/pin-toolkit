@@ -576,11 +576,9 @@ fn verdicts(out: &Output) -> Vec<(serde_json::Value, serde_json::Value)> {
 /// T24b (S62 on S55's flow output; D420, §L L13): S55 pinned at 2.4.1
 /// whose `SVC_VERSION` is then `2.5.0`: the line's `# 2.4.1` is the
 /// recorded tag of both tokens, so both re-pin under one `  # 2.5.0`,
-/// pinned, without the moved reason. One line tag shared by tokens of
-/// different composed tags (`A` bumped beside `B`) is refused, nothing
-/// written: the bump keeps a stale pin, so its row is `unresolved` naming
-/// it (D431, security review 3 M1) with both tags and the remedy (D439),
-/// `B`'s is skipped.
+/// pinned, without the moved reason. One line tag shared by tokens that
+/// now compose different tags (`A` bumped beside `B`) becomes a list, one
+/// tag per image in line order (D625): `A` is re-pinned, `B` stays `ok`.
 #[test]
 fn s62_flow_line_bump_repins() {
     let mut files = files_with(&S55, S55_MATCH);
@@ -602,17 +600,12 @@ fn s62_flow_line_bump_repins() {
         pin("worker", "B")
     );
     let (out, after) = run(&[(CI, text.clone())], &["gitlab-ci", "--json"]);
-    assert_eq!(after[CI], text);
-    assert_eq!(out.code, 1, "{}{}", out.stdout, out.stderr);
-    let held = digest_of(&format!("{H}/api:1.0"));
-    let stale = format!(
-        "stale pin {} kept: one comment on this line for tags 1.0 and 1.1; put the images on separate lines",
-        &held[..19]
-    );
-    let bumped = (serde_json::json!("unresolved"), serde_json::json!(stale));
-    let reason = serde_json::json!("no safe place for comment");
-    let want = (serde_json::json!("skipped"), reason);
-    assert_eq!(verdicts(&out), [bumped, want], "{}", out.stdout);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let digest = |tag: &str| digest_of(&format!("{H}/api:{tag}"));
+    let want = text.replace(&digest("1.0"), &digest("1.1"));
+    assert_eq!(after[CI], want.replace("  # 1.0\n", "  # 1.1, 1.0\n"));
+    let row = |status: &str| (serde_json::json!(status), serde_json::Value::Null);
+    assert_eq!(verdicts(&out), [row("pinned"), row("ok")], "{}", out.stdout);
 }
 
 /// T24b (join item 5, Lane T's gap; S62): an anyway pin without a comment
@@ -666,13 +659,18 @@ fn classes(out: &Output) -> Vec<(String, String)> {
 /// pin that is not the tag its digest was taken for (`repo:<word>` does
 /// not serve the held digest) is no record: under `block` the moved
 /// verdict (exit 1, nothing written), as without the comment; with
-/// `--accept-moved` the digest is re-pinned and the user's comment kept.
-/// `--no-variables`: nothing written, nothing pinned.
+/// `--accept-moved` the digest is re-pinned and the user's word kept, but
+/// a version that is a tag of the image (the stub serves every tag) is
+/// corrected (D620). `--no-variables`: nothing written, nothing pinned.
 #[test]
 fn t26a_foreign_word_keeps_moved_verdict() {
     let old = digest_of(&format!("{H}/app:2.3.0"));
     let new = digest_of(&format!("{H}/app:2.4.1"));
-    for word in ["approved", "2.4.1.3", "TODO"] {
+    for (word, kept) in [
+        ("approved", "approved"),
+        ("2.4.1.3", "2.4.1"),
+        ("TODO", "TODO"),
+    ] {
         let text =
             format!("variables:\n  TAG: \"2.4.1\"\njob:\n  image: {H}/app:$TAG@{old}  # {word}\n");
         let files = [(CI, text.clone()), (CONFIG, BLOCK.to_string())];
@@ -692,7 +690,9 @@ fn t26a_foreign_word_keeps_moved_verdict() {
         }
         let (out, after) = run_json(&files, &[], &["--accept-moved"]);
         assert_eq!(out.code, 0, "{word}: {}{}", out.stdout, out.stderr);
-        assert_eq!(after[CI], text.replace(&old, &new), "{word}");
+        let want = text.replace(&old, &new);
+        let want = want.replace(&format!("  # {word}"), &format!("  # {kept}"));
+        assert_eq!(after[CI], want, "{word}");
     }
 }
 
@@ -771,6 +771,31 @@ fn t26h_alias_comment_on_a_current_pin_is_ok() {
         assert_eq!(after[CI], text, "{mode}");
         let want = (serde_json::json!("ok"), serde_json::Value::Null);
         assert_eq!(verdicts(&out), [want], "{mode}: {}", out.stdout);
+    }
+}
+
+/// D639 (V1e1d security review 1 M2): the end of a right pin's line lies in a
+/// key, or in a string below a tag: its `# 0.9` is text of the YAML, not a
+/// wrong version of the comment. Nothing is written, and the pin is `ok`.
+#[test]
+fn relabel_never_writes_into_a_key() {
+    let held = digest_of(&format!("{H}/app:1.0"));
+    for end in [
+        "variables: {? \"K # 0.9\n  X\" : v}",
+        "variables: {X: !foo \"K # 0.9\n  Y\"}",
+        "script: !foo [{a: \"K # 0.9\n  Y\"}]",
+    ] {
+        let text =
+            format!("variables: {{A: \"1.0\"}}\na: {{services: [\"{H}/app:$A@{held}\"], {end}}}\n");
+        let (out, after) = run(&[(CI, text.clone())], &["--check", "--json"]);
+        assert_eq!(out.code, 0, "{end}: {}{}", out.stdout, out.stderr);
+        let status: Vec<_> = rows(&out.stdout)
+            .iter()
+            .map(|r| r["status"].clone())
+            .collect();
+        assert_eq!(status, ["ok"], "{end}: {}", out.stdout);
+        let (_, written) = run(&[(CI, text.clone())], &[]);
+        assert_eq!((&after[CI], &written[CI]), (&text, &text), "{end}");
     }
 }
 
@@ -910,7 +935,7 @@ fn s55_row76_flow_line_one_comment() {
 
 /// T27 (S55 variants, row 76): a block sequence gives one `# 2.4.1` per
 /// line; two services with different tags on one flow line are both
-/// skipped; `different-artifacts-match = "SVC"` (not a whole name) acts as
+/// pinned under one list (D626); `different-artifacts-match = "SVC"` (not a whole name) acts as
 /// no setting, `different-artifacts = true` as the match; `--no-variables`
 /// with the table changes nothing.
 #[test]
@@ -924,8 +949,7 @@ fn s55_variants() {
     assert_eq!(verdicts(&out), [want.clone(), want], "{}", out.stdout);
 
     // The two services on one flow line with different tags (`A`, `B`,
-    // each read by a second artifact): both skipped, nothing written for
-    // them.
+    // each read by a second artifact): both pinned, their tags listed.
     let shared = format!(
         "variables:\n  A: \"2.4.1\"\n  B: \"2.5.0\"\njob:\n  services: [{H}/api:$A, {H}/worker:$B]\nother:\n  image: {H}/tool:$A\nlater:\n  image: {H}/tool2:$B\n"
     );
@@ -941,11 +965,15 @@ fn s55_variants() {
         .filter(|r| r["kind"] == "service")
         .map(|r| (r["status"].clone(), r["reason"].clone()))
         .collect();
-    let skipped = serde_json::json!("no safe place for comment");
-    let skip = (serde_json::json!("skipped"), skipped);
-    assert_eq!(services, [skip.clone(), skip], "{}", out.stdout);
-    let line4 = after[CI].lines().nth(3).unwrap();
-    assert_eq!(line4, shared.lines().nth(3).unwrap());
+    let want = (serde_json::json!("pinned"), serde_json::Value::Null);
+    assert_eq!(services, [want.clone(), want], "{}", out.stdout);
+    let pin = |app: &str, var: &str, tag: &str| {
+        let digest = digest_of(&format!("{H}/{app}:{tag}"));
+        format!("{H}/{app}:${var}@{digest}")
+    };
+    let (api, worker) = (pin("api", "A", "2.4.1"), pin("worker", "B", "2.5.0"));
+    let want = format!("  services: [{api}, {worker}]  # 2.4.1, 2.5.0");
+    assert_eq!(after[CI].lines().nth(4), Some(want.as_str()));
 
     // A `-match` that is not a whole name: as no setting.
     let plain = run(&files_of(&S55), &["gitlab-ci"]);

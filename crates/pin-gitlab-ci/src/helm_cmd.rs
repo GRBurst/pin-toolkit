@@ -1,6 +1,8 @@
 //! Recognition of `helm` chart commands in script lines (M7 §F.7). Options
 //! of the commands are read with the Helm flag tables (T15).
 
+use std::sync::Arc;
+
 use crate::shell::{Script, Shape, Word, shape_of, tokenize};
 
 /// A value token of an option (`--version 1.0.0` or `--version=1.0.0`): the
@@ -17,7 +19,8 @@ pub(crate) struct Arg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChartUse {
     pub chart: Word,
-    pub version: Option<Arg>,
+    /// Shared by the charts of the command (D708).
+    pub version: Option<Arc<Arg>>,
     pub devel: bool,
     pub problem: Option<String>,
 }
@@ -312,10 +315,10 @@ fn command_uses(s: &str, cmd: &[Word]) -> Vec<ChartUse> {
         .iter()
         .filter(|(w, _)| w.value.starts_with("oci://"))
         .collect();
-    let versions: Vec<Arg> = items
+    let versions: Vec<Arc<Arg>> = items
         .iter()
         .filter_map(|it| match it {
-            Item::Version(a) => Some(a.clone()),
+            Item::Version(a) => Some(Arc::new(a.clone())),
             _ => None,
         })
         .collect();

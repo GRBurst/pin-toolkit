@@ -13,12 +13,13 @@ use tokio::sync::Semaphore;
 
 use crate::files::ProjectFile;
 use crate::moved::short_id;
-use crate::origin::{Failed, Plan, Project, Use};
+use crate::origin::{Failed, Plan, Project, TextEdit, Use};
 use crate::plugin::{Finding, Plugin, ProjectEnv, ProjectFiles, join_all};
 use crate::report::{Notice, ReasonClass, Skip, Status};
 use crate::run::Ctx;
 
 use super::decide::{decide_use, where_of};
+use super::line_record::Lines;
 use super::{Planned, UseState, guard, recorded_tag};
 
 /// The reason of a context-file use whose held pin is stale (D437).
@@ -31,10 +32,13 @@ pub(super) fn stale_pin(held: &str, why: &str) -> Skip {
 }
 
 /// D431: the held digest `plan` replaces in `u`'s value (`sha256:…`, as a
-/// re-pin or a bump writes it), else `None` (a first pin replaces none).
+/// re-pin or a bump writes it), else `None` (a first pin replaces none;
+/// nor does an edit writing what is there, a comment-only plan: its pin is
+/// right, only the label is old, D621).
 pub(super) fn replaced_pin<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
     let text = u.value.as_ref().ok()?.text();
-    let mut old = plan.edits.iter().filter_map(|e| text.get(e.range.clone()));
+    let old = |e: &TextEdit| text.get(e.range.clone()).filter(|o| *o != e.with);
+    let mut old = plan.edits.iter().filter_map(old);
     let held = old.find_map(|o| o.find("sha256:").map(|i| &o[i..]))?;
     Some(held.to_string())
 }
@@ -44,6 +48,23 @@ pub(super) fn replaced_pin<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
 pub(super) fn held<T>(u: &Use<T>, plan: &Plan) -> Option<String> {
     let writes = matches!(plan.status, Status::Pinned | Status::Updated);
     writes.then(|| replaced_pin(u, plan)).flatten()
+}
+
+/// `plan` of `u` without the correction of a wrong comment (D620), whose tag
+/// may not be written (`guard::withheld_tag`): the right pin is `ok`, a moved
+/// one is written and the comment stays. A bump has no reason and is none: its
+/// comment goes with its digest (D420).
+pub(super) fn uncorrected<T>(u: &Use<T>, plan: Plan) -> Plan {
+    if plan.comment.is_none() || plan.reason.is_none() || plan.status != Status::Pinned {
+        return plan;
+    }
+    match replaced_pin(u, &plan) {
+        None => Plan::new(Status::Ok),
+        Some(_) => Plan {
+            comment: None,
+            ..plan
+        },
+    }
 }
 
 /// How a use the pass cannot write keeps its pin.
@@ -89,7 +110,9 @@ pub(super) fn kept_row(kept: &Kept, why: &str) -> Skip {
 /// costs no request and gets no row (a moved tag there stays unchecked,
 /// as every pin in a context file). D501: the lookup obeys the leak
 /// guard ([`guard::may_look_up`]): none for a use in a followed file, and
-/// one for a value holding followed text only where it may be sent.
+/// one for a value holding followed text only where it may be sent, asked
+/// before that text is compared with the record ([`guard::may_compare`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn context_rows<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -97,6 +120,7 @@ pub(super) async fn context_rows<P: Plugin>(
     states: &[UseState],
     parsed: &[Option<P::Parsed>],
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     sem: &Semaphore,
 ) -> Vec<(String, Planned)> {
     let candidates = project.uses.iter().enumerate().filter_map(|(i, u)| {
@@ -109,13 +133,15 @@ pub(super) async fn context_rows<P: Plugin>(
             return None;
         }
         let (x, d) = parsed.get(i)?.as_ref().zip(s.decision.as_ref())?;
-        let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(x))?;
-        let differs = p.reads_record(u, x) && p.record_differs(u, x, recorded);
-        differs.then_some((u, x, d, recorded, file, s.location.as_ref()))
+        let recorded = recorded_tag(u, files, p.recorded_on_line(x).then_some(lines))?;
+        Some((u, x, d, recorded, file, s.location.as_ref()))
     });
     let futures: Vec<_> = candidates
         .map(|(u, x, d, recorded, file, loc)| async move {
-            if !guard::may_look_up(ctx, u, loc).await {
+            if !guard::may_compare(ctx, u, loc).await
+                || !(p.reads_record(u, x) && p.record_differs(u, x, recorded))
+                || !guard::may_look_up(ctx, u, loc).await
+            {
                 return None; // D501: no request, no row
             }
             let _permit = sem.acquire().await.expect("semaphore is never closed");
@@ -181,6 +207,7 @@ pub(super) struct FailedStale {
 /// and an exceeded model are left alone; the lookup obeys the leak guard
 /// as in [`context_rows`] (D501). Each candidate's value is lent
 /// its `refused` for the check and restored before returning.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn failed<P: Plugin>(
     p: &P,
     ctx: &Ctx,
@@ -188,6 +215,7 @@ pub(super) async fn failed<P: Plugin>(
     states: &[UseState],
     env: &ProjectEnv,
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     sem: &Semaphore,
 ) -> FailedStale {
     if project.exceeded.is_some() {
@@ -212,12 +240,14 @@ pub(super) async fn failed<P: Plugin>(
             let u = &seen.uses[i];
             let c = u.value.as_ref().ok()?;
             let x = p.parse_use(u, &c.text(), env).ok()?;
-            let (recorded, _) = recorded_tag(u, files, p.recorded_on_line(&x))?;
-            if !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded)) {
-                return None;
-            }
+            let recorded = recorded_tag(u, files, p.recorded_on_line(&x).then_some(lines))?;
             let mut state = states.get(i)?.clone();
             state.location = p.location(&x);
+            if !guard::may_compare(ctx, u, state.location.as_ref()).await
+                || !(p.reads_record(u, &x) && p.record_differs(u, &x, recorded))
+            {
+                return None;
+            }
             decide_use(p, ctx, u, where_of(c.class()?), &mut state, files).await;
             let d = state
                 .decision
@@ -255,7 +285,7 @@ mod tests {
     use super::super::{UseState, decide};
     use super::*;
     use crate::files::MemFiles;
-    use crate::origin::{FileId, TextEdit};
+    use crate::origin::FileId;
     use crate::plugin::{KindSpec, PluginMeta, ScanError, Source};
     use crate::policy::Location;
     use std::path::Path;
@@ -302,6 +332,12 @@ mod tests {
         fn record_differs(&self, _: &Use<FakeTarget>, _: &FakeParsed, _: &str) -> bool {
             true
         }
+        fn recorded_on_line(&self, p: &FakeParsed) -> bool {
+            self.0.recorded_on_line(p)
+        }
+        fn record_slot(&self, token: &str) -> bool {
+            self.0.record_slot(token)
+        }
         async fn resolve_use(
             &self,
             ctx: &Ctx,
@@ -319,6 +355,16 @@ mod tests {
 
     /// A re-pin of use 0 of `project` (its held digest replaced).
     fn repin(project: &Project<FakeTarget>) -> Plan {
+        writing(project, NEW)
+    }
+
+    /// The comment-only plan of use 0 (D622): its held digest again.
+    fn relabel(project: &Project<FakeTarget>) -> Plan {
+        writing(project, D)
+    }
+
+    /// The plan writing `digest` over the held digest of use 0.
+    fn writing(project: &Project<FakeTarget>, digest: &str) -> Plan {
         let c = match &project.uses[0].value {
             Ok(c) => c.clone(),
             Err(f) => f.seen().cloned().expect("a refused or unseen value"),
@@ -326,7 +372,7 @@ mod tests {
         let at = c.text().find("sha256:").expect("a held digest");
         let edit = TextEdit {
             range: at..at + D.len(),
-            with: NEW.to_string(),
+            with: digest.to_string(),
         };
         Plan {
             edits: vec![edit],
@@ -370,15 +416,124 @@ mod tests {
         ctx: &Ctx,
         files: &dyn ProjectFiles,
     ) -> (Vec<(String, Planned)>, usize) {
-        let plugin = Stale(FakeModel::new(vec![]).plan(0, repin(project)));
+        context_of(project, repin(project), ctx, files).await
+    }
+
+    /// [`context`] with `plan` as use 0's plan.
+    async fn context_of(
+        project: &Project<FakeTarget>,
+        plan: Plan,
+        ctx: &Ctx,
+        files: &dyn ProjectFiles,
+    ) -> (Vec<(String, Planned)>, usize) {
+        let plugin = Stale(FakeModel::new(vec![]).plan(0, plan));
         let (env, sel) = (ProjectEnv::default(), sel());
         let (states, parsed) = decide::uses(&plugin, ctx, project, &env, &sel, files).await;
-        let sem = Semaphore::new(4);
-        let rows = context_rows(&plugin, ctx, project, &states, &parsed, files, &sem).await;
+        let (lines, sem) = (Lines::new(&plugin, project, files), Semaphore::new(4));
+        let rows = context_rows(&plugin, ctx, project, &states, &parsed, files, &lines, &sem).await;
         (rows, plugin.0.calls.resolve_use.load(Ordering::SeqCst))
     }
 
     use crate::origin::Part;
+
+    /// D621: a plan writing the digest it replaces holds no stale pin (its
+    /// refusal is a plain skip); a re-pin does.
+    #[test]
+    fn relabel_is_no_stale_pin() {
+        let files = ctx_file();
+        let project = stale_use(&files, "ctx.yml", None);
+        let u = &project.uses[0];
+        assert_eq!(held(u, &repin(&project)).as_deref(), Some(D));
+        assert_eq!(held(u, &relabel(&project)), None);
+        assert_eq!(kept(u, relabel(&project)), None);
+    }
+
+    /// D621: a context file's right pin under an old label gets no row:
+    /// the run may not write that file, so exit 1 could not be fixed.
+    #[tokio::test]
+    async fn context_relabel_has_no_row() {
+        let files = ctx_file();
+        let project = stale_use(&files, "ctx.yml", None);
+        let ctx = ctx(&[], &[], false);
+        let (rows, lookups) = context_of(&project, relabel(&project), &ctx, &files).await;
+        assert_eq!((rows.len(), lookups), (0, 1));
+    }
+
+    /// `s: [a:$A@<d>, b:$B@<d>]  # 1, 2` in `file`, and its model.
+    fn two_slots(files: MemFiles, file: &str) -> (MemFiles, Project<FakeTarget>) {
+        let tokens = ["a:$A", "b:$B"].map(|t| format!("{t}@{D}"));
+        let text = format!("j:\n  s: [{}]  # 1, 2\n", tokens.join(", "));
+        let files = match file {
+            "ci.yml" => files.run(file, &text),
+            _ => files.repo(file, &text),
+        };
+        let mut m = Model::over(&files);
+        for token in &tokens {
+            let mut at = m.site(file, token);
+            at.comment_ok = true; // as GitLab's `services: [...]` line
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "j", vec![lit]);
+        }
+        let project = m.build();
+        (files, project)
+    }
+
+    fn on_line() -> Stale {
+        let mut fake = FakeModel::new(vec![]);
+        fake.on_line = true;
+        Stale(fake)
+    }
+
+    /// The recorded tag each lookup of `plugin` got, by use.
+    fn asked(plugin: &Stale) -> Vec<(usize, Option<String>)> {
+        let asked = plugin.0.asked.lock().unwrap();
+        asked.iter().map(|(u, tag, _)| (*u, tag.clone())).collect()
+    }
+
+    /// D624: a use in a context file reads its slot's tag of a list.
+    #[tokio::test]
+    async fn context_row_reads_its_slot() {
+        let run = MemFiles::new().run("ci.yml", "j:\n  image: a:1\n");
+        let (files, project) = two_slots(run, "ctx.yml");
+        let (plugin, ctx, sem) = (on_line(), ctx(&[], &[], false), Semaphore::new(1));
+        let (env, sel) = (ProjectEnv::default(), sel());
+        let (states, parsed) = decide::uses(&plugin, &ctx, &project, &env, &sel, &files).await;
+        let lines = Lines::new(&plugin, &project, &files);
+        context_rows(
+            &plugin, &ctx, &project, &states, &parsed, &files, &lines, &sem,
+        )
+        .await;
+        let want = [(0, Some("1".into())), (1, Some("2".into()))];
+        assert_eq!(asked(&plugin), want);
+    }
+
+    /// D624: a failed use reads its slot's tag of a list.
+    #[tokio::test]
+    async fn failed_use_reads_its_slot() {
+        let (files, mut project) = two_slots(MemFiles::new(), "ci.yml");
+        let c = project.uses[1].value.clone().expect("a value");
+        project.uses[1].value = Err(Failed {
+            reason: Skip::new(ReasonClass::Policy, "the edit site escapes"),
+            defs: c.defs(),
+            as_seen: None,
+            refused: Some(c),
+        });
+        let (plugin, ctx, sem) = (on_line(), ctx(&[], &[], false), Semaphore::new(1));
+        let (env, states) = (ProjectEnv::default(), vec![UseState::default(); 2]);
+        let lines = Lines::new(&plugin, &project, &files);
+        failed(
+            &plugin,
+            &ctx,
+            &mut project,
+            &states,
+            &env,
+            &files,
+            &lines,
+            &sem,
+        )
+        .await;
+        assert_eq!(asked(&plugin), [(1, Some("2".into()))]);
+    }
 
     /// D501 (a): a use sited in a followed file gets no lookup and no row,
     /// even for a trusted host.
@@ -444,8 +599,11 @@ mod tests {
         let (project, states, parsed) = restored_lent(&files, ext).await;
         let plugin = Stale(FakeModel::new(vec![]).plan(0, repin(&project)));
         let ctx = ctx(&[], &[], false);
-        let sem = Semaphore::new(4);
-        let rows = context_rows(&plugin, &ctx, &project, &states, &parsed, &files, &sem).await;
+        let (lines, sem) = (Lines::new(&plugin, &project, &files), Semaphore::new(4));
+        let rows = context_rows(
+            &plugin, &ctx, &project, &states, &parsed, &files, &lines, &sem,
+        )
+        .await;
         let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
         assert_eq!((rows.len(), lookups), (0, 0));
     }
@@ -486,7 +644,18 @@ mod tests {
         let states = vec![UseState::default()];
         let sem = Semaphore::new(4);
         let env = ProjectEnv::default();
-        let out = failed(&plugin, ctx, &mut project, &states, &env, files, &sem).await;
+        let lines = Lines::new(&plugin, &project, files);
+        let out = failed(
+            &plugin,
+            ctx,
+            &mut project,
+            &states,
+            &env,
+            files,
+            &lines,
+            &sem,
+        )
+        .await;
         let lookups = plugin.0.calls.resolve_use.load(Ordering::SeqCst);
         (project, out, lookups)
     }

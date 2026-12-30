@@ -575,8 +575,6 @@ fn readme_documents_stale_pin_row() {
         "unresolved (stale pin sha256:<12 hex> kept: <reason>)",
         "exit `1`",
         "without `[pin.resolve-anyway]`",
-        "one comment on this line for tags",
-        "put the images on separate lines",
         "in a context file",
         "edit site has escapes",
         "tag moved",
@@ -838,5 +836,60 @@ fn readme_behaviour_changes_v1e1c() {
                 k.name
             );
         }
+    }
+}
+
+/// V1e1d.T31: the V1e-1d entry names the corrected comment, the comment
+/// shared by several tags and its limits.
+#[test]
+fn readme_behaviour_changes_v1e1d() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-1d).**")
+        .expect("V1e-1d entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n**").unwrap_or(entry.len())];
+    let entry = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "tag comment 1.0 corrected to 1.1, same digest",
+        "# 2.4.1, 2.5.0",
+        "not written: another image on this line is refused",
+        "write one tag per image in the comment",
+        "Only `$REG/busybox:1.36` works",
+        "skipped (no safe place for comment)",
+        "`followed-definition`",
+        "own registry path of . unknown",
+        "80 units",
+    ] {
+        assert!(entry.contains(phrase), "the V1e-1d entry lacks {phrase:?}");
+    }
+}
+
+/// V1e-2a.T38: the README's "Behaviour changes (V1e-2a)" entry names the
+/// local reads and their limits, and no text still says a local `sources`
+/// path is not read.
+#[test]
+fn readme_behaviour_changes_v1e2a() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-2a).**")
+        .expect("V1e-2a entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n## ").unwrap_or(entry.len())];
+    for phrase in [
+        "`trusted-groups`",
+        "`origin`",
+        "`local copy <dir> uses",
+        "`templates/<name>/template.yml`",
+        "91 %",
+    ] {
+        assert!(entry.contains(phrase), "V1e-2a entry lacks {phrase}");
+    }
+    let all = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for stale in ["not read in this version", "comes with V1e-2"] {
+        assert!(!all.contains(stale), "README still says `{stale}`");
+    }
+    for limit in ["60 s", "1 GiB", "152 includes", "at least <n>"] {
+        assert!(all.contains(limit), "README lacks the limit {limit}");
     }
 }

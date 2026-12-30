@@ -625,70 +625,66 @@ fn t41a_own_tag_use_beside_anyway_pins_bumps() {
     fails.done();
 }
 
-/// T41a (M1, the L13 caveat): `[alpine:$A@<3.12>, python:$B@<3.12>]  #
-/// 3.12` with only `B` bumped to `3.13`: the line's comment cannot read
-/// both tags, so python's re-pin is refused; its row is `unresolved`
-/// naming the stale pin (exit 1, `--check` exit 1), nothing written.
-#[test]
-fn t41a_partial_bump_names_the_stale_pin() {
-    let text = format!(
-        "variables:\n  A: \"3.12\"\n  B: \"3.13\"\na:\n  services: [reg.example.com/alpine:$A{}, reg.example.com/python:$B{}]  # 3.12\n  script: [x]\n",
+/// `[alpine:$A, python:$B]` pinned at 3.12 and `python`, `A` 3.12 and `B`
+/// 3.13, `comment` ending the line.
+fn ab_line(python: &str, comment: &str) -> String {
+    format!(
+        "variables:\n  A: \"3.12\"\n  B: \"3.13\"\na:\n  services: [reg.example.com/alpine:$A{}, reg.example.com/python:$B{}]  # {comment}\n  script: [x]\n",
         at("alpine", "3.12"),
-        at("python", "3.12")
-    );
-    let stale = &dg("python", "3.12")[..19];
-    let mut fails = Fails::default();
-    for (mode, extra) in MODES {
-        let check = run(&[(CI, &text)], "", true, extra, &["--check"]);
-        fails.eq(&format!("{mode} --check rc"), check.out.code, 1, &check);
-        let r = run(&[(CI, &text)], "", true, extra, &[]);
-        fails.eq(&format!("{mode} rc"), r.out.code, 1, &r);
-        fails.eq(
-            &format!("{mode} bytes"),
-            own(&r)[CI].clone(),
-            text.clone(),
-            &r,
-        );
-        let python = r
-            .rows()
-            .into_iter()
-            .find(|row| row.contains(" unresolved ("));
-        let names = python.is_some_and(|row| row.contains(&format!("stale pin {stale}")));
-        fails.eq(&format!("{mode} row names the stale pin"), names, true, &r);
-    }
-    fails.done();
+        at("python", python)
+    )
 }
 
-/// T45a (final review 3 M1; D439), both modes, table on and off: the
-/// review's `$A/$B` shape. The line's one `# 3.12` cannot record python's
-/// new tag `3.13` beside alpine's `3.12`, so python's row names the cause
-/// and the remedy, not the generic `no safe place for comment`; exit 1,
-/// `--check` exit 1, nothing written; alpine keeps the generic skip.
+/// The exit code of `gitlab-ci <mode> <extra>` over `text` alone (no lane
+/// control, whose row would decide it) and the text after it; `table`:
+/// every A–C key on.
+fn alone(text: &str, table: bool, mode: &[&str], extra: &[&str]) -> (u8, String) {
+    let table = if table { support::ANYWAY_ALL } else { "" };
+    let config = format!("version = 1\n{table}");
+    let args = [&["gitlab-ci"], mode, extra].concat();
+    let (out, after) = support::run_pass_repo(&[(CI, text), (CONFIG, &config)], &args);
+    (out.code, after[CI].clone())
+}
+
+/// T41a (M1; D625): only `B` of the line pinned under one `# 3.12` is
+/// bumped to `3.13`: python is re-pinned and the comment names both tags,
+/// alpine's first; `--check` exits 1 before the run and 0 after it.
 #[test]
-fn t45a_shared_comment_row_names_tags_and_remedy() {
-    let text = format!(
-        "variables:\n  A: \"3.12\"\n  B: \"3.13\"\na:\n  services: [reg.example.com/alpine:$A{}, reg.example.com/python:$B{}]  # 3.12\n  script: [x]\n",
-        at("alpine", "3.12"),
-        at("python", "3.12")
-    );
-    let stale = &dg("python", "3.12")[..19];
-    let want = [
-        ".gitlab-ci.yml:5 service skipped (no safe place for comment)".to_string(),
-        format!(
-            ".gitlab-ci.yml:5 service unresolved (stale pin {stale} kept: one comment on this line for tags 3.12 and 3.13; put the images on separate lines)"
-        ),
+fn t41a_partial_bump_names_both_tags() {
+    let (text, want) = (ab_line("3.12", "3.12"), ab_line("3.13", "3.12, 3.13"));
+    for (mode, extra) in MODES {
+        let check = alone(&text, true, extra, &["--check"]);
+        assert_eq!(check, (1, text.clone()), "{mode} --check before");
+        let r = alone(&text, true, extra, &[]);
+        assert_eq!(r, (0, want.clone()), "{mode}");
+        let check = alone(&want, true, extra, &["--check"]);
+        assert_eq!(check, (0, want.clone()), "{mode} --check after");
+    }
+}
+
+/// T45a (final review 3 M1; D625 replaces D439's refusal), both modes,
+/// table on and off: on the review's `$A/$B` shape the rows are `ok` and
+/// `pinned`, none names the comment; `--check` exits 1 before the run and
+/// 0 after it.
+#[test]
+fn t45a_shared_comment_lists_both_tags() {
+    let (text, want) = (ab_line("3.12", "3.12"), ab_line("3.13", "3.12, 3.13"));
+    let rows = [
+        ".gitlab-ci.yml:5 service ok".to_string(),
+        ".gitlab-ci.yml:5 service pinned".to_string(),
     ];
     let mut fails = Fails::default();
     for (mode, extra) in MODES {
         for table in [true, false] {
             let what = format!("{mode} table {table}");
             let r = run(&[(CI, &text)], "", table, extra, &[]);
-            fails.eq(&format!("{what}: rows"), r.rows(), want.to_vec(), &r);
-            fails.eq(&format!("{what}: rc"), r.out.code, 1, &r);
+            fails.eq(&format!("{what}: rows"), r.rows(), rows.to_vec(), &r);
             let bytes = own(&r)[CI].clone();
-            fails.eq(&format!("{what}: bytes"), bytes, text.clone(), &r);
-            let check = run(&[(CI, &text)], "", table, extra, &["--check"]);
-            fails.eq(&format!("{what}: --check rc"), check.out.code, 1, &check);
+            fails.eq(&format!("{what}: bytes"), bytes, want.clone(), &r);
+            let codes = [&text, &want].map(|t| alone(t, table, extra, &["--check"]).0);
+            fails.eq(&format!("{what}: --check rcs"), codes, [1, 0], &r);
+            let rc = alone(&text, table, extra, &[]).0;
+            fails.eq(&format!("{what}: rc"), rc, 0, &r);
         }
     }
     fails.done();

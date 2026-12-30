@@ -7,13 +7,17 @@ use std::sync::Arc;
 use pin_core::files::{Globbed, ProjectFile, ProjectFiles};
 use pin_core::follow::External;
 use pin_core::origin::FileId;
-use pin_core::yaml::Doc;
+use pin_core::plugin::ImagePaths;
 
 use super::budget;
+use super::entries::{EntryUse, entry_uses};
 use super::include::config_doc;
-use super::value::{Value, file_value_checked, too_deep_msg};
+use super::occur::{Seg, alias_facts, reference_facts};
+use super::uses::{declared_images, file_targets};
+use super::value::{LineEnds, Scalar, Value, file_value_checked, too_deep_msg};
 
-/// One loaded file: its text, every document and the configuration document.
+/// One loaded file: its text, the configuration and what else later steps read
+/// from its tree (D629).
 #[derive(Debug)]
 pub(crate) struct FileModel {
     pub id: FileId,
@@ -23,9 +27,41 @@ pub(crate) struct FileModel {
     #[allow(dead_code)] // V1d: the run-time and claim paths read it
     pub in_run: bool,
     pub text: Arc<str>,
-    pub docs: Vec<Doc>,
     pub config_index: Option<usize>,
     pub config: Option<Value>,
+    pub facts: Facts,
+}
+
+/// A `!reference` tag of a file, at a path its readers may start at (D629).
+#[derive(Debug)]
+pub(crate) struct RefTag {
+    /// The offset of the tag in the file.
+    pub at: usize,
+    /// Where it is read, its job key blanked (`occur::open`), or an item of a
+    /// list where no use can be below it.
+    pub path: Vec<Seg<'static>>,
+    pub args: Rc<[String]>,
+}
+
+/// What later steps read from a file's YAML tree, taken while it is alive
+/// (D629).
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// [`file_targets`].
+    pub targets: Vec<(&'static str, bool, Rc<Scalar>)>,
+    /// [`declared_images`].
+    pub declared: Vec<usize>,
+    /// (document, its include entries) of the documents GitLab does not read
+    /// (D630): every one but the configuration.
+    /// Their `EntryUse::entry` addresses are stale once the file is read (the
+    /// maps are gone): never match them against another map.
+    pub others: Vec<(usize, Vec<EntryUse>)>,
+    /// [`alias_facts`].
+    pub alias_reads: Vec<(usize, usize)>,
+    /// [`reference_facts`]: also where an alias copies a tag to.
+    pub tags: Vec<RefTag>,
+    /// [`reference_facts`]: each tag once, at its own place.
+    pub own_tags: Vec<Rc<[String]>>,
 }
 
 /// Why a file did not load.
@@ -53,9 +89,12 @@ pub(crate) struct Loader<'f> {
     follow: bool,
     api_includes: bool,
     api_sources: bool,
-    /// What the path budget has left (D567): the files of one model share
-    /// [`pin_core::yaml::MAX_PATH_BYTES`], since each keeps its tree.
+    /// What the path budget has left (D567): the walks of one model's files
+    /// share [`pin_core::yaml::MAX_PATH_BYTES`] of key paths. It bounds the
+    /// parsing; each tree is dropped when its file is read (D629).
     paths: usize,
+    /// `image-paths`: which other values of a file are targets (V1c, D334).
+    image_paths: ImagePaths,
 }
 
 /// D573: a run file that crosses the project's shared path budget (D567),
@@ -86,7 +125,14 @@ impl<'f> Loader<'f> {
             api_includes: false,
             api_sources: false,
             paths: pin_core::yaml::MAX_PATH_BYTES,
+            image_paths: ImagePaths::default(),
         }
+    }
+
+    /// Sets `image-paths`; the default is none.
+    pub(crate) fn with_image_paths(mut self, image_paths: &ImagePaths) -> Self {
+        self.image_paths = image_paths.clone();
+        self
     }
 
     /// Sets `follow`, `api-includes` (D456) and `api-sources` (D483); the
@@ -113,6 +159,11 @@ impl<'f> Loader<'f> {
 
     pub(crate) fn api_sources(&self) -> bool {
         self.api_sources
+    }
+
+    /// Whether the follow phase left includes unread at its limit (D695).
+    pub(crate) fn limit_reached(&self) -> bool {
+        self.files.limit_reached()
     }
 
     /// The tail the follow phase stored for the last of `alts` (written in
@@ -219,15 +270,31 @@ impl<'f> Loader<'f> {
             }
         })?;
         let config_index = config_doc(&docs);
+        let ends = LineEnds::new(&text, &docs);
+        let value = |i| file_value_checked(file.id, &file.display, &text, &docs, i, &ends);
         // D549: a value nested past the cap through aliases is a parse error.
         let config = match config_index {
-            Some(i) => file_value_checked(file.id, &file.display, &text, &docs, i).map_err(
-                |(_, line)| match file.external {
-                    Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
-                    None => LoadError::Parse(too_deep_msg()),
-                },
-            )?,
+            Some(i) => value(i).map_err(|(_, line)| match file.external {
+                Some(_) => LoadError::Parse(crate::yaml_error(&text, Some(line))),
+                None => LoadError::Parse(too_deep_msg()),
+            })?,
             None => None,
+        };
+        let (id, display, paths) = (file.id, &file.display, &self.image_paths);
+        let others = (0..docs.len()).filter(|&i| Some(i) != config_index);
+        let (tags, own_tags) = reference_facts(&docs);
+        let facts = Facts {
+            targets: file_targets(id, display, &text, &docs, paths),
+            declared: declared_images(id, display, &text, &docs, paths),
+            others: others
+                .filter_map(|i| {
+                    let entries = entry_uses(&value(i).unwrap_or_else(|(v, _)| v)?);
+                    (!entries.is_empty()).then_some((i, entries))
+                })
+                .collect(),
+            alias_reads: alias_facts(&text, &docs),
+            tags,
+            own_tags,
         };
         Ok(Rc::new(FileModel {
             id: file.id,
@@ -235,9 +302,9 @@ impl<'f> Loader<'f> {
             display: file.display.clone(),
             in_run: file.in_run,
             text,
-            docs,
             config_index,
             config,
+            facts,
         }))
     }
 }
@@ -245,7 +312,124 @@ impl<'f> Loader<'f> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::merge::merge_pipeline;
+    use crate::pipeline::uses::{declared_images, file_targets};
+    use crate::pipeline::{Inputs, parity_shapes};
+    use crate::vars::Computed;
     use pin_core::files::{Followed, MemFiles};
+    use pin_core::yaml::Doc;
+
+    /// The tree of `m` parsed again, as `read` parsed it.
+    fn tree_of(m: &FileModel) -> Vec<Doc> {
+        let mut paths = pin_core::yaml::MAX_PATH_BYTES;
+        pin_core::yaml::tree_within(&m.text, &mut paths).expect("it parsed before")
+    }
+
+    /// `f` on every file the pipelines of each §G.1 shape load, with the
+    /// shape's `image-paths`.
+    fn parity_models(mut f: impl FnMut(&str, &FileModel, &ImagePaths)) {
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
+        let inputs = Inputs::new(computed);
+        for s in parity_shapes::shapes() {
+            let paths = ImagePaths::parse_all(s.image_paths.iter().copied()).expect("paths");
+            let models = s.read(|files| {
+                let mut l = Loader::new(files).with_image_paths(&paths);
+                for file in files.run_files() {
+                    let root = l.load(&file.rel).expect("a run file of a shape loads");
+                    merge_pipeline(&mut l, &root, &inputs.computed, inputs.no_match);
+                }
+                l.by_id.values().cloned().collect::<Vec<_>>()
+            });
+            // The followed shape reaches its followed file.
+            assert!(s.name != "followed" || models.iter().any(|m| m.id.is_external()));
+            models.iter().for_each(|m| f(s.name, m, &paths));
+        }
+    }
+
+    /// D629: the targets and declared images taken when a file is read are
+    /// what the walk of its tree finds.
+    #[test]
+    fn facts_targets_equal_the_walk() {
+        parity_models(|shape, m, paths| {
+            let docs = tree_of(m);
+            let (id, display, text) = (m.id, &m.display, &m.text);
+            let targets = file_targets(id, display, text, &docs, paths);
+            let declared = declared_images(id, display, text, &docs, paths);
+            assert_eq!(
+                format!("{:?}", (&m.facts.targets, &m.facts.declared)),
+                format!("{:?}", (&targets, &declared)),
+                "{shape} {display}"
+            );
+        });
+    }
+
+    /// D629: the alias reads taken when a file is read are what the walk of
+    /// its tree finds.
+    #[test]
+    fn alias_facts_equal_the_walk() {
+        parity_models(|shape, m, _| {
+            let walked = alias_facts(&m.text, &tree_of(m));
+            assert_eq!(m.facts.alias_reads, walked, "{shape} {}", m.display);
+        });
+    }
+
+    /// D629: the `!reference` tags taken when a file is read are what the walk
+    /// of its tree finds.
+    #[test]
+    fn reference_facts_equal_the_walk() {
+        parity_models(|shape, m, _| {
+            let walked = reference_facts(&tree_of(m));
+            assert_eq!(
+                format!("{:?}", (&m.facts.tags, &m.facts.own_tags)),
+                format!("{walked:?}"),
+                "{shape} {}",
+                m.display
+            );
+        });
+    }
+
+    /// V1e1d.T21b: aliases are followed for the `!reference` facts only in a
+    /// document that writes one; a tag reached through an alias is still found
+    /// at that place, and another tag is not one.
+    #[test]
+    fn reference_facts_skip_edges() {
+        use crate::pipeline::occur::Seg;
+        use crate::pipeline::value::steps;
+        let parse = |text: &str| pin_core::yaml::tree(text).expect("valid YAML");
+        // No `!reference`: no alias walk is entered, whatever else is tagged.
+        let docs = parse(".x: &x !other [.a, b]\nj: {image: *x}\n---\nk: &k {a: *x}\nl: *k\n");
+        steps::budget(0);
+        let (tags, own) = reference_facts(&docs);
+        steps::budget(usize::MAX);
+        assert!(tags.is_empty() && own.is_empty(), "{tags:?} {own:?}");
+        // The tag is written away from any use, which only an alias reaches:
+        // directly, through `<<:`, and in the document after one without a tag.
+        let used = [Seg::Key(""), Seg::Key("image")];
+        for text in [
+            ".x: &x !reference [.a, b]\nj: {image: *x}\n",
+            ".x: &x {image: !reference [.a, b]}\nj: {<<: *x}\n",
+            "j: {image: a}\n---\n.x: &x !reference [.a, b]\nk: {image: *x}\n",
+        ] {
+            let (tags, own) = reference_facts(&parse(text));
+            assert_eq!(own.len(), 1, "{text}");
+            assert!(tags.iter().any(|t| t.path == used), "{text}: {tags:?}");
+        }
+    }
+
+    /// V1e1d.T23a: what tells where a comment may stand is computed once per
+    /// file, not once per document: 2 000 documents cost a bounded number of
+    /// token probes each.
+    #[test]
+    fn many_documents_cost_linear_probes() {
+        use crate::pipeline::value::steps;
+        let n = 2_000;
+        let text = format!("a: {{image: b}}\n{}", "---\ncomponent: $A\n".repeat(n));
+        let files = MemFiles::new().run("a.yml", &text);
+        steps::probes(8 * n);
+        let m = Loader::new(&files).load("a.yml").expect("it loads");
+        steps::probes(usize::MAX);
+        assert_eq!(m.facts.others.len(), n);
+    }
 
     #[test]
     fn load_memoises() {

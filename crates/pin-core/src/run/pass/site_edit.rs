@@ -5,19 +5,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::edit::Splice;
+use crate::edit::{Splice, tag_token};
 use crate::origin::{FileId, Plan, Project, Site};
 use crate::plugin::ProjectFiles;
 use crate::report::{ReasonClass, Skip, Status};
 
-use super::{GroupPlan, Merged, Routed, line_end, route};
+use super::line_record::{Unit, record};
+use super::{GroupPlan, Merged, Routed, line_end, route, stale};
 
-/// Step 6 for a site group (§F.6, C3; D417, D78): the splices of its one
-/// site (the pin, then the comment) or why it is not written. A writing
+/// The pin of a site group and the tag its line's comment gets.
+type Pin = ((FileId, Splice), String);
+
+/// Step 6 for a site group (§F.6, C3; D417, D78): the pin of its one site
+/// and its tag (`route::per_line` writes the line's comment, [`comment`]) or
+/// why it is not written. A writing
 /// plan must append one digest to the representative's value; the pin is
 /// that digest at the end of the use's own scalar (`Use::splice_end`,
 /// never `Composed::splice`, which writes the tail leaf: a definition).
-/// A plan that writes nothing passes through with no splice. D432
+/// A plan that writes nothing passes through (`None`). D432
 /// (security review 3 L1): on a `foreign` line (a per-file target's,
 /// `pass::foreign_lines`) the line comment is that target's, so the site
 /// is refused (`skipped (no safe place for comment)`; D418: no pin
@@ -28,9 +33,9 @@ pub(crate) fn route<T>(
     plan: &Plan,
     files: &dyn ProjectFiles,
     foreign: &BTreeSet<(FileId, usize)>,
-) -> Result<Vec<(FileId, Splice)>, Skip> {
+) -> Result<Option<Pin>, Skip> {
     if !matches!(plan.status, Status::Pinned | Status::Updated) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let rep = gp.rep.map(|i| &project.uses[i]);
     let len = rep
@@ -54,24 +59,35 @@ pub(crate) fn route<T>(
         return Err(Skip::new(ReasonClass::Policy, route::ESCAPES));
     }
     let pin = u.splice_end(text, digest);
-    let mut out = vec![pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?];
-    out.extend(comment(&u.at, text, tag)?.map(|c| (u.at.file, c)));
-    Ok(out)
+    let pin = pin.map_err(|e| Skip::new(ReasonClass::Policy, e))?;
+    Ok(Some((pin, tag.clone())))
 }
 
 /// The row of a site group whose comment has no safe place (D418).
 pub(crate) const NO_COMMENT: &str = "no safe place for comment";
 
+/// The row of a re-pin whose line has one tag for several images, one of
+/// which may have another (D625), with the remedy (D636).
+pub(crate) const ONE_TAG: &str =
+    "no safe place for comment; write one tag per image in the comment";
+
+/// Whether the line of `site`'s token can hold its comment: it may follow
+/// the token, which lies on one line.
+pub(crate) fn has_place(site: &Site, text: &str) -> bool {
+    let token = text.get(site.span.clone());
+    site.comment_ok && token.is_some_and(|token| !token.contains(['\n', '\r']))
+}
+
 /// The site group's `  # <tag>` on the line of its scalar (§F.6; D418,
-/// VD70, L12): after the token, the rest of the line holds no `#` → the
-/// comment goes at the end of the line's content (after a flow `]`); it
-/// is exactly `# <tag>` → `None` (kept). Anything else, `!comment_ok`, a
-/// token spanning lines or a tag outside the tag grammar (D78) → `skipped
-/// (no safe place for comment)`, and the site's pin is dropped with it.
+/// VD70, L12), `tag` one tag or the line's list of them (D626): after the
+/// token, the rest of the line holds no `#` → the comment goes at the end
+/// of the line's content (after a flow `]`); it is exactly `# <tag>` →
+/// `None` (kept). Anything else, no [`has_place`] or a tag outside the tag
+/// grammar (D78) → `skipped (no safe place for comment)`, and the site's
+/// pin is dropped with it.
 pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splice>, Skip> {
     let refuse = || Skip::new(ReasonClass::Policy, NO_COMMENT);
-    let token = text.get(site.span.clone()).ok_or_else(refuse)?;
-    if !site.comment_ok || !tag_token(tag) || token.contains(['\n', '\r']) {
+    if !has_place(site, text) || !tag.split(", ").all(tag_token) {
         return Err(refuse());
     }
     let rest = &text[site.span.end..];
@@ -84,16 +100,6 @@ pub(crate) fn comment(site: &Site, text: &str, tag: &str) -> Result<Option<Splic
         true if rest.trim_start_matches([' ', '\t']) == format!("# {tag}") => Ok(None),
         true => Err(refuse()),
     }
-}
-
-/// The tag grammar `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` (`oci/chart.rs`
-/// `tag_ok`, which the `oci` feature gates).
-pub(super) fn tag_token(s: &str) -> bool {
-    let mut b = s.bytes();
-    s.len() <= 128
-        && b.next()
-            .is_some_and(|f| f.is_ascii_alphanumeric() || f == b'_')
-        && b.all(|x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'-'))
 }
 
 /// `@sha256:<64 lowercase hex>`, the only text a site pin writes (D78).
@@ -155,27 +161,60 @@ fn line_units(m: &mut Merged, groups: &[GroupPlan]) {
         }
     }
     for members in lines.into_values() {
-        let rows = members.iter().map(|&i| &m.routed[i]);
-        let refused = |r: &Routed| r.splices.is_empty().then(|| r.row.clone()).flatten();
-        let first = rows
-            .clone()
-            .find_map(|r| Some((refused(r)?, r.plan.status)));
-        let writes = rows.clone().any(|r| !r.splices.is_empty());
-        let Some((why, status)) = first.filter(|_| writes) else {
+        together(m, &members, |_| None);
+    }
+}
+
+/// D627: the groups of one unit (`route::edits`: their tags share a line's
+/// planned comment) are written together or not at all, re-pins too: when
+/// one lost its splices since, the others drop as [`line_units`] drops the
+/// site groups of a line, a held digest named as stale (D438).
+pub(crate) fn whole<T>(m: &mut Merged, project: &Project<T>, groups: &[GroupPlan], units: &[Unit]) {
+    let routed = m.routed.iter().enumerate();
+    let at: BTreeMap<usize, usize> = routed.map(|(i, r)| (r.group, i)).collect();
+    let held = |r: &Routed| {
+        let rep = groups[r.group].rep?;
+        stale::held(&project.uses[rep], &r.plan)
+    };
+    for unit in units {
+        let members: Vec<usize> = unit.iter().filter_map(|g| at.get(g).copied()).collect();
+        together(m, &members, held);
+    }
+}
+
+/// `members` (indexes into `m.routed`) write together: when one was refused
+/// or dropped, the others that write are dropped with its status and a row
+/// naming it (N2, D496), or as `stale pin … kept` where `held` gives the
+/// digest the plan replaces. Of several the first counts that did not
+/// itself drop with another.
+fn together(m: &mut Merged, members: &[usize], held: impl Fn(&Routed) -> Option<String>) {
+    let rows = members.iter().map(|&i| &m.routed[i]);
+    let refused = |r: &Routed| r.splices.is_empty().then(|| r.row.clone()).flatten();
+    let mut lost = (rows.clone()).filter_map(|r| Some((refused(r)?, r.plan.status)));
+    let own = lost.clone().find(|(why, _)| !why.text.contains(UNIT));
+    let first = own.or_else(|| lost.next());
+    let writes = rows.clone().any(|r| !r.splices.is_empty());
+    let Some((why, status)) = first.filter(|_| writes) else {
+        return;
+    };
+    // D496 (N2): a member that writes says why it is not written; a
+    // refused one keeps its own row and status.
+    let row = Skip::new(why.class, format!("{UNIT} ({})", why.text));
+    let plan = Plan {
+        reason: Some(row.clone()),
+        ..Plan::new(status)
+    };
+    for &i in members {
+        let r = &mut m.routed[i];
+        if r.splices.is_empty() {
             continue;
-        };
-        // D496 (N2): a member that writes says why it is not written; a
-        // refused one keeps its own row and status.
-        let row = Skip::new(why.class, format!("{UNIT} ({})", why.text));
-        let plan = Plan {
-            reason: Some(row.clone()),
-            ..Plan::new(status)
-        };
-        for i in members {
-            let r = &mut m.routed[i];
-            if !r.splices.is_empty() {
-                refuse(r, plan.clone(), row.clone());
+        }
+        match held(r) {
+            Some(held) => {
+                let why = stale::stale_pin(&held, &row.text);
+                refuse(r, Plan::unresolved(why.clone()), why);
             }
+            None => refuse(r, plan.clone(), row.clone()),
         }
     }
 }
@@ -195,10 +234,11 @@ fn refuse(r: &mut Routed, plan: Plan, why: Skip) {
 
 /// A splice of site group `gp` in file `f` is its own (D417, D418): an
 /// insertion of its digest pin at its representative's `splice_end`
-/// offset (D436, security review 3 N2: nowhere else in the token), or of
-/// its `  # <tag>` after the token on its line
-/// (`comment` puts it at the end of the line's content; T26f: no line
-/// break in the file text between the token and the comment).
+/// offset (D436, security review 3 N2: nowhere else in the token), or the
+/// tags of its line's comment ([`own_tags`]) after the token on its line:
+/// inserted as `  # <tags>` (`comment` puts it at the end of the line's
+/// content), or in place of exactly the record there (D628). T26f: no line
+/// break in the file text between the token and the comment.
 fn own_splice<T>(
     project: &Project<T>,
     gp: &GroupPlan,
@@ -207,23 +247,38 @@ fn own_splice<T>(
     files: &dyn ProjectFiles,
 ) -> bool {
     let site = &gp.group.site;
-    let tag = gp.tag.as_deref().map(|t| format!("  # {t}"));
-    let text = files.file(f).and_then(|x| x.text.as_deref().ok());
+    let Some(text) = files.file(f).and_then(|x| x.text.as_deref().ok()) else {
+        return false;
+    };
     let rep = gp.rep.map(|i| &project.uses[i]);
-    let end = || {
-        rep.zip(text)
-            .and_then(|(u, t)| u.splice_end(t, &s.text).ok())
-    };
+    let end = || rep.and_then(|u| u.splice_end(text, &s.text).ok());
     let pin = || digest_pin(&s.text) && end().is_some_and(|(_, e)| e.start == s.start);
-    let comment = || {
-        s.start >= site.span.end
-            && tag.as_deref() == Some(&s.text[..])
-            && on_line(project, site, s.start)
-            && text
-                .and_then(|t| t.get(site.span.end..s.start))
-                .is_some_and(|gap| !gap.contains(['\n', '\r']))
+    // For the one comment of a line only: a scan per pin is not linear (R6).
+    let rest = || {
+        let rest = text.get(site.span.end..).unwrap_or_default();
+        rest.split(['\n', '\r']).next().unwrap_or_default()
     };
-    f == site.file && s.start == s.end && (pin() || comment())
+    let on = |at: usize| {
+        (site.span.end..=site.span.end + rest().len()).contains(&at) && on_line(project, site, at)
+    };
+    let inserted = || s.text.strip_prefix("  # ").is_some_and(|t| own_tags(gp, t));
+    let replaced = || {
+        let body = record(rest()).map(|r| r.body);
+        let own = body.map(|b| site.span.end + b.start..site.span.end + b.end);
+        own == Some(s.start..s.end) && own_tags(gp, &s.text)
+    };
+    f == site.file
+        && match s.start == s.end {
+            true => pin() || on(s.start) && inserted(),
+            false => on(s.start) && replaced(),
+        }
+}
+
+/// `tags`, a line comment as this run writes it, holds tag tokens only
+/// (D78), the site group's own among them (D628).
+fn own_tags(gp: &GroupPlan, tags: &str) -> bool {
+    let own = |t: &str| gp.tag.as_deref() == Some(t);
+    tags.split(", ").all(tag_token) && tags.split(", ").any(own)
 }
 
 /// Offset `at` past `site` is still on its line as far as the model sees:
@@ -342,6 +397,24 @@ pub(super) mod tests {
     /// The composed text of the site group's representative.
     fn composed(p: &Project<FakeTarget>) -> String {
         p.uses[0].value.as_ref().unwrap().text()
+    }
+
+    /// What step 6 writes for a site group alone on its line: its pin,
+    /// then its comment, or neither.
+    fn route(
+        p: &Project<FakeTarget>,
+        gp: &GroupPlan,
+        plan: &Plan,
+        files: &MemFiles,
+        foreign: &BTreeSet<(FileId, usize)>,
+    ) -> Out {
+        let Some((pin, tag)) = super::route(p, gp, plan, files, foreign)? else {
+            return Ok(Vec::new());
+        };
+        let site = &gp.group.site;
+        let text = files.file(site.file).unwrap().text.as_deref().unwrap();
+        let comment = comment(site, text, &tag)?.map(|c| (site.file, c));
+        Ok([pin].into_iter().chain(comment).collect())
     }
 
     /// A T11 shape: `(file, definitions as (name, token), use token)`.
@@ -874,6 +947,115 @@ pub(super) mod tests {
         assert_changed(&guarded(&files, &p, &gp, vec![bad])[0]);
     }
 
+    /// The guard's verdict on site group 0 (tag `2.4.1`) of `svc:
+    /// [reg/api:$V, reg/worker:$W]<comment>` writing its pin and `edit`'s
+    /// splice, given the offset of the line's end and of its comment body.
+    fn guarded_list(comment: &str, edit: &dyn Fn(usize, usize) -> Splice) -> Vec<Routed> {
+        let line = format!("svc: [reg/api:$V, reg/worker:$W]{comment}\n");
+        let text = format!("variables:\n  V: \"2.4.1\"\n  W: \"3.0.0\"\n{line}b: 1  # 1.0\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let defs = [("V", "\"2.4.1\""), ("W", "\"3.0.0\"")];
+        let p = uses_model(&files, &defs, &["reg/api:$V", "reg/worker:$W"]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let end = end_of(&text, line.trim_end());
+        let body = text.find("# ").map_or(end, |at| at + 2);
+        let splices = vec![pin_at(end_of(&text, "reg/api:$V")), edit(end, body)];
+        guarded(&files, &p, &[gp], vec![writes(0, splices)])
+    }
+
+    /// D628: a site group may write its line's whole list, at the line's
+    /// end or in place of exactly the record there.
+    #[test]
+    fn anyway_guard_accepts_own_list() {
+        let list = "2.4.1, 3.0.0";
+        let insert = |end: usize, _: usize| Splice::insert(end, format!("  # {list}"));
+        let replace = |end: usize, body: usize| Splice::replace(body, end, list);
+        for out in [
+            guarded_list("", &insert),
+            guarded_list("  # 1.0", &replace),
+            guarded_list("  # 1.0, 3.0.0", &replace),
+        ] {
+            assert_eq!((out[0].splices.len(), &out[0].row), (2, &None));
+        }
+    }
+
+    /// D635 (security review 2 N2): the guard finds the record that `Lines`
+    /// finds after the line's last token, also past a string with a ` #`
+    /// between the group's own token and that one.
+    #[test]
+    fn anyway_guard_finds_the_record_past_a_string() {
+        let line = "svc: [reg/api:$V, {alias: \"y # z\", name: reg/worker:$W}] # 1.0";
+        let text = format!("variables:\n  V: \"2.4.1\"\n  W: \"3.0.0\"\n{line}\n");
+        let files = MemFiles::new().run("ci.yml", &text);
+        let defs = [("V", "\"2.4.1\""), ("W", "\"3.0.0\"")];
+        let p = uses_model(&files, &defs, &["reg/api:$V", "reg/worker:$W"]);
+        let gp = site_group_at(&p, 0, Some("2.4.1"));
+        let end = end_of(&text, line);
+        let guarded = |start: usize, gp: &GroupPlan| {
+            let list = Splice::replace(start, end, "2.4.1, 3.0.0");
+            let splices = vec![pin_at(end_of(&text, "reg/api:$V")), list];
+            guarded(
+                &files,
+                &p,
+                std::slice::from_ref(gp),
+                vec![writes(0, splices)],
+            )
+        };
+        let out = guarded(end - "1.0".len(), &gp);
+        assert_eq!((out[0].splices.len(), &out[0].row), (2, &None));
+        // The string's bytes are not the record.
+        let from = text.find("z\", name").expect("the string");
+        assert_changed(&guarded(from, &gp)[0]);
+    }
+
+    /// D628, D78: a list without the group's tag, or with an item that is
+    /// no tag token, is not its own.
+    #[test]
+    fn anyway_guard_refuses_list_without_own_tag() {
+        for list in [
+            "3.0.0, 4.0.0",
+            "3.0.0",
+            "2.4.1, a b",
+            "2.4.1,",
+            "2.4.1, 3.0.0\nx: 1",
+            "",
+        ] {
+            let insert = |end: usize, _: usize| Splice::insert(end, format!("  # {list}"));
+            assert_changed(&guarded_list("", &insert)[0]);
+            let replace = |end: usize, body: usize| Splice::replace(body, end, list);
+            assert_changed(&guarded_list("  # 1.0, 3.0.0", &replace)[0]);
+        }
+    }
+
+    /// D628: nothing but the record's bytes is replaced: no part of it, no
+    /// `#`, no user text, no other line's comment.
+    #[test]
+    fn anyway_guard_refuses_replacing_other_bytes() {
+        let list = "2.4.1, 3.0.0";
+        let at = |from: isize, to: isize| {
+            move |end: usize, body: usize| {
+                Splice::replace(
+                    body.strict_add_signed(from),
+                    end.strict_add_signed(to),
+                    list,
+                )
+            }
+        };
+        let record = "  # 1.0, 3.0.0";
+        for out in [
+            guarded_list(record, &at(5, 0)),
+            guarded_list(record, &at(0, -2)),
+            guarded_list(record, &at(-2, 0)),
+            guarded_list(record, &at(-5, 0)),
+            guarded_list(record, &at(0, 1)),
+            guarded_list("  # keep me", &at(0, 0)),
+            guarded_list("  # keep, me too", &at(0, 0)),
+            guarded_list("", &|end, _| Splice::replace(end + 9, end + 12, list)),
+        ] {
+            assert_changed(&out[0]);
+        }
+    }
+
     /// S55's flow line (site groups 0, 1) and a block line (site group 2).
     const LINES: &str =
         "variables:\n  V: \"2.4.1\"\nsvc: [reg/api:$V, reg/worker:$V]\nb:\n  image: reg/app:$V\n";
@@ -954,6 +1136,77 @@ pub(super) mod tests {
         assert_eq!(out[0], dropped(0, Plan::skipped, &row));
         assert_eq!(out[1], routed[1]);
         assert_eq!(out[2], routed[2], "another line");
+    }
+
+    /// [`lines`] whose use 1 is a re-pin of `reg/worker:$V@<held>` writing
+    /// its new digest, in one unit with uses 0 and 2, first pins; what
+    /// [`whole`] leaves once the members of `lost` dropped for its reasons.
+    fn unit_after(lost: &[(usize, &Skip)]) -> Vec<Routed> {
+        let held = format!("reg/worker:$V@{}", fake_digest("held"));
+        let text = LINES.replace("reg/worker:$V", &held);
+        let files = MemFiles::new().run("ci.yml", &text);
+        let p = uses_model(
+            &files,
+            &[("V", "\"2.4.1\"")],
+            &["reg/api:$V", &held, "reg/app:$V"],
+        );
+        let first = [0, 2].map(|k| site_group_at(&p, k, Some("2.4.1")));
+        let repin = GroupPlan {
+            anyway: Vec::new(),
+            ..site_group_at(&p, 1, None)
+        };
+        let value = p.uses[1].value.as_ref().unwrap().text();
+        let digest = value.find("sha256:").unwrap()..value.len();
+        let edit = TextEdit {
+            range: digest,
+            with: fake_digest("new"),
+        };
+        let at = end_of(&text, &held);
+        let new = Splice::replace(at - 71, at, fake_digest("new"));
+        let pin = |k: usize, token: &str| writes(k, vec![pin_at(end_of(&text, token))]);
+        let mut routed = vec![
+            pin(0, "reg/api:$V"),
+            writes(1, vec![new]),
+            pin(2, "reg/app:$V"),
+        ];
+        routed[1].plan.edits = vec![edit];
+        for (k, why) in lost {
+            routed[*k] = dropped(*k, Plan::skipped, why);
+        }
+        let per_file = BTreeMap::new();
+        let mut m = Merged { routed, per_file };
+        let [a, b] = first;
+        whole(&mut m, &p, &[a, repin, b], &[Unit::from([0, 1, 2])]);
+        m.routed
+    }
+
+    /// D627: a re-pin that lost its splices takes the first pin of its unit
+    /// with it, with N2's text and its status; it keeps its own row.
+    #[test]
+    fn unit_covers_repins() {
+        let why = Skip::new(ReasonClass::Policy, "policy says no");
+        let out = unit_after(&[(1, &why)]);
+        assert_eq!(out[0], dropped(0, Plan::skipped, &unit_row(&why)));
+        assert_eq!(out[2], dropped(2, Plan::skipped, &unit_row(&why)));
+        assert_eq!(out[1], dropped(1, Plan::skipped, &why));
+    }
+
+    /// D627, D438: a re-pin dropped with its unit keeps a stale pin, and
+    /// its row says so. One already dropped by N2 is not the reason.
+    #[test]
+    fn unit_repin_names_the_stale_pin() {
+        let why = Skip::new(ReasonClass::Policy, "policy says no");
+        let row = |why: &Skip| {
+            let held = fake_digest("held");
+            Skip::new(
+                ReasonClass::Policy,
+                format!("stale pin {} kept: {}", &held[..19], unit_row(why).text),
+            )
+        };
+        let out = unit_after(&[(0, &why)]);
+        assert_eq!(out[1], dropped(1, Plan::unresolved, &row(&why)));
+        let out = unit_after(&[(0, &unit_row(&why)), (2, &why)]);
+        assert_eq!(out[1], dropped(1, Plan::unresolved, &row(&why)));
     }
 
     /// N2: a refused member keeps its own row and status, however many

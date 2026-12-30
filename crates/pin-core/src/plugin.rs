@@ -366,6 +366,8 @@ pub struct ProjectEnv {
     pub api_sources: bool,
     /// The effective `[plugins.gitlab-ci.sources]` entries (D482).
     pub sources: crate::follow::Sources,
+    /// The local copies of the run (D640, V1e-2a).
+    pub local: crate::follow::LocalCopies,
     /// The trusted group folders: P §6.1 conditions 1–4 and 6, each one
     /// `trusted-groups` lists, innermost first, with or without a file,
     /// also under `--config` (D529, T35d D606, T39a D609). V1e-2 may treat
@@ -394,6 +396,7 @@ impl Default for ProjectEnv {
             remote_reads: RemoteReads::default(),
             api_sources: false,
             sources: crate::follow::Sources::default(),
+            local: crate::follow::LocalCopies::default(),
             group_dirs: Vec::new(),
             unseen_include: false,
         }
@@ -447,7 +450,10 @@ pub trait Plugin: PluginMeta {
         None
     }
     /// The external includes to read (D506): `Scope::Run` walks the run
-    /// files' includes, `Scope::Followed(ids)` only those followed files.
+    /// files' includes, `Scope::Followed(ids)` only those followed files, of
+    /// each at least the first
+    /// [`MAX_WANTS_PER_FILE`](crate::follow::MAX_WANTS_PER_FILE) and one more
+    /// (D701).
     fn externals(
         &self,
         _files: &dyn ProjectFiles,
@@ -497,11 +503,19 @@ pub trait Plugin: PluginMeta {
         false
     }
     /// Whether `u`'s plan consumes the tag it records (D431, security
-    /// review 3 M1): only such a use leaves a tag in the line comment
-    /// [`recorded_on_line`](Plugin::recorded_on_line) reads, so only it
-    /// counts when the line's uses must agree on one tag.
+    /// review 3 M1): only such a use's pin is checked against its record
+    /// where the pass cannot write it (D437, D438).
     fn reads_record(&self, _u: &Use<Self::Target>, _p: &Self::Parsed) -> bool {
         true
+    }
+    /// Whether `token` (a use's token as written, quotes included) holds a
+    /// record in its line's comment (D623): it ends in a digest and its own
+    /// text names no literal tag. Told from the text alone, so the position
+    /// in a list of tags does not move when a variable is unresolved in one
+    /// run; every use that reads its record on the line and holds a digest
+    /// ([`reads_record`](Plugin::reads_record)) is one.
+    fn record_slot(&self, _token: &str) -> bool {
+        false
     }
     /// Whether `u` holds a pin and `recorded` is not the tag its value
     /// composes (D420's bump shape), told without a request (D437: only
@@ -511,8 +525,8 @@ pub trait Plugin: PluginMeta {
         false
     }
     /// The tag `p` composes, the one its record must name (an image's
-    /// effective tag); `None` when the plugin cannot tell. D439: the row
-    /// of a line comment shared by different tags names them.
+    /// effective tag); `None` when the plugin cannot tell. D625: a line's
+    /// comment keeps a word shared by its images only where it is this tag.
     fn composed_tag(&self, _p: &Self::Parsed) -> Option<String> {
         None
     }

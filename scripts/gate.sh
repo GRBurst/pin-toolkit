@@ -48,10 +48,16 @@ step "clippy (workspace, all features)" clippy \
   cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # pin-core feature matrix.
-for f in "" "oci" "gitlab" "yaml" "helm-repo" "oci,gitlab,test-support"; do
+for f in "" "oci" "gitlab" "yaml" "helm-repo" "local" "oci,gitlab,test-support"; do
   step "clippy pin-core [${f:-no features}]" "core-${f//,/-}" \
     cargo clippy --locked -p pin-core --no-default-features ${f:+--features "$f"} --all-targets -- -D warnings
 done
+
+# pin-core with only `local` also runs its tests (the reader without the plugins' features).
+INSTA_UPDATE=no cargo test --locked -p pin-core --no-default-features --features local \
+  > .tmp/gate-core-local-test.log 2>&1 || fail=1
+grep -E '^test result' .tmp/gate-core-local-test.log \
+  | awk '{p+=$4; f+=$6} END {print "tests pin-core [local] passed", p, "failed", f}'
 
 # pin-toolkit without plugins, and with each plugin alone.
 for f in "" helm gitlab-ci; do

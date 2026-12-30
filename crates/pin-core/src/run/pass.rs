@@ -33,6 +33,7 @@ mod dissolve;
 pub(crate) mod fake;
 mod follow;
 mod guard;
+mod line_record;
 mod merge;
 mod notes;
 mod post;
@@ -42,6 +43,8 @@ mod rows;
 mod site_edit;
 mod stale;
 mod unseen;
+
+use line_record::Lines;
 
 /// One plugin's pass over one project in one round (D392, D394).
 pub struct PassIn<'a> {
@@ -307,23 +310,30 @@ async fn over<'a, P: Plugin>(
     follow::unread_notes(p, ctx, i.env, &followed, &notes); // D563
     let scans = scans(p, ctx, &i, &project.claimed);
     let foreign = foreign_lines(p, &scans);
+    let lines = Lines::new(p, &project, i.files); // D624: before the run
     let ((per_file, reserved), plans) = both(
         per_file(p, ctx, scans, &sem),
         resolve(
-            p, ctx, &project, &states, &parsed, &groups, i.files, &foreign, &sem,
+            p, ctx, &project, &states, &parsed, &groups, i.files, &lines, &foreign, &sem,
         ),
     )
     .await;
-    let mut context = stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &sem).await;
-    let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &sem).await;
+    let mut context =
+        stale::context_rows(p, ctx, &project, &states, &parsed, i.files, &lines, &sem).await;
+    let failed = stale::failed(p, ctx, &mut project, &states, &env, i.files, &lines, &sem).await;
     context.extend(failed.context);
-    let routed = route::edits(&project, &groups, plans, i.files, &foreign);
+    let (routed, units) = route::edits(
+        p, &project, &parsed, &groups, plans, i.files, &lines, &foreign,
+    );
     let mut m = merge::merge(
         per_file, &reserved, routed, &groups, &project, &states, i.files,
     );
     merge::guard(&mut m, i.files);
     site_edit::guard(&mut m, &project, &groups, i.files); // step 7 (c)
+    let whole = |m: &mut Merged| site_edit::whole(m, &project, &groups, &units); // D627
+    whole(&mut m);
     let drop_pins = |m: &mut Merged, failed: &BTreeSet<usize>| {
+        whole(m);
         merge::def_pins(m, &project, &states, &groups, failed)
     };
     // L1 (checkpoint 2b): a group's members are its uses, not its leaves;
@@ -342,11 +352,10 @@ async fn over<'a, P: Plugin>(
 
 /// Step 5 for the groups (V §5.4 step 5, D389, D395): one `resolve_use` per
 /// group with a representative, under `sem` like the per-file targets
-/// (VD15); `(group index, the representative's plan)`, the tokens of one
-/// line comment settled ([`one_line_tag`]). A group with a share
-/// outcome has no representative and is not resolved (step 4a, resolving
-/// anyway, is V1d-3). On a `foreign` line ([`foreign_lines`]) the line
-/// comment is a per-file target's: no use records its tag there or
+/// (VD15); `(group index, the representative's plan)`. A group with a
+/// share outcome has no representative and is not resolved (step 4a,
+/// resolving anyway, is V1d-3). On a `foreign` line ([`foreign_lines`]) the
+/// line comment is a per-file target's: no use records its tag there or
 /// writes one (T26a, D427).
 #[allow(clippy::too_many_arguments)]
 async fn resolve<P: Plugin>(
@@ -357,6 +366,7 @@ async fn resolve<P: Plugin>(
     parsed: &[Option<P::Parsed>],
     groups: &[GroupPlan],
     files: &dyn ProjectFiles,
+    lines: &Lines<'_>,
     foreign: &BTreeSet<(FileId, usize)>,
     sem: &Semaphore,
 ) -> Vec<(usize, Plan)> {
@@ -373,32 +383,29 @@ async fn resolve<P: Plugin>(
                 .or(states[rep].decision.as_ref());
             let Some((x, d)) = parsed[rep].as_ref().zip(d) else {
                 let why = Skip::new(ReasonClass::Error, "internal: the use is not decided");
-                return ((g, Plan::unresolved(why)), None);
+                return (g, Plan::unresolved(why));
             };
             let on = p.recorded_on_line(x);
             let lent = on && on_foreign_line(u, files, foreign);
-            let (recorded, on_line) = match lent {
-                true => (None, None),
-                false => recorded_tag(u, files, on).unzip(),
+            let recorded = match lent {
+                true => None,
+                false => recorded_tag(u, files, on.then_some(lines)),
             };
-            // D431 (security review 3 M1): only a use that consumes the
-            // record leaves a tag in the line comment.
-            let reads = p.reads_record(u, x);
-            let on_line = on_line.flatten().zip(recorded).filter(|_| reads);
-            // D439: the composed tag, echoed only as one tag token (D78).
-            let composed = p.composed_tag(x).filter(|t| site_edit::tag_token(t));
-            let read = |plan: &Plan| {
-                let held = stale::replaced_pin(u, plan);
-                on_line.map(|(at, r)| (at, r, held, composed.clone()))
-            };
+            // D620, D637: a wrong comment is not corrected to a followed tag.
+            let differs = recorded.filter(|_| on).zip(p.composed_tag(x));
+            let differs = differs.filter(|(old, tag)| old != tag);
+            let withheld =
+                differs.is_some_and(|(_, tag)| guard::withheld_tag(ctx, project, u, &tag));
             let own = |mut plan: Plan| {
                 plan.comment = plan.comment.filter(|_| !lent);
-                plan
+                match withheld {
+                    true => stale::uncorrected(u, plan),
+                    false => plan,
+                }
             };
             let planned = own(p.resolve_use(ctx, u, x, d, recorded).await);
             if !crosses(project, &groups[g], &planned) {
-                let read = read(&planned);
-                return ((g, planned), read);
+                return (g, planned);
             }
             // Row 50 (VD13): the update is not offered; the current tag is
             // pinned, as without `--update`.
@@ -410,86 +417,10 @@ async fn resolve<P: Plugin>(
                 update,
                 ..d.clone()
             };
-            let plan = own(p.resolve_use(ctx, u, x, &d, recorded).await);
-            let read = read(&plan);
-            ((g, plan), read)
+            (g, own(p.resolve_use(ctx, u, x, &d, recorded).await))
         })
         .collect();
-    let (mut plans, on_line): (Vec<_>, Vec<_>) = join_all(futures).await.into_iter().unzip();
-    one_line_tag(&mut plans, &on_line);
-    plans
-}
-
-/// Where a use read its tag in the comment ending its line: the file and
-/// the comment's offset ([`recorded_tag`]).
-type LinePlace = (FileId, usize);
-
-/// A use's read of its line comment: where, the recorded tag, the held
-/// digest its plan replaces ([`stale::replaced_pin`]), and the tag it
-/// composes (`Plugin::composed_tag`, a tag token, D439).
-type LineRead<'f> = (LinePlace, &'f str, Option<String>, Option<String>);
-
-/// §L L13 (T24b): the tokens reading one line comment as their tag must
-/// leave it one tag, the comment a plan writes or else the recorded one;
-/// when they would not, each that decided is refused (`skipped (no safe
-/// place for comment)`), so nothing on the line is written. D431
-/// (security review 3 M1): a refused plan that replaces a held digest (a
-/// bump or a moved re-pin) leaves a pin its tag no longer serves, so its
-/// row is `unresolved (stale pin <digest> kept: no safe place for
-/// comment)` (exit 1), never a quiet skip. D439 (final review 3 M1):
-/// when the readers compose different tags, that row names them and the
-/// remedy ([`shared_comment`]).
-fn one_line_tag(plans: &mut [(usize, Plan)], on_line: &[Option<LineRead<'_>>]) {
-    type Line<'a> = (Vec<usize>, BTreeSet<String>, BTreeSet<Option<&'a str>>);
-    let mut lines: BTreeMap<LinePlace, Line<'_>> = BTreeMap::new();
-    for (k, read) in on_line.iter().enumerate() {
-        let Some((at, recorded, _, composed)) = read else {
-            continue;
-        };
-        let plan = &plans[k].1;
-        let writes = matches!(plan.status, Status::Pinned | Status::Updated);
-        let written = plan.comment.as_deref().filter(|_| writes);
-        let left = written.unwrap_or(recorded);
-        let (members, tags, composes) = lines.entry(*at).or_default();
-        members.push(k);
-        tags.insert(left.to_string());
-        composes.insert(composed.as_deref());
-    }
-    let shared = lines.into_values().filter(|(_, tags, _)| tags.len() > 1);
-    for (members, _, composes) in shared {
-        let why = shared_comment(&composes);
-        for k in members {
-            let plan = &mut plans[k].1;
-            let stale = on_line[k]
-                .as_ref()
-                .and_then(|(_, _, held, _)| held.as_deref());
-            match stale {
-                Some(held) if matches!(plan.status, Status::Pinned | Status::Updated) => {
-                    *plan = Plan::unresolved(stale::stale_pin(held, &why));
-                }
-                _ if matches!(plan.status, Status::Ok | Status::Pinned | Status::Updated) => {
-                    *plan = Plan::skipped(Skip::new(ReasonClass::Policy, site_edit::NO_COMMENT));
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// D439 (final review 3 M1): why a stale pin on a shared line comment is
-/// kept. When the line's readers compose different tags, each known (a tag
-/// token, D78), the row names them and the remedy: `one comment on this
-/// line for tags 3.12 and 3.13; put the images on separate lines`; else
-/// the generic `no safe place for comment`. Nothing else is echoed.
-fn shared_comment(composes: &BTreeSet<Option<&str>>) -> String {
-    let tags: Option<Vec<&str>> = composes.iter().copied().collect();
-    match tags.as_deref() {
-        Some([init @ .., last]) if !init.is_empty() => format!(
-            "one comment on this line for tags {} and {last}; put the images on separate lines",
-            init.join(", ")
-        ),
-        _ => site_edit::NO_COMMENT.to_string(),
-    }
+    join_all(futures).await
 }
 
 /// Whether `plan` is an update whose tag range crosses parts of the value
@@ -509,22 +440,22 @@ fn crosses<T>(project: &Project<T>, g: &GroupPlan, plan: &Plan) -> bool {
 /// comment after its scalar (the pinned definition's, or the use's own
 /// token). A computed or missing tail records none; neither does a flow
 /// include, whose comment follows `}` and not the token (§J). `on_line`
-/// (the plugin's `recorded_on_line`; S62, D420) reads the comment ending
-/// the line also past more flow content, and says where it lies.
+/// (when the plugin's `recorded_on_line`; S62, D420) reads the comment
+/// ending the line also past more flow content, a list by the token's
+/// position (D624).
 fn recorded_tag<'f, T>(
     u: &Use<T>,
     files: &'f dyn ProjectFiles,
-    on_line: bool,
-) -> Option<(&'f str, Option<LinePlace>)> {
+    on_line: Option<&Lines<'f>>,
+) -> Option<&'f str> {
     let Leaf::Literal { at, .. } = u.value.as_ref().ok()?.tail()? else {
         return None;
     };
-    let text = files.file(at.file)?.text.as_deref().ok()?;
-    if !on_line {
-        return at.recorded_tag(text).map(|tag| (tag, None));
+    if let Some(lines) = on_line {
+        return lines.recorded(at);
     }
-    let r = at.line_tag(text)?;
-    Some((&text[r.clone()], Some((at.file, r.start))))
+    let text = files.file(at.file)?.text.as_deref().ok()?;
+    at.recorded_tag(text)
 }
 
 /// H1 (T26a, D427): whether the line ending `u`'s tail token holds a
@@ -769,20 +700,6 @@ pub(crate) mod steps {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// D439: the shared-comment reason names every composed tag, sorted;
-    /// one unknown or a single tag keeps the generic text.
-    #[test]
-    fn shared_comment_names_composed_tags() {
-        let of = |t: &[Option<&'static str>]| shared_comment(&t.iter().copied().collect());
-        let fix = "; put the images on separate lines";
-        let two = format!("one comment on this line for tags 3.12 and 3.13{fix}");
-        assert_eq!(of(&[Some("3.13"), Some("3.12")]), two);
-        let three = format!("one comment on this line for tags 1, 2 and 3{fix}");
-        assert_eq!(of(&[Some("3"), Some("1"), Some("2")]), three);
-        assert_eq!(of(&[Some("3.12"), None]), site_edit::NO_COMMENT);
-        assert_eq!(of(&[Some("3.12")]), site_edit::NO_COMMENT);
-    }
 
     /// Guard (T26 F5, T30 M2): each cause has its own text, and both name
     /// the setting that raises the limit.
@@ -1368,6 +1285,7 @@ mod driver {
             &parsed,
             &[gp],
             &files,
+            &Lines::new(&spy, &project, &files),
             &BTreeSet::new(),
             &sem,
         )
@@ -1603,9 +1521,45 @@ mod driver {
         assert_eq!(fake.asked.lock().unwrap()[0].1.as_deref(), Some("v1"));
     }
 
+    /// `ci.yml` with `s: [a:$A@<d>, b:$B@<d>]  # 1, 2`, and its model.
+    fn two_slots() -> (MemFiles, Project<FakeTarget>) {
+        let tokens = ["A", "B"].map(|v| format!("{}:${v}@{}", v.to_lowercase(), fake_digest(v)));
+        let text = format!("j:\n  s: [{}]  # 1, 2\n", tokens.join(", "));
+        let files = MemFiles::new().run("ci.yml", &text);
+        let mut m = Model::over(&files);
+        for token in &tokens {
+            let mut at = m.site("ci.yml", token);
+            at.comment_ok = true; // as GitLab's `services: [...]` line
+            let lit = m.lit(&at);
+            m.use_ok("image", at, "j", vec![lit]);
+        }
+        let project = m.build();
+        (files, project)
+    }
+
+    /// D624: each use is resolved with the tag at its slot's place in the
+    /// list; a list nothing writes to keeps its rows `ok`.
+    #[tokio::test]
+    async fn resolve_asks_with_the_slot_tag() {
+        let (files, project) = two_slots();
+        let fake = FakeModel {
+            on_line: true,
+            ..FakeModel::new(vec![project])
+        };
+        let out = run(&fake, &files, 1).await.expect("a pass");
+        let asked = fake.asked.lock().unwrap().clone();
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|(u, tag, _)| (*u, tag.as_deref()))
+            .collect();
+        assert_eq!(asked, [(0, Some("1")), (1, Some("2"))]);
+        let status: Vec<Status> = rows(&out, 0).iter().map(|r| r.finding.status).collect();
+        assert_eq!(status, [Status::Ok, Status::Ok]);
+    }
+
     /// The recorded tag of use `n` of `text`'s only model `p`.
     fn recorded(files: &MemFiles, p: &Project<FakeTarget>, n: usize) -> Option<String> {
-        recorded_tag(&p.uses[n], files, false).map(|(tag, _)| tag.to_string())
+        recorded_tag(&p.uses[n], files, None).map(str::to_string)
     }
 
     /// Guard: a literal tail at the use's own site reads the use's comment.

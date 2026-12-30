@@ -38,11 +38,11 @@ use merge::{Shadowed, merge_pipeline};
 use occur::{Child, Scan};
 use roots::{edges, primary_roots};
 use structure::{
-    KEYWORDS, apply_default, children, extend_all, first_broken, forwards_variables, jobs,
+    KEYWORDS, apply_default, child_paths, extend_all, first_broken, forwards_variables, jobs,
     resolve_reached, trigger_paths, trigger_project,
 };
-use uses::{declared_images, file_targets, job_targets};
-use value::{Map, Scalar, Value, file_value};
+use uses::job_targets;
+use value::{Map, Scalar, Value};
 
 /// The repository's CI file (V §6.1).
 const MAIN: &str = ".gitlab-ci.yml";
@@ -229,12 +229,13 @@ struct Started {
 
 /// The children the trigger jobs of `built` start: every local `include:` path
 /// is composed in the job's scope (L3) and kept when that file exists (L4).
+/// Each child is kept once, in the order found (D703).
 /// The names forwarded to a child are the names of the trigger job's scope (its
 /// inherited globals and its own variables), when the job forwards them.
 /// The scopes are built over a throwaway `Defs`, so `uses_of` keeps its ids.
 fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> Started {
     let mut out = Started::default();
-    if children(&built.cfg).is_empty() {
+    if child_paths(&built.cfg).next().is_none() {
         return out;
     }
     let (mut defs, mut lists) = (Defs::default(), ListMemo::default());
@@ -243,17 +244,24 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
         display: &|_| String::new(),
     };
     let global = global_bindings(&built.cfg, &mut defs, &ctx);
+    let mut found = HashSet::new();
     for (name, job) in jobs(&built.cfg) {
-        let paths = trigger_paths(job);
-        if paths.is_empty() {
+        let mut paths = trigger_paths(job).peekable();
+        if paths.peek().is_none() {
             continue;
         }
         #[cfg(test)]
         value::steps::tick();
         let written = written_of(built, name);
         let scope = job_scope(name, written, job, &global, &mut defs, &ctx, &mut lists);
-        for path in paths {
-            let Child::Read(rel) = child_of_path(&path, &scope, &defs, computed, files) else {
+        // D703: an alias repeats a path for a few bytes; it names one child.
+        let mut seen = HashSet::new();
+        for path in paths.filter(|p| seen.insert(Rc::as_ptr(p))) {
+            // Many jobs may share a list: a path is paid for by its length.
+            if !budget::spend(budget::copy_units(path.value.len())) {
+                return out;
+            }
+            let Child::Read(rel) = child_of_path(path, &scope, &defs, computed, files) else {
                 continue;
             };
             if forwards_variables(job) {
@@ -261,14 +269,16 @@ fn started_by(built: &Built, computed: &Computed, files: &dyn ProjectFiles) -> S
                 for var in scope.vars.keys() {
                     #[cfg(test)]
                     value::steps::tick();
-                    // M2 (T43): one unit per name a trigger job forwards.
-                    if !budget::spend(budget::key_units(0)) {
+                    // M2 (T43): a trigger job pays for each name it forwards.
+                    if !budget::spend(budget::key_units(var.len())) {
                         return out;
                     }
                     names.insert(var.clone());
                 }
             }
-            out.rels.push(rel);
+            if found.insert(rel.clone()) {
+                out.rels.push(rel);
+            }
         }
     }
     out
@@ -285,7 +295,7 @@ fn trigger_child(
     computed: &Computed,
     files: &dyn ProjectFiles,
 ) -> Child {
-    if let Some(path) = trigger_paths(job).first() {
+    if let Some(path) = trigger_paths(job).next() {
         return child_of_path(path, scope, defs, computed, files);
     }
     match trigger_project(job) {
@@ -352,8 +362,9 @@ pub fn evaluate(files: &dyn ProjectFiles, inputs: &Inputs) -> Evaluated {
 pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: usize) -> Evaluated {
     let _meter = budget::Meter::start(cap);
     let mut out = Evaluated::default();
-    let mut loader =
-        Loader::new(files).with_follow(inputs.follow, inputs.api_includes, inputs.api_sources);
+    let mut loader = Loader::new(files)
+        .with_follow(inputs.follow, inputs.api_includes, inputs.api_sources)
+        .with_image_paths(&inputs.image_paths);
     let walked: Vec<String> = files.run_files().iter().map(|f| f.rel.clone()).collect();
     let main = files.get(MAIN).map(|f| f.rel.clone());
     let g = edges(&mut loader, &walked, main.as_deref(), &inputs.computed);
@@ -537,28 +548,43 @@ pub(crate) fn evaluate_within(files: &dyn ProjectFiles, inputs: &Inputs, cap: us
     out
 }
 
-/// Spends the units of the use added last: its context, reason and parts,
-/// each by the text it copies (M2, T43).
-fn spend_last(project: &Project<Target>) {
-    let Some(u) = project.uses.last() else { return };
-    let (text, parts) = match &u.value {
-        Ok(c) => (0, &c.parts[..]),
+/// Adds a use, its reason cut as printed, and spends its units: what every use
+/// keeps (D638), its parts, the definitions a failed one read, and each text it
+/// copies: its context, its reason and the written value, which its target
+/// holds (M2, T43; D707).
+fn add_use(project: &mut Project<Target>, u: Use<Target>) {
+    let value = clipped(u.value);
+    let (reason, defs, parts) = match &value {
+        Ok(c) => (0, 0, &c.parts[..]),
         Err(f) => (
             f.reason.text.len(),
+            f.defs.len(),
             f.seen().map_or(&[][..], |c| &c.parts[..]),
         ),
     };
-    budget::spend(budget::copy_units(u.context.len() + text) + part_units(parts));
+    let texts = u.context.len() + reason + u.at.span.len();
+    budget::spend(budget::use_units(texts, defs) + part_units(parts));
+    project.uses.push(Use { value, ..u });
 }
 
-/// The units of a use's parts, each by the text it copies (M2, T43).
+/// The units of a use's parts, each by the text it copies (M2, T43), and of
+/// how many they are (D638).
 fn part_units(parts: &[Part]) -> usize {
-    let units = |p: &Part| match p {
-        Part::Literal { text, .. } => budget::copy_units(text.len()),
-        Part::Computed { value, .. } => budget::copy_units(value.len()),
-        Part::Var { parts, .. } => budget::copy_units(0) + part_units(parts),
-    };
-    parts.iter().map(units).sum()
+    /// The parts of `parts`, those within others too, and their units.
+    fn each(parts: &[Part]) -> (usize, usize) {
+        let one = |p: &Part| match p {
+            Part::Literal { text, .. } => (1, budget::part_units(text.len())),
+            Part::Computed { value, .. } => (1, budget::part_units(value.len())),
+            Part::Var { parts, .. } => {
+                let (n, units) = each(parts);
+                (1 + n, budget::part_units(0) + units)
+            }
+        };
+        let add = |a: (usize, usize), b: (usize, usize)| (a.0 + b.0, a.1 + b.1);
+        parts.iter().map(one).fold((0, 0), add)
+    }
+    let (n, units) = each(parts);
+    units + budget::many_parts_units(n)
 }
 
 /// The failure of every use once the budget is exceeded (M2, T43).
@@ -700,24 +726,31 @@ fn uses_of(
             Rc::new(scope)
         });
         for (target_kind, s) in job_targets(job) {
+            // An alias repeats a use for a few bytes (D703).
+            if budget::over() {
+                break;
+            }
             covered.insert((s.site.file, s.site.span.start));
-            project.uses.push(Use {
-                kind: target_kind,
-                at: s.site.clone(),
-                context: format!("job {name}"),
-                value: outcome(&s, scope, built, defs, &env),
-                explicit: false,
-                target: Target::Image,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind: target_kind,
+                    at: s.site.clone(),
+                    context: format!("job {name}"),
+                    value: outcome(&s, scope, built, defs, &env),
+                    explicit: false,
+                    target: Target::Image,
+                },
+            );
         }
     }
     let empty = Map::default();
     for m in &built.models {
         project
             .declared
-            .extend(declared_images(m, &inputs.image_paths));
-        for (target_kind, explicit, s) in file_targets(m, &inputs.image_paths) {
+            .extend(m.facts.declared.iter().map(|&start| (m.id, start)));
+        for (target_kind, explicit, s) in &m.facts.targets {
+            let (target_kind, explicit) = (*target_kind, *explicit);
             if budget::over() {
                 break;
             }
@@ -747,7 +780,7 @@ fn uses_of(
                     }
                     _ => &global_scope,
                 };
-                outcome(&s, scope, built, defs, &env)
+                outcome(s, scope, built, defs, &env)
             } else {
                 Err(unread(m, s.doc))
             };
@@ -756,15 +789,17 @@ fn uses_of(
             } else {
                 format!("document {}", s.doc + 1)
             };
-            project.uses.push(Use {
-                kind: target_kind,
-                at: s.site.clone(),
-                context,
-                value,
-                explicit,
-                target: Target::Image,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind: target_kind,
+                    at: s.site.clone(),
+                    context,
+                    value,
+                    explicit,
+                    target: Target::Image,
+                },
+            );
         }
     }
     entry_uses_of(built, inputs, defs, project);
@@ -789,18 +824,6 @@ fn unread(m: &FileModel, doc: usize) -> Failed {
     }
 }
 
-/// The documents of `m` with an entry value, each with why GitLab skips it (L2, T43).
-fn entry_docs(m: &FileModel) -> Vec<(Value, Option<Failed>)> {
-    let doc = |i| match m.config_index == Some(i) {
-        true => Some((m.config.clone()?, None)),
-        false => Some((
-            file_value(m.id, &m.display, &m.text, &m.docs, i)?,
-            Some(unread(m, i)),
-        )),
-    };
-    (0..m.docs.len()).filter_map(doc).collect()
-}
-
 /// The include-entry uses of the pipeline (rows 37-39, D332): composed in the
 /// include sink, ungated (D301: the external include that makes the pipeline
 /// incomplete is the use itself). Each entry gives one use: an anchored item
@@ -814,13 +837,23 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
     };
     let none = Scope::default();
     let mut seen: BTreeSet<[(FileId, usize); 2]> = BTreeSet::new();
-    for (cfg, unread) in built.models.iter().flat_map(|m| entry_docs(m)) {
-        for e in entry_uses(&cfg) {
-            let key = match &e {
+    for m in &built.models {
+        let config = m.config.as_ref().map(entry_uses).unwrap_or_default();
+        // The documents GitLab does not read, around the configuration's: in
+        // document order (L2, T43).
+        let others = &m.facts.others;
+        let split = others.partition_point(|(i, _)| Some(*i) < m.config_index);
+        let (before, after) = others.split_at(split);
+        let docs = (before.iter().map(|(i, es)| (Some(*i), es)))
+            .chain([(None, &config)])
+            .chain(after.iter().map(|(i, es)| (Some(*i), es)));
+        for (doc, e) in docs.flat_map(|(doc, es)| es.iter().map(move |e| (doc, e))) {
+            let key = match e {
                 EntryUse::Component { s, .. } => [(s.site.file, s.site.span.start); 2],
                 EntryUse::Project {
                     project: p,
                     reference: r,
+                    ..
                 } => [
                     (p.site.file, p.site.span.start),
                     (r.site.file, r.site.span.start),
@@ -838,6 +871,7 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
                 EntryUse::Project {
                     project: p,
                     reference: r,
+                    ..
                 } => {
                     let value = compose_pair(p, r, &none, defs, &env);
                     (
@@ -851,22 +885,26 @@ fn entry_uses_of(built: &Built, inputs: &Inputs, defs: &Defs, project: &mut Proj
             };
             let borrowed = match &e {
                 EntryUse::Component { s, .. } => s.aliased,
-                EntryUse::Project { project, reference } => project.aliased || reference.aliased,
+                EntryUse::Project {
+                    project, reference, ..
+                } => project.aliased || reference.aliased,
             };
             let target = if borrowed { Target::Borrowed } else { target };
-            let value = match &unread {
-                Some(failed) => Err(failed.clone()),
+            let value = match doc {
+                Some(i) => Err(unread(m, i)),
                 None => finish(value, [gate.as_ref(), None, None]),
             };
-            project.uses.push(Use {
-                kind,
-                at,
-                context: format!("key {}", e.top()),
-                value,
-                explicit: false,
-                target,
-            });
-            spend_last(project);
+            add_use(
+                project,
+                Use {
+                    kind,
+                    at,
+                    context: format!("key {}", e.top()),
+                    value,
+                    explicit: false,
+                    target,
+                },
+            );
         }
     }
 }
@@ -910,6 +948,10 @@ fn written_of<'a>(built: &'a Built, name: &str) -> Option<&'a Map> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/common/shapes.rs"]
+mod parity_shapes;
 
 #[cfg(test)]
 mod tests {
@@ -987,6 +1029,75 @@ mod tests {
         value::steps::budget(20 * 2 * n);
         let ev = evaluate(&files, &inputs);
         assert_eq!(ev.project.uses.iter().filter(|u| u.explicit).count(), n);
+    }
+
+    /// D704 (security review 3, N1): a text that aliases, `extends` or many
+    /// variables share is split into tokens once, not once per reader (an
+    /// included file of 763 KB took 5 minutes).
+    #[test]
+    fn shared_text_is_lexed_once() {
+        let (n, text) = (200, "f".repeat(16 << 10));
+        let per = |line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+        let rows = [
+            ("alias", format!("j: {{needs: [{}]}}\n", "*f,".repeat(n))),
+            (
+                "extends",
+                format!(
+                    ".t: {{note: *f}}\n{}",
+                    per(&|i| format!("j{i}: {{extends: .t}}\n"))
+                ),
+            ),
+            (
+                "own text",
+                format!(
+                    ".t: {{note: \"{text}\"}}\n{}",
+                    per(&|i| format!("j{i}: {{extends: .t}}\n"))
+                ),
+            ),
+            (
+                "variables",
+                format!("variables:\n{}", per(&|i| format!("  V{i}: *f\n"))),
+            ),
+        ];
+        let many = rows.iter().filter_map(|(what, rest)| {
+            value::steps::take_lexed();
+            evaluated(&format!(".f: &f \"{text}\"\n{rest}"));
+            let times = value::steps::take_lexed() / text.len();
+            (times > 10).then_some((*what, times))
+        });
+        assert_eq!(many.collect::<Vec<_>>(), []);
+    }
+
+    /// D704 (guard): only where the names are is kept; what a name reads is
+    /// found per reader. One long text is read by a job with its own `A`, by
+    /// one without, by one that inherits none, and as an image.
+    #[test]
+    fn shared_text_reads_per_scope_and_position() {
+        let text = format!(
+            "variables: {{A: g}}\n.f: &f \"r/{}:$A\"\nown: {{variables: {{A: j}}, script: [*f]}}\n\
+             global: {{script: [*f]}}\nnone: {{inherit: {{variables: false}}, script: [*f]}}\nuse: {{image: *f}}\n",
+            "f".repeat(1000)
+        );
+        let ev = evaluated(&text);
+        let reads = |line: usize| -> Vec<&str> {
+            let def = |o: &&pin_core::origin::Occurrence| {
+                ev.project.defs[o.def.0 as usize].at.line == line
+            };
+            ev.project
+                .occurrences
+                .iter()
+                .filter(def)
+                .map(|o| &*o.what)
+                .collect()
+        };
+        assert_eq!((reads(0), reads(2)), (vec!["script"], vec!["script"]));
+        let uses: Vec<_> = ev
+            .project
+            .uses
+            .iter()
+            .map(|u| (&*u.context, u.at.line))
+            .collect();
+        assert_eq!(uses, [("job use", 1)]);
     }
 
     #[test]
@@ -2190,8 +2301,8 @@ mod tests {
             .map(|i| format!("j{i}: {{variables: *t}}\n"))
             .collect();
         let files = MemFiles::new().run(MAIN, &format!(".t: &t {{{anchors}}}\n{aliases}"));
-        let m = Loader::new(&files).load(MAIN).expect("loads");
         value::steps::budget(4 * (n + n));
+        let m = Loader::new(&files).load(MAIN).expect("loads");
         let mut also = HashMap::new();
         occur::alias_reads(&m, &mut also);
         assert_eq!(also.len(), n);
@@ -2234,12 +2345,12 @@ mod tests {
             .map(|i| format!("j{i}: {{script: !reference [.t]}}\n"))
             .collect();
         let files = MemFiles::new().run(MAIN, &format!(".t: {{{map}}}\n{refs}"));
+        value::steps::budget(4 * (n + n));
         let m = Loader::new(&files).load(MAIN).expect("loads");
         let Some(Value::Map(config)) = &m.config else {
             panic!("no config")
         };
         let (cfg, _) = resolve_reached(config);
-        value::steps::budget(4 * (n + n));
         assert_eq!(occur::reference_reads(&cfg, &[m]).len(), n);
     }
 
@@ -2552,9 +2663,9 @@ mod tests {
         }
         text += &format!("b: {{script: *l{}}}\n", levels - 1);
         let files = MemFiles::new().run(MAIN, &text);
-        let m = Loader::new(&files).load(MAIN).expect("loads");
         let nodes = 3 * levels + 8;
         value::steps::budget(8 * nodes);
+        let m = Loader::new(&files).load(MAIN).expect("loads");
         let mut also = HashMap::new();
         occur::alias_reads(&m, &mut also);
         assert_eq!(also.len(), 1);
@@ -2674,5 +2785,176 @@ mod tests {
         let units = part_units(&on[0].parts);
         assert!(units > 0);
         assert_eq!(on_spent - off_spent, units);
+    }
+
+    /// V1e-1d T1 (PARITY): the pipelines, the uses and the units `evaluate`
+    /// spends on each §G.1 shape (`tests/common/shapes.rs`, as
+    /// `tests/model_parity.rs`), captured at V1e-1d's base; since then each use
+    /// spends `USE_UNITS` more (D638), and what it and the names of a text
+    /// copy, by their length (D704, D707).
+    #[test]
+    fn spend_table() {
+        let computed = Computed::new().with("CI_SERVER_FQDN", Ok("gitlab.example.com".into()));
+        let mut got = Vec::new();
+        for s in parity_shapes::shapes() {
+            let inputs = Inputs {
+                image_paths: ImagePaths::parse_all(s.image_paths.iter().copied()).expect("paths"),
+                ..Inputs::new(computed.clone())
+            };
+            let ev = s.read(|files| evaluate(files, &inputs));
+            got.push((
+                s.name,
+                ev.roots.len(),
+                ev.project.uses.len(),
+                budget::spent(),
+            ));
+        }
+        let want = [
+            // (shape, pipelines, uses, units)
+            ("spec_two_docs", 1, 2, 572),
+            ("two_pipelines", 2, 7, 1344),
+            ("unread_component", 1, 2, 426),
+            ("image_paths", 2, 2, 580),
+            ("alias_dag12", 1, 1, 2259),
+            ("alias_read", 1, 1, 451),
+            ("alias_entry", 1, 1, 370),
+            ("anchored_include", 1, 1, 599),
+            ("reference_positions", 1, 3, 1022),
+            ("reference_conditional", 1, 1, 761),
+            ("three_runs", 3, 6, 1702),
+            ("merge_9", 1, 2, 1064),
+            ("merge_8", 1, 2, 989),
+            ("followed", 1, 3, 831),
+        ];
+        assert_eq!(got, want);
+    }
+
+    /// D630: a document GitLab does not read is charged when its file is
+    /// read, once, not once per pipeline that includes the file.
+    #[test]
+    fn other_documents_charged_once() {
+        let n = 1_000;
+        let items = "a,".repeat(n);
+        let two = format!("a: {{script: [x]}}\n---\ncomponent: $X/tpl@1.0\nbig: [{items}]\n");
+        let spent = |roots: &[&str]| {
+            let lib = MemFiles::new().repo("two.yml", &two);
+            let files = (roots.iter()).fold(lib, |f, r| f.run(r, "include: two.yml\n"));
+            let ev = evaluate(&files, &Inputs::default());
+            // One use of the other document per pipeline.
+            assert_eq!(ev.roots.len(), roots.len());
+            assert_eq!(ev.project.uses.len(), roots.len());
+            budget::spent()
+        };
+        let (one, both) = (spent(&[MAIN]), spent(&[MAIN, "other.yml"]));
+        let doc = n * budget::node_units();
+        assert!(one >= doc, "charged: {one}");
+        assert!(both - one < doc, "once: {one} -> {both}");
+    }
+
+    /// D638: every pipeline pays what each of its uses keeps, whatever
+    /// document it is in: images and include entries of a document GitLab does
+    /// not read (which D630 charges once), and images of the configuration.
+    #[test]
+    fn uses_of_an_unread_document_are_charged_per_pipeline() {
+        let n = 100;
+        let spent = |two: &str, roots: usize| {
+            let lib = MemFiles::new().repo("two.yml", two);
+            let files = (0..roots).fold(lib, |f, r| {
+                f.run(&format!("r{r}.gitlab-ci.yml"), "include: two.yml\n")
+            });
+            let ev = evaluate(&files, &Inputs::default());
+            assert_eq!((ev.roots.len(), ev.over), (roots, false));
+            assert_eq!(ev.project.uses.len(), roots * n);
+            budget::spent()
+        };
+        let (images, entries) = ("$A,".repeat(n), "{component: $A},".repeat(n));
+        for two in [
+            format!("a: {{script: [x]}}\n---\nx: {{services: [{images}]}}\n"),
+            format!("a: {{script: [x]}}\n---\ninclude: [{entries}]\n"),
+            format!("x: {{script: [x], services: [{images}]}}\n"),
+        ] {
+            let more = spent(&two, 51) - spent(&two, 1);
+            assert!(
+                more >= 50 * n * budget::use_units(0, 0),
+                "{more}: {:.40}",
+                two
+            );
+            // In figures too: a charge of 0 passes the line above.
+            assert!(more >= 50 * n * 80, "{more}: {:.40}", two);
+        }
+    }
+
+    /// D638 (security review 2 N1): a use pays 10 units more for each part of
+    /// its value past the eighth, side by side or one in the other; up to eight,
+    /// as `$REG/app:$TAG` (five) and more names than that, cost what every part
+    /// costs: 2 units and its text (D707).
+    #[test]
+    fn parts_past_the_eighth_are_charged() {
+        let chain: String = (1..20).map(|k| format!("  C{k}: $C{}\n", k - 1)).collect();
+        let spent = |image: &str, parts: usize| {
+            let text = format!(
+                "variables:\n  A: a\n  R: r/x\n  C0: $A\n{chain}x:\n  script: [x]\n  image: {image}\n"
+            );
+            let ev = evaluated(&text);
+            let c = ev.project.uses[0].value.clone().expect("a value");
+            assert_eq!(count(&c.parts), parts, "{image}");
+            (budget::spent(), part_units(&c.parts))
+        };
+        fn count(parts: &[Part]) -> usize {
+            let within = |p: &Part| match p {
+                Part::Var { parts, .. } => count(parts),
+                _ => 0,
+            };
+            parts.iter().map(|p| 1 + within(p)).sum()
+        }
+        let (base, units) = spent("$R/app:$A", 5);
+        assert_eq!(units, 5 * 3);
+        // What a use pays for its context and its written text (D707).
+        let written = |image: &str| budget::copy_units("job x".len() + image.len());
+        let refs = |n: usize| "$A".repeat(n);
+        let table = [
+            (refs(4), 8, 8 * 3),
+            (refs(5), 10, 10 * 3 + 2 * 10),
+            (refs(20), 40, 40 * 3 + 32 * 10),
+            ("$C5".to_string(), 8, 8 * 3),
+            ("$C6".to_string(), 9, 9 * 3 + 10),
+            ("$C19".to_string(), 22, 22 * 3 + 14 * 10),
+        ];
+        for (image, parts, want) in table {
+            let (spent, units) = spent(&image, parts);
+            assert_eq!(units, want, "{image}");
+            let more = want + written(&image) - 5 * 3 - written("$R/app:$A");
+            assert_eq!(spent - base, more, "{image}: spent by the use");
+        }
+    }
+
+    /// D630: include-entry uses are in document order, an unread document
+    /// before the configuration included.
+    #[test]
+    fn guard_entry_uses_in_document_order() {
+        let text = "spec: {}\ncomponent: $X/a@1\n---\ninclude:\n  - component: $X/b@1\n";
+        let uses = evaluated(text).project.uses;
+        let at: Vec<_> = uses.iter().map(|u| (u.at.line, u.value.is_ok())).collect();
+        assert_eq!(at, [(1, false), (4, false)]);
+        assert_eq!(uses[0].context, "key component");
+    }
+
+    /// The keys of `.a` and of `j` (merge applied) in the two merge shapes:
+    /// 8 and 9 lie on both sides of T20's threshold.
+    #[test]
+    fn merge_shapes_have_8_and_9_keys() {
+        let keys = |shape: &str| {
+            let all = parity_shapes::shapes();
+            let s = all.iter().find(|s| s.name == shape).expect("the shape");
+            let m = s.read(|files| Loader::new(files).load(MAIN).expect("it loads"));
+            let Some(Value::Map(cfg)) = &m.config else {
+                panic!("a map");
+            };
+            [".a", "j"].map(|k| match cfg.get(k) {
+                Some(Value::Map(m)) => m.iter().count(),
+                other => panic!("{k}: {other:?}"),
+            })
+        };
+        assert_eq!((keys("merge_8"), keys("merge_9")), ([7, 8], [8, 9]));
     }
 }

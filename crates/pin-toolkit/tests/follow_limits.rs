@@ -14,14 +14,18 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pin_core::oci::manifest_digest;
 use pin_core::run::ResolverEnv;
+use pin_core::test_clock::{CpuBound, thread_cpu};
+use pin_core::yaml::take_parsed;
 use support::{Run, STUB_GITLAB, STUB_HOSTS, Scratch, assert_no_marker, group, run_group, write};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+/// Parser passes over one followed file.
+const PASSES: usize = 8;
 const PROJECT: &str = "teama/ci-lib";
 const FILES_API: &str = "/gitlab/projects/teama%2Fci-lib/repository/files/";
 /// The marker rides in a value no lookup sends.
@@ -354,8 +358,10 @@ async fn nested_10000_one_warning() {
     assert_no_marker(&run);
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     assert_eq!(seen.api.len(), 150, "{}", seen.api.len());
-    // The first 149 entries are read; 9 851 are not, the first is n00150.
-    assert_eq!(warnings(&run), [summary(9851, "teama/ci-lib:n00150.yml")]);
+    // The first 149 entries are read, the first that is not is n00150; no
+    // entry after the 152nd is counted (D701).
+    let told = summary(3, "teama/ci-lib:n00150.yml").replace("3 include", "at least 3 include");
+    assert_eq!(warnings(&run), [told]);
 }
 
 /// VD43, D462: one file named by several includes — twice in the run file
@@ -431,10 +437,9 @@ async fn in_flight_within_concurrency() {
     );
 }
 
-/// D461, D506: a chain of 150 nested 64 KiB files is 150 requests, each
-/// file once, no warning, and fast (each followed file is parsed once).
-#[tokio::test(flavor = "multi_thread")]
-async fn chain_of_150_large_files() {
+/// A chain of 150 nested 64 KiB files run through the lab: the run, its
+/// file names and the bytes of all bodies.
+async fn run_chain(name: &str) -> (Run, Vec<String>, usize) {
     let all: Vec<String> = (1..=150).map(|i| format!("c{i:03}.yml")).collect();
     let mut bodies = BTreeMap::new();
     for (i, n) in all.iter().enumerate() {
@@ -449,12 +454,22 @@ async fn chain_of_150_large_files() {
         bodies.insert(n.clone(), text);
     }
     assert!(bodies.values().all(|b| b.len() > 64 * 1024 - 100));
+    let bytes = bodies.values().map(String::len).sum();
     let ci = app(&project_includes(&all[..1]));
     let files = [(".gitlab-ci.yml", ci.as_str())];
-    let start = Instant::now();
-    let (run, _) = run_lab("chain", &files, &[], bodies, |_| 0, &argv(&[])).await;
+    let (run, _) = run_lab(name, &files, &[], bodies, |_| 0, &argv(&[])).await;
     assert_no_marker(&run);
-    let took = start.elapsed();
+    (run, all, bytes)
+}
+
+/// D461, D506: the chain is 150 requests, each file once, no warning, and each
+/// file is parsed a fixed number of times. The count is of the parser's
+/// characters on this thread (the run does not spawn), not a clock.
+#[tokio::test(flavor = "multi_thread")]
+async fn chain_of_150_large_files() {
+    take_parsed();
+    let (run, all, bytes) = run_chain("chain").await;
+    let parsed = take_parsed();
     assert_eq!(run.out.code, 0, "{}", run.out.stderr);
     let want: Vec<String> = all
         .iter()
@@ -462,9 +477,26 @@ async fn chain_of_150_large_files() {
         .collect();
     assert_eq!(run.files_api, want);
     assert_eq!(warnings(&run), Vec::<&str>::new());
-    // 5 s in release; a debug build parses ~10 times slower (≈ 45 ms per
-    // 64 KiB file, measured linear at 50, 100 and 150 files), and a
-    // re-walk of every file per round would take minutes either way.
-    let budget = if cfg!(debug_assertions) { 30 } else { 5 };
-    assert!(took < Duration::from_secs(budget), "{took:?}");
+    println!(
+        "CHAIN parsed {parsed} of {bytes}: {:.2}",
+        parsed as f64 / bytes as f64
+    );
+    assert!(parsed >= bytes, "{parsed} of {bytes}");
+    assert!(parsed <= PASSES * bytes, "{parsed} of {bytes}");
+}
+
+/// The chain's speed outside the parser too: 5 s of this thread's CPU.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "release"]
+async fn chain_of_150_large_files_cpu_time() {
+    let mut bound = CpuBound::new("chain of 150 files", 5.0);
+    while bound.again() {
+        let start = thread_cpu();
+        let (run, _, _) = run_chain("chain-cpu").await;
+        let secs = thread_cpu() - start;
+        println!("CHAIN {secs:.2} s CPU");
+        assert_eq!(run.out.code, 0, "{}", run.out.stderr);
+        bound.took(secs);
+    }
+    bound.check();
 }

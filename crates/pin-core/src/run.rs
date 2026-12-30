@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::diag::{Diagnostics, WarnClass};
 use crate::edit::{Splice, apply, coalesce_comments};
 use crate::files::Overlay;
-use crate::follow::{NotRead, overflow_summary};
+use crate::follow::{NotRead, include_line, overflow_summary};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
 #[cfg(feature = "helm-repo")]
@@ -44,6 +44,8 @@ use crate::report::{ErrorEntry, Notice, ReasonClass, Report, Row, Skip, Status, 
 use crate::secret::{Redacted, redact};
 
 mod pass;
+#[cfg(test)]
+pub(crate) use pass::steps;
 mod remote;
 pub(crate) use pass::plan;
 pub use pass::{PassIn, PassOut, Planned};
@@ -884,7 +886,8 @@ pub struct Ctx {
     helm: OnceCell<Result<HelmRepoClient, String>>,
     /// The run's diagnostics (D216, D447): the follow phase's warnings.
     diag: Option<Arc<Diagnostics>>,
-    /// The `(label, text)` pairs warned about (D447).
+    /// The `(label, text)` pairs warned about (D447); no label for a
+    /// checkout (D650).
     warned: Mutex<BTreeSet<(String, String)>>,
     /// The `(label, text)` pairs of unread-include notes (D563).
     noted: Mutex<BTreeSet<(String, String)>>,
@@ -900,6 +903,9 @@ pub struct Ctx {
     /// One read per `(host, project, ref as sent, file)` and run (§F.4).
     #[cfg_attr(not(feature = "gitlab"), allow(dead_code))] // no reads without GitLab
     files: Mutex<HashMap<FileKey, FileSlot>>,
+    /// The local copies read (D653).
+    #[cfg(feature = "local")]
+    local: remote::LocalReads,
 }
 
 /// Distinct `follow` warnings shown per pass (D505).
@@ -949,6 +955,8 @@ impl Ctx {
             in_pass: AtomicUsize::new(0),
             followed_sent: Mutex::default(),
             files: Mutex::default(),
+            #[cfg(feature = "local")]
+            local: remote::LocalReads::default(),
         }
     }
 
@@ -968,12 +976,17 @@ impl Ctx {
         let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
         let new = warned.insert((label.to_string(), text.to_string()));
         if new && self.in_pass.fetch_add(1, Ordering::Relaxed) < FOLLOW_WARNINGS {
-            diag.warn(
-                WarnClass::Follow,
-                None,
-                None,
-                format!("include {label} {text}"),
-            );
+            diag.warn(WarnClass::Follow, None, None, include_line(label, text));
+        }
+    }
+
+    /// One warning `text` per text and run, about a checkout that is not
+    /// read (D650, D648); nothing without a collector.
+    pub(crate) fn warn_local_once(&self, class: WarnClass, text: &str) {
+        let Some(diag) = &self.diag else { return };
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        if warned.insert((String::new(), text.to_string())) {
+            diag.warn(class, None, None, text);
         }
     }
 
@@ -983,7 +996,7 @@ impl Ctx {
         let Some(diag) = &self.diag else { return };
         let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
         if noted.insert((label.to_string(), text.to_string())) {
-            diag.note(None, None, format!("include {label} {text}"));
+            diag.note(None, None, include_line(label, text));
         }
     }
 

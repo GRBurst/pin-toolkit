@@ -25,6 +25,9 @@ pub mod run;
 pub(crate) mod secret;
 pub mod share;
 pub mod term;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_clock;
 #[cfg(all(feature = "test-support", feature = "yaml"))]
 #[doc(hidden)]
 pub mod test_support;

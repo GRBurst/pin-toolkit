@@ -15,7 +15,7 @@ use pin_core::plugin::{DynPlugin, Finding, KindSet};
 use pin_core::report::{Report, Row, Status};
 use pin_core::run::{Ctx, ResolverEnv, UpdatePolicy, now_unix};
 use pin_core::text::LineIndex;
-use pin_gitlab_ci::discover::{HelmVersion, PinTarget, discover};
+use pin_gitlab_ci::discover::{PinTarget, discover};
 use pin_gitlab_ci::{GitlabCi, KINDS};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -872,12 +872,8 @@ pub fn check_spans(o: &str, e1: &str, findings: &[Finding]) -> Result<(), String
             .collect();
         let version_span = match &targets[ti] {
             PinTarget::HelmOci {
-                version:
-                    Some(HelmVersion {
-                        span: Some((s, e)), ..
-                    }),
-                ..
-            } => Some(*s..*e),
+                version: Some(v), ..
+            } => v.span.map(|(s, e)| s..e),
             _ => None,
         };
         match others[..] {

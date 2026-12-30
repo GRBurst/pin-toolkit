@@ -8,16 +8,22 @@ use pin_core::yaml::{Node, PathSeg};
 
 #[cfg(test)]
 use super::value::steps;
-use super::value::{Scalar, Value};
+use super::value::{Map, Scalar, Value};
 use crate::discover::{is_component_path, is_include_mapping};
 
 /// A `$`-bearing include entry whose string the pipeline may have to expand.
 #[derive(Debug)]
 pub(crate) enum EntryUse {
-    /// A `component:` scalar; `top` is `"component"` (root, C3) or `"include"` (C3b).
-    Component { top: &'static str, s: Rc<Scalar> },
+    /// A `component:` scalar; `top` is `"component"` (root, C3) or `"include"`
+    /// (C3b). `entry`: the address of the map it is in, as in `Project`.
+    Component {
+        top: &'static str,
+        s: Rc<Scalar>,
+        entry: *const Map,
+    },
     /// A `project:` and its non-empty `ref:`.
     Project {
+        entry: *const Map,
         project: Rc<Scalar>,
         reference: Rc<Scalar>,
     },
@@ -46,6 +52,7 @@ pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse> {
         out.push(EntryUse::Component {
             top: "component",
             s: s.clone(),
+            entry: Rc::as_ptr(root),
         });
     }
     let items: Vec<&Value> = match root.get("include") {
@@ -65,6 +72,7 @@ pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse> {
                 out.push(EntryUse::Component {
                     top: "include",
                     s: c.clone(),
+                    entry: Rc::as_ptr(m),
                 });
             }
             (None, Some(Value::Scalar(p)), Some(Value::Scalar(r)))
@@ -73,6 +81,7 @@ pub(crate) fn entry_uses(config: &Value) -> Vec<EntryUse> {
                     && (p.value.contains('$') || r.value.contains('$')) =>
             {
                 out.push(EntryUse::Project {
+                    entry: Rc::as_ptr(m),
                     project: p.clone(),
                     reference: r.clone(),
                 });
@@ -147,7 +156,7 @@ mod tests {
         uses(text)
             .into_iter()
             .map(|u| match u {
-                EntryUse::Component { top, s } => (top, s.value.clone(), s.site.line),
+                EntryUse::Component { top, s, .. } => (top, s.value.clone(), s.site.line),
                 other => panic!("{other:?}"),
             })
             .collect()
@@ -175,7 +184,11 @@ mod tests {
     #[test]
     fn entries_project_pair() {
         let pair = |text: &str| match uses(text).as_slice() {
-            [u @ EntryUse::Project { project, reference }] => {
+            [
+                u @ EntryUse::Project {
+                    project, reference, ..
+                },
+            ] => {
                 assert_eq!(u.top(), "include");
                 (
                     project.value.clone(),

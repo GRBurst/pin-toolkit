@@ -22,11 +22,12 @@
 //! that does not parse is a [`ScanError`] (no fallback, D32).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use pin_core::oci::ChartRef;
 use pin_core::plugin::{ImagePaths, ScanError};
 use pin_core::text::LineIndex;
-use pin_core::yaml::{self, Node, PathSeg, ScalarRef, ScanOpts, Style};
+use pin_core::yaml::{self, Node, PathSeg, ScalarRef, Style};
 
 use crate::script;
 use crate::{COMPONENT, IMAGE, INCLUDE, SERVICE};
@@ -111,15 +112,17 @@ pub enum PinTarget {
         end: usize,
         /// The decoded chart word (quotes stripped).
         value: String,
-        /// The `--version` argument of the same command, if any.
-        version: Option<HelmVersion>,
+        /// The `--version` argument of the same command, if any; its charts
+        /// share it (D708).
+        version: Option<Arc<HelmVersion>>,
         /// `--devel` is set.
         devel: bool,
         /// A discovery problem: the row is `skipped (<reason>)`.
         skip: Option<String>,
         /// The script scalar as scanned (the splice guard compares its edited
-        /// file with it, L1: no second scan of the original text).
-        scalar: ScalarRef,
+        /// file with it, L1: no second scan of the original text); the charts
+        /// of one script share it (D708).
+        scalar: Arc<ScalarRef>,
         /// The chart word's range in the scalar's decoded value (quotes
         /// excluded).
         dec: (usize, usize),
@@ -270,12 +273,7 @@ pub fn discover(text: &str) -> Result<Vec<PinTarget>, ScanError> {
 /// that no built-in rule claims becomes an `image` target when `extra`
 /// matches its path. Built-in rules always claim first.
 pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, ScanError> {
-    let nodes = yaml::scan(
-        text,
-        ScanOpts {
-            mask_templates: false,
-        },
-    )?;
+    let (nodes, breaks) = yaml::scan_breaks(text)?;
     // D549: a value nested past the cap through aliases is a parse error too;
     // only a file with an alias is built to check it.
     if nodes.iter().any(|n| matches!(n, Node::Alias { .. })) {
@@ -289,12 +287,14 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
         }
     }
     let lines = LineIndex::new(text);
-    // T43 M2: which line ends lie inside a token, in one pass.
-    let inside = lines.ends_inside(nodes.iter().filter_map(|n| match n {
+    // T43 M2: which line ends lie inside a token, in one pass; keys and what
+    // is below a tag are no nodes (D639).
+    let values = nodes.iter().filter_map(|n| match n {
         Node::Scalar(s) => Some(s.span.clone()),
         Node::Alias { span, .. } => Some(span.clone()),
         Node::Tagged { .. } => None,
-    }));
+    });
+    let inside = lines.ends_inside(values.chain(breaks));
     let comment_ok = |line: usize| !inside.get(line).copied().unwrap_or(false);
     let mut out = Vec::new();
     // literal `helm push` destinations of the whole file (D97)
@@ -331,8 +331,10 @@ pub fn discover_with(text: &str, extra: &ImagePaths) -> Result<Vec<PinTarget>, S
                 "component" => out.push(yaml_target(text, s, COMPONENT, comment_ok(s.line))),
                 _ => {}
             }
-        } else if let ts @ [_, ..] = &script::helm_targets(text, &lines, s)[..] {
-            out.extend(ts.iter().cloned());
+        } else if let ts = script::helm_targets(text, &lines, s)
+            && !ts.is_empty()
+        {
+            out.extend(ts);
         } else if extra.matches(&s.path) {
             out.push(yaml_target(text, s, IMAGE, true));
         }
@@ -548,6 +550,7 @@ pub(crate) fn parse_component_ref(value: &str) -> Option<ComponentParts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pin_core::yaml::ScanOpts;
 
     const SIMPLE: &str = include_str!("../tests/fixtures/ci-simple.yml");
     const RICH: &str = include_str!("../tests/fixtures/ci-rich.yml");
@@ -643,6 +646,13 @@ mod tests {
         assert!(!ok("include: {project: g/p, ref: main, file: a\n  .yml}\n"));
         assert!(!ok(
             "include: {project: g/p, ref: main, file: \"a\\\n  .yml\"}\n"
+        ));
+        // D639: a key or a tagged node there, as `pipeline::value`.
+        assert!(!ok(
+            "include: {project: g/p, ref: main, file: a.yml, ? \"K # 1\n  X\" : v}\n"
+        ));
+        assert!(!ok(
+            "include: {project: g/p, ref: main, file: !foo \"K # 1\n  X\"}\n"
         ));
         let c = discover("component: \"gitlab.com/g/p/c@1.0.0\"\n").unwrap();
         assert!(matches!(

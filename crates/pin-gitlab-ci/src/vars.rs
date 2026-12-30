@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use pin_core::origin::{Composed, DefId, Definition, Failed, FileId, Leaf, Part, Site, Skip};
 use pin_core::report::ReasonClass;
+use pin_core::share::{TEXT_MAX, clip};
 
 use pin_core::yaml::Style;
 
@@ -32,6 +33,8 @@ pub(crate) enum Tok {
 /// Splits `s` into tokens. `$NAME` and `${NAME}` are variables; `%NAME%` is
 /// one only with `percent` (definition values).
 pub(crate) fn lex(s: &str, percent: bool) -> Vec<Tok> {
+    #[cfg(test)]
+    steps::lexed(s.len());
     let mut out = Vec::new();
     let mut lit = 0;
     let mut i = 0;
@@ -121,12 +124,26 @@ fn percent_var(s: &str, i: usize) -> Option<(Tok, usize)> {
 }
 
 /// What a `$NAME` resolves to in a scope (V §6.3): a definition, or why its
-/// value cannot be read.
+/// value cannot be read, which the scopes that inherit it share (D706).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Binding {
     Def(DefId),
     Raw(DefId),
-    Unreadable(Skip),
+    Unreadable(Rc<Skip>),
+}
+
+/// The binding of a value that cannot be read. Jobs may repeat it for a few
+/// bytes, so its reason is cut as a printer cuts it and paid for by its length
+/// (D706).
+fn unreadable(why: Skip) -> Binding {
+    let why = cut(why);
+    budget::spend(budget::copy_units(why.text.len()));
+    Binding::Unreadable(Rc::new(why))
+}
+
+/// `why` with its text cut to what is printed of it.
+pub(crate) fn cut(why: Skip) -> Skip {
+    Skip::new(why.class, clip(&why.text, TEXT_MAX))
 }
 
 /// Every definition of the run, one `DefId` per (file, `span.start`, name)
@@ -281,7 +298,7 @@ impl Defs {
             Some(&id) => {
                 let def = &mut self.list[id.0 as usize];
                 if def.frozen.is_none() {
-                    def.frozen = own.or_else(|| (ctx.frozen)(s, name));
+                    def.frozen = own.or_else(|| (ctx.frozen)(s, name)).map(cut);
                 }
                 id
             }
@@ -292,8 +309,9 @@ impl Defs {
                     id,
                     name: name.to_string(),
                     at: s.site.clone(),
-                    scope: def_scope(s.top.as_deref()),
-                    frozen: own.or_else(|| (ctx.frozen)(s, name)),
+                    // Aliases repeat a scalar, not its key (D706).
+                    scope: clip(&def_scope(s.top.as_deref()), TEXT_MAX),
+                    frozen: own.or_else(|| (ctx.frozen)(s, name)).map(cut),
                 });
                 self.values.push(Rc::clone(s));
                 self.index.insert(key, id);
@@ -342,7 +360,7 @@ impl Defs {
     }
 
     /// The scalar a definition reads.
-    pub(crate) fn value(&self, id: DefId) -> &Scalar {
+    pub(crate) fn value(&self, id: DefId) -> &Rc<Scalar> {
         &self.values[id.0 as usize]
     }
 
@@ -367,11 +385,11 @@ impl Defs {
 pub(crate) fn read_binding(name: &str, v: &Value, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
     match v {
         Value::Scalar(s) if !s.null => match typed(s) {
-            Some(skip) => Binding::Unreadable(skip),
+            Some(skip) => unreadable(skip),
             None => Binding::Def(defs.add(name, s, ctx)),
         },
         Value::Map(m) => read_hash(name, m, defs, ctx),
-        Value::Broken(k) => Binding::Unreadable((**k).clone()),
+        Value::Broken(k) => Binding::Unreadable(Rc::clone(k)),
         _ => no_string(name),
     }
 }
@@ -393,16 +411,15 @@ fn typed(s: &Scalar) -> Option<Skip> {
         };
         return Some(Skip::new(ReasonClass::Policy, text));
     }
+    let written = clip(&s.value, TEXT_MAX);
     let text = match reading {
         Reading::Same => return None,
-        Reading::As(r) => format!("unquoted {} is read by GitLab as {r} (quote it)", s.value),
-        Reading::Rejected(w) => format!(
-            "unquoted {} is a YAML {w}, which GitLab rejects (quote it)",
-            s.value
-        ),
+        Reading::As(r) => format!("unquoted {written} is read by GitLab as {r} (quote it)"),
+        Reading::Rejected(w) => {
+            format!("unquoted {written} is a YAML {w}, which GitLab rejects (quote it)")
+        }
         Reading::Unsure => format!(
-            "unquoted {} has a line break; GitLab may read it differently (quote it)",
-            s.value
+            "unquoted {written} has a line break; GitLab may read it differently (quote it)"
         ),
     };
     Some(Skip::new(ReasonClass::Policy, text))
@@ -433,7 +450,7 @@ pub(crate) fn typed_ref(s: &Scalar) -> Option<Skip> {
 
 /// The reading of a variable without a string value (V §6.3).
 fn no_string(name: &str) -> Binding {
-    Binding::Unreadable(Skip::new(
+    unreadable(Skip::new(
         ReasonClass::UnknownValue,
         format!("${name} has no string value"),
     ))
@@ -449,12 +466,12 @@ fn read_hash(name: &str, m: &Map, defs: &mut Defs, ctx: &ScopeCtx) -> Binding {
         return no_string(name);
     }
     if let Some(skip) = typed(s) {
-        return Binding::Unreadable(skip);
+        return unreadable(skip);
     }
     let raw = matches!(m.get("expand"), Some(Value::Scalar(e)) if e.is_false());
     if raw && s.value.contains('$') {
         let text = format!("${name} has expand: false and contains $");
-        return Binding::Unreadable(Skip::new(ReasonClass::Policy, text));
+        return unreadable(Skip::new(ReasonClass::Policy, text));
     }
     let own = m.get("options").map(|_| {
         let text = format!("${name} has options: (the value must stay one of them)");
@@ -532,10 +549,10 @@ fn rule_bindings(rules: Option<&Value>, ctx: &ScopeCtx) -> Vec<(String, Binding)
                 _ => String::new(),
             };
             let text = format!("${name} is set by rules:variables{at}");
-            out.push((
-                name.to_owned(),
-                Binding::Unreadable(Skip::new(ReasonClass::UnknownValue, text)),
-            ));
+            // Each list keeps its names; lists may share a map (D706).
+            budget::spend(budget::key_units(name.len()));
+            let binding = unreadable(Skip::new(ReasonClass::UnknownValue, text));
+            out.push((name.to_owned(), binding));
         }
     }
     out
@@ -569,8 +586,11 @@ fn matrix_bindings(parallel: Option<&Value>) -> Vec<(String, Binding)> {
         .into_iter()
         .map(|name| {
             let text = format!("${name} comes from parallel:matrix");
-            let skip = Skip::new(ReasonClass::Policy, text);
-            (name.to_owned(), Binding::Unreadable(skip))
+            budget::spend(budget::key_units(name.len()));
+            (
+                name.to_owned(),
+                unreadable(Skip::new(ReasonClass::Policy, text)),
+            )
         })
         .collect()
 }
@@ -645,8 +665,11 @@ pub(crate) fn forwarded_bindings(names: &BTreeSet<String>) -> Vec<(String, Bindi
         .iter()
         .map(|name| {
             let text = format!("${name} is forwarded from the parent pipeline (not modelled)");
-            let skip = Skip::new(ReasonClass::Policy, text);
-            (name.clone(), Binding::Unreadable(skip))
+            budget::spend(budget::key_units(name.len()));
+            (
+                name.clone(),
+                unreadable(Skip::new(ReasonClass::Policy, text)),
+            )
         })
         .collect()
 }
@@ -804,7 +827,10 @@ fn compose_all(ats: &[&Scalar], scope: &Scope, defs: &Defs, env: &Env) -> Result
         parts.extend(expand(at, env.include.is_some(), scope, defs, env, &mut st));
     }
     match st.first {
-        None => Ok(Composed { parts }),
+        None => {
+            parts.shrink_to_fit(); // kept per use, mostly one part
+            Ok(Composed { parts })
+        }
         Some(reason) => Err(Failed {
             reason,
             defs: st.read,
@@ -867,8 +893,10 @@ fn expand(
     env: &Env,
     st: &mut State,
 ) -> Vec<Part> {
-    let mut out = Vec::new();
-    for tok in lex(&s.value, percent) {
+    let toks = lex(&s.value, percent);
+    // Of the exact size when all goes well: each use keeps its parts (D707).
+    let mut out = Vec::with_capacity(toks.len().min(MAX_PARTS));
+    for tok in toks {
         #[cfg(test)]
         steps::tick();
         if st.parts > MAX_PARTS || st.bytes > MAX_BYTES {
@@ -916,7 +944,7 @@ fn expand(
                     Some(Binding::Raw(id)) => {
                         st.read.insert(*id);
                         let v = defs.value(*id);
-                        let mut parts = Vec::new();
+                        let mut parts = Vec::with_capacity(1);
                         st.push(
                             &mut parts,
                             Part::Literal {
@@ -928,7 +956,7 @@ fn expand(
                         st.push(&mut out, Part::Var { def: *id, parts });
                     }
                     Some(Binding::Unreadable(k)) => {
-                        st.fail(k.clone());
+                        st.fail_with(|| (**k).clone());
                         // D377: the shadowed definition is read whenever the rule does not
                         // match, and so is what its value reads (T37 H1); its parts are unused.
                         if let Some(&id) = scope.fallback.get(name) {
@@ -955,6 +983,9 @@ fn expand(
             }
         }
     }
+    // Kept as long as the use: room for four parts to hold one is most of what
+    // a name keeps (D638).
+    out.shrink_to_fit();
     out
 }
 
@@ -1273,7 +1304,7 @@ mod tests {
         {
             let _m = budget::Meter::start(10);
             let skip = Skip::new(ReasonClass::Policy, "x");
-            vars.insert(long.clone(), Binding::Unreadable(skip));
+            vars.insert(long.clone(), Binding::Unreadable(skip.into()));
             assert!(budget::over(), "a 640-byte binding is 11 units");
         }
         let text = format!(
@@ -1396,10 +1427,10 @@ mod tests {
         for name in ["A", "B"] {
             assert_eq!(
                 scope.vars[name],
-                Binding::Unreadable(Skip::new(
+                Binding::Unreadable(Rc::new(Skip::new(
                     ReasonClass::UnknownValue,
                     format!("${name} has no string value")
-                ))
+                )))
             );
         }
     }
@@ -1501,7 +1532,7 @@ mod tests {
     }
 
     fn policy(text: &str) -> Binding {
-        Binding::Unreadable(Skip::new(ReasonClass::Policy, text.to_string()))
+        Binding::Unreadable(Rc::new(Skip::new(ReasonClass::Policy, text.to_string())))
     }
 
     #[test]
@@ -1622,10 +1653,10 @@ mod tests {
     }
 
     fn rules_text(name: &str, line: usize) -> Binding {
-        Binding::Unreadable(Skip::new(
+        Binding::Unreadable(Rc::new(Skip::new(
             ReasonClass::UnknownValue,
             format!("${name} is set by rules:variables (c.yml:{line})"),
-        ))
+        )))
     }
 
     #[test]

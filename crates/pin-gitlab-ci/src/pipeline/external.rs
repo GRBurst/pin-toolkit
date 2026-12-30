@@ -6,12 +6,14 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use pin_core::files::ProjectFiles;
-use pin_core::follow::{External, OTHER_HOST, PATTERN, Refusal, Scope, Want};
+use pin_core::follow::{External, MAX_WANTS_PER_FILE, OTHER_HOST, PATTERN, Refusal, Scope, Want};
 use pin_core::origin::FileId;
 use pin_core::plugin::ProjectEnv;
 
 use super::budget;
-use super::include::{Cause, IncTarget, Include, config_doc, includes, normalize, server_of};
+use super::include::{
+    Cause, IncTarget, Include, TOO_LONG, config_doc, includes, normalize, server_of,
+};
 use super::value::{Map, Value, file_value};
 use crate::discover::{PinTarget, discover};
 use crate::{predefined, project};
@@ -85,7 +87,10 @@ fn wants_in(
             pos,
         })
     };
-    includes(&config).into_iter().filter_map(reads).collect()
+    // Of a followed file those that are decided and one, which tells that
+    // there are more (D701).
+    let most = origin.map_or(usize::MAX, |_| MAX_WANTS_PER_FILE + 1);
+    includes(&config).filter_map(reads).take(most).collect()
 }
 
 /// The label and the reads of `inc`, written in a run file (`origin`
@@ -136,6 +141,7 @@ fn nested_alternatives(origin: &External, target: &IncTarget) -> Vec<External> {
     };
     let refuse = |why: &str| vec![External::Refused(Refusal::Unreadable(why.into()))];
     match target {
+        IncTarget::TooLong { .. } => refuse(TOO_LONG),
         IncTarget::Local(path) | IncTarget::Glob(path) if path.contains(['*', '$']) => {
             refuse(PATTERN)
         }

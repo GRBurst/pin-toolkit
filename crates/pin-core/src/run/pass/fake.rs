@@ -141,7 +141,7 @@ pub(crate) struct FakeModel {
     pub live_at_entry: Mutex<Vec<usize>>,
     /// The run files' texts at each `project()` entry.
     pub seen: Mutex<Vec<BTreeMap<FileId, String>>>,
-    /// What `externals` returns for `Scope::Run`.
+    /// What `externals` returns for `Scope::Run` ([`ref_in`]).
     pub wants: Vec<Want>,
     /// At each `project()` entry: how many first alternatives of `wants`
     /// the files hold as followed files.
@@ -150,6 +150,8 @@ pub(crate) struct FakeModel {
     pub scopes: Mutex<Vec<Option<Vec<FileId>>>>,
     /// `external_ok` calls.
     pub checked: AtomicUsize,
+    /// `recorded_on_line` of every use.
+    pub on_line: bool,
 }
 
 impl FakeModel {
@@ -199,7 +201,8 @@ impl FakeModel {
 /// `<file>` of the same project on the same host, at `HEAD`;
 /// `include: project:<project>:<file>` names another project on the same
 /// host; `include: component:<host>/<path>` stands for a component on
-/// another host, refused as the file-host rule does (VD59, S47).
+/// another host, refused as the file-host rule does (VD59, S47);
+/// `include: either:<file>,<file>` is one want with two alternatives.
 fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
     let Some(f) = files.file(id) else {
         return vec![];
@@ -217,19 +220,23 @@ fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
                 git_ref: None,
                 file: file.into(),
             };
-            let (label, alternative) = if let Some(c) = file.strip_prefix("component:") {
+            let (label, alternatives) = if let Some(c) = file.strip_prefix("component:") {
                 let other = External::Refused(Refusal::Unreadable(OTHER_HOST.into()));
-                (format!("component:{c}"), other)
+                (format!("component:{c}"), vec![other])
+            } else if let Some(either) = file.strip_prefix("either:") {
+                let all = either.split(',').map(|file| at_host(project, file));
+                (format!("either:{either}"), all.collect())
             } else if let Some((p, file)) =
                 (file.strip_prefix("project:")).and_then(|r| r.split_once(':'))
             {
-                (format!("project:{p}:{file}"), at_host(p, file))
+                (format!("project:{p}:{file}"), vec![at_host(p, file)])
             } else {
-                (format!("project:{project}:{file}"), at_host(project, file))
+                let label = format!("project:{project}:{file}");
+                (label, vec![at_host(project, file)])
             };
             out.push(Want {
                 label,
-                alternatives: vec![alternative],
+                alternatives,
                 in_followed_file: true,
                 pos: (id, at),
             });
@@ -237,6 +244,21 @@ fn nested(files: &dyn ProjectFiles, id: FileId) -> Vec<Want> {
         at += line.len();
     }
     out
+}
+
+/// `w` with the ref the run file has at its include: the first `ref: <x>`
+/// line after its position; as given without one.
+fn ref_in(files: &dyn ProjectFiles, w: &Want) -> Want {
+    let mut w = w.clone();
+    let text = files.file(w.pos.0).and_then(|f| f.text.as_deref().ok());
+    let rest = text.and_then(|t| t.get(w.pos.1..)?.split_once("ref: "));
+    let named = rest.and_then(|(_, r)| r.split([' ', '\n']).next());
+    for e in &mut w.alternatives {
+        if let (External::Project { git_ref, .. }, Some(named)) = (e, named) {
+            *git_ref = Some(named.to_string());
+        }
+    }
+    w
 }
 
 /// Pending once (the waker is woken), then ready.
@@ -348,7 +370,7 @@ impl Plugin for FakeModel {
         let ids = match scope {
             Scope::Run => {
                 self.scopes.lock().unwrap().push(None);
-                return self.wants.clone();
+                return self.wants.iter().map(|w| ref_in(files, w)).collect();
             }
             Scope::Followed(ids) => ids,
         };
@@ -445,12 +467,30 @@ impl Plugin for FakeModel {
     /// The text after the last `:` past the last `/`, else `latest`;
     /// `None` with a digest (`@`).
     fn pin_tag(&self, p: &FakeParsed) -> Option<String> {
-        if p.text.contains('@') {
-            return None;
-        }
-        let name = p.text.rsplit('/').next().unwrap_or(&p.text);
+        (!p.text.contains('@')).then(|| self.composed_tag(p))?
+    }
+
+    /// [`FakeModel::pin_tag`]'s rule on the text without its digest.
+    fn composed_tag(&self, p: &FakeParsed) -> Option<String> {
+        let text = artifact_of(&p.text);
+        let name = text.rsplit('/').next().unwrap_or(&text);
         let tag = name.rsplit_once(':').map_or("latest", |(_, t)| t);
         Some(tag.to_string())
+    }
+
+    fn recorded_on_line(&self, _p: &FakeParsed) -> bool {
+        self.on_line
+    }
+
+    /// The GitLab rule: a digest at the end, no literal tag before it.
+    fn record_slot(&self, token: &str) -> bool {
+        let token = token.trim_matches(['"', '\'']);
+        let Some((name, hex)) = token.rsplit_once("@sha256:") else {
+            return false;
+        };
+        let name = name.rsplit('/').next().unwrap_or(name);
+        let tag = name.rsplit_once(':').map(|(_, t)| t);
+        hex.len() == 64 && tag.is_none_or(|t| t.contains('$'))
     }
 
     /// `$NAME` and `${NAME}`, in order, deduped.

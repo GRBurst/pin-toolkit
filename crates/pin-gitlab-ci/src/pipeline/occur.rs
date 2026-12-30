@@ -3,14 +3,13 @@
 //! names forwarded to other pipelines (VD19). Bounded (D366).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
-use std::ops::Range;
 use std::rc::Rc;
 
 use pin_core::origin::{Composed, DefId, Definition, FileId, Leaf, Occurrence, Site, Use};
 use pin_core::plugin::ImagePaths;
 
 use super::entries::{EntryUse, entry_uses};
-use super::load::FileModel;
+use super::load::{FileModel, RefTag};
 use super::structure::{KEYWORDS, bases, dig, forwards_variables, jobs};
 #[cfg(test)]
 use super::value::steps;
@@ -19,7 +18,7 @@ use super::{Built, Target, budget};
 use crate::vars::{Binding, Defs, Scope, Tok, lex};
 use pin_core::share::{TEXT_MAX, clip};
 use pin_core::text::LineIndex;
-use pin_core::yaml::{PathSeg, Tree};
+use pin_core::yaml::{Doc, PathSeg, Tree};
 
 /// Where a trigger job's `trigger:` leads (§F.9, D365, D371): the child
 /// pipeline read, a child that cannot be read and why, or a downstream
@@ -71,6 +70,14 @@ static SEVERAL: &str = "one of several conditionally included files";
 /// The `what` of the occurrences that `close` adds when the scan was cut.
 const STOPPED: &str = "the occurrence scan stopped at its limit";
 
+/// A text over this many bytes is split into names once ([`Scan::names_in`]).
+/// Below it a visit, which costs a step, reads it again: most scalars are
+/// short and read once, and an entry costs more than they do.
+const LONG_TEXT: usize = 256;
+
+/// The variable names in a text, each once.
+type NamesIn = Rc<[Rc<str>]>;
+
 /// What the occurrence scan found so far (§F.9).
 pub(super) struct Scan {
     /// The cap of `steps`; a field so that tests can lower it.
@@ -85,10 +92,14 @@ pub(super) struct Scan {
     seen: HashSet<(DefId, FileId, usize, String)>,
     /// B1–B3 and forwarding: one per unit of work (D366).
     steps: usize,
-    /// D → the variable names in its value, lexed once (B3, review M3).
-    names: HashMap<DefId, Rc<[Range<usize>]>>,
-    /// R-3: `(value site, name, at, what)` of definitions found by `settle`.
-    later: Vec<(Site, String, Site, String)>,
+    /// The names in the values of definitions (B3, review M3) and in long
+    /// texts, by the address of the scalar, which its entry keeps alive.
+    /// They depend on the text alone: what a name reads, and whether a
+    /// position is a read, is decided per visit (D704). Each is paid for.
+    names: HashMap<*const Scalar, (Rc<Scalar>, NamesIn)>,
+    /// R-3: `(value site, d, at, what)`, `settle` finds the definition of
+    /// `d`'s name there. By id: every use adds one (D703).
+    later: Vec<(Site, DefId, Site, String)>,
     /// R-4 (D384): the scalars an alias or `!reference` reached, by site, and
     /// how; `settle` finds the definitions whose value each is.
     indirect: BTreeMap<(FileId, usize), (Site, &'static str)>,
@@ -181,8 +192,8 @@ impl Scan {
     /// R-3 (D368), R-4 (D384): the occurrences `later` and `indirect` hold,
     /// once every pipeline's definitions are known.
     pub(super) fn settle(&mut self, defs: &Defs) {
-        for (s, name, at, what) in std::mem::take(&mut self.later) {
-            if let Some(d) = defs.find(&s, &name) {
+        for (s, named, at, what) in std::mem::take(&mut self.later) {
+            if let Some(d) = defs.find(&s, defs.name(named)) {
                 self.emit(d, &at, &what);
             }
         }
@@ -211,6 +222,28 @@ impl Scan {
         }
     }
 
+    /// The variable names in the text of `s`, found once per scalar: aliases,
+    /// `extends`, definitions and the lists that read them share one (D704).
+    /// Each name kept is paid for by its length, as a key; `None` once the
+    /// budget is exceeded. It costs no step: those are for reads.
+    fn names_in(&mut self, s: &Rc<Scalar>) -> Option<NamesIn> {
+        if let Some((_, names)) = self.names.get(&Rc::as_ptr(s)) {
+            return Some(Rc::clone(names));
+        }
+        let (mut seen, mut names) = (HashSet::new(), Vec::new());
+        for name in var_names(&s.value).filter(|name| seen.insert(*name)) {
+            if !budget::spend(budget::key_units(name.len())) {
+                self.cut = true;
+                return None;
+            }
+            names.push(Rc::from(name));
+        }
+        let names = NamesIn::from(names);
+        let entry = (Rc::clone(s), Rc::clone(&names));
+        self.names.insert(Rc::as_ptr(s), entry);
+        Some(names)
+    }
+
     /// B3: what each definition bound in `scope` reads there, once per scope
     /// (the caller keeps a scope's `Rc` and passes it once): one step per
     /// name; a value without one costs none (review M3).
@@ -225,19 +258,14 @@ impl Scan {
                 self.cut = true;
                 return;
             }
-            let value = &defs.value(f).value;
-            let names = self.names.entry(f).or_insert_with(|| {
-                let var = |t| match t {
-                    Tok::Var { name, .. } => Some(name),
-                    _ => None,
-                };
-                lex(value, true).into_iter().filter_map(var).collect()
-            });
-            for name in Rc::clone(names).iter() {
+            let Some(names) = self.names_in(defs.value(f)) else {
+                return;
+            };
+            for name in names.iter() {
                 if !self.tick() {
                     return;
                 }
-                if let Some(d) = read_by(scope, &value[name.clone()]) {
+                if let Some(d) = read_by(scope, name) {
                     self.reads.entry(f).or_default().insert(d);
                 }
             }
@@ -260,6 +288,14 @@ impl Scan {
             }
         }
     }
+}
+
+/// The variable names in `text` (`$NAME`, `${NAME}` and `%NAME%`), in order.
+fn var_names(text: &str) -> impl Iterator<Item = &str> {
+    lex(text, true).into_iter().filter_map(|t| match t {
+        Tok::Var { name, .. } => Some(&text[name]),
+        _ => None,
+    })
 }
 
 /// The definition `name` reads in `scope`: its binding's, or the one a
@@ -319,18 +355,20 @@ impl Acc {
     }
 
     /// A scalar's `$NAME`, `${NAME}` and `%NAME%` (B1).
-    fn scalar(&mut self, s: &Scalar, scan: &mut Scan) {
+    fn scalar(&mut self, s: &Rc<Scalar>, scan: &mut Scan) {
         if !scan.tick() {
             return;
         }
-        for tok in lex(&s.value, true) {
-            if let Tok::Var { name, .. } = tok {
-                let name = Ref::Name(s.value[name].into());
-                self.push(&Read {
-                    what: name,
-                    at: s.site.clone(),
-                });
-            }
+        let names = match s.value.len() > LONG_TEXT {
+            true => scan.names_in(s),
+            false => Some(var_names(&s.value).map(Rc::from).collect()),
+        };
+        let Some(names) = names else { return };
+        for name in names.iter() {
+            self.push(&Read {
+                what: Ref::Name(Rc::clone(name)),
+                at: s.site.clone(),
+            });
         }
     }
 }
@@ -341,8 +379,10 @@ struct Lists<'a> {
     memo: HashMap<(*const (), Pos), (Value, Names)>,
     /// The sites of the pipeline's `image-paths` targets: uses, not reads.
     explicit: &'a BTreeSet<(FileId, usize)>,
-    /// The scalars `entry_uses` takes as targets of an include entry.
-    targets: HashSet<*const Scalar>,
+    /// The include entries `entry_uses` takes targets of, by the address of
+    /// their map: whether the target is `component`, else `project` and `ref`.
+    /// Not by the scalar's: entries may share one, a use in one alone (D705).
+    targets: HashMap<*const Map, bool>,
     /// The definitions, by value site (H-1, T45).
     defs: &'a Defs,
     /// The sites of the scalars a `!reference` reached (R-4).
@@ -354,20 +394,21 @@ impl<'a> Lists<'a> {
         Self {
             memo: HashMap::new(),
             explicit,
-            targets: HashSet::new(),
+            targets: HashMap::new(),
             defs,
             reached: &built.reached,
         }
     }
 
-    /// The position of the value `child` under `key` of a map at `pos`; `None`
+    /// The position of the value under `key` of the map `of` at `pos`; `None`
     /// skips it (a target, or `inputs`, which T23b binds in every scope).
-    fn entry(&self, pos: Pos, key: &str, child: &Value) -> Option<Pos> {
-        let target = matches!(child, Value::Scalar(s) if self.targets.contains(&Rc::as_ptr(s)));
+    fn entry(&self, pos: Pos, key: &str, of: *const Map) -> Option<Pos> {
+        let target = |component| self.targets.get(&of) == Some(&component);
         match (pos, key) {
             (Pos::Image, "name") => Some(Pos::Image),
             (Pos::Include, "inputs") => None,
-            (Pos::Include, "component" | "project" | "ref") if target => None,
+            (Pos::Include, "component") if target(true) => None,
+            (Pos::Include, "project" | "ref") if target(false) => None,
             _ => Some(Pos::Plain),
         }
     }
@@ -420,7 +461,7 @@ impl<'a> Lists<'a> {
         let children: Vec<(Pos, &Value)> = match v {
             Value::Map(m) => m
                 .iter()
-                .filter_map(|(k, c)| Some((self.entry(pos, k, c)?, c)))
+                .filter_map(|(k, c)| Some((self.entry(pos, k, Rc::as_ptr(m))?, c)))
                 .collect(),
             Value::Seq(xs) => xs.iter().map(|c| (item(pos), c)).collect(),
             _ => Vec::new(),
@@ -448,12 +489,22 @@ fn item(pos: Pos) -> Pos {
 }
 
 /// PI (D385): why each anchored scalar of `m` that an alias reads outside a
-/// use position may not be edited, by site: the first such alias by offset.
-/// Each document is walked once, and each anchor's node once per kind of
-/// alias position (`at_use`).
+/// use position may not be edited, by site ([`alias_facts`]).
 pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), String>) {
+    let f = clip(&m.display, TEXT_MAX);
+    for &(site, line) in &m.facts.alias_reads {
+        let why = format!("the reference is also read through an alias at {f}:{line}");
+        out.insert((m.id, site), why);
+    }
+}
+
+/// PI (D385): each anchored scalar of a file that an alias reads outside a use
+/// position, as `(its start, the line of the first such alias by offset)`, by
+/// start. Each document is walked once, and each anchor's node once per kind
+/// of alias position (`at_use`).
+pub(super) fn alias_facts(text: &str, docs: &[Doc]) -> Vec<(usize, usize)> {
     let mut first: HashMap<usize, usize> = HashMap::new();
-    for doc in &m.docs {
+    for doc in docs {
         let Some(root) = &doc.root else { continue };
         // (anchor, the alias's path while it may reach a use, its job key
         // blanked) → first alias.
@@ -488,12 +539,12 @@ pub(super) fn alias_reads(m: &FileModel, out: &mut HashMap<(FileId, usize), Stri
             });
         }
     }
-    let lines = LineIndex::new(&m.text);
-    for (site, at) in first {
-        let (f, l) = (clip(&m.display, TEXT_MAX), lines.line_of(at) + 1);
-        let why = format!("the reference is also read through an alias at {f}:{l}");
-        out.insert((m.id, site), why);
-    }
+    let lines = LineIndex::new(text);
+    let mut out: Vec<_> = (first.into_iter())
+        .map(|(site, at)| (site, lines.line_of(at) + 1))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// PI-r (D385): a scalar a `!reference` reads outside a use position: its
@@ -505,30 +556,20 @@ pub(super) type RefRead = ((FileId, usize), (FileId, usize), String);
 /// each site with its first reader by `(file, offset)`. Each node is walked
 /// once per kind of position (as `alias_reads`), not once per reference.
 pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> Vec<RefRead> {
-    let mut tags = Vec::new();
-    for m in models {
-        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
-            // H2 (T22): also at the paths aliases copy a tag to.
-            Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
-                if let Tree::Tagged {
-                    tag, args, span, ..
-                } = t
-                    && tag == "!reference"
-                {
-                    let path = open(path).unwrap_or(vec![Seg::Item]);
-                    tags.push(((m.id, span.start), m, path, args));
-                }
-            });
-        }
-    }
+    let mut tags: Vec<_> = (models.iter())
+        .flat_map(|m| m.facts.tags.iter().map(move |t| ((m.id, t.at), m, t)))
+        .collect();
     tags.sort_by_key(|t| t.0);
-    let (mut seen, mut claimed, mut lines) = (HashSet::new(), HashSet::new(), HashMap::new());
+    let (mut seen, mut claimed) = (HashSet::new(), HashSet::new());
+    // The line index of the file being read: 16 bytes a line, and the tags
+    // come file by file (D709).
+    let mut lines: Option<(FileId, LineIndex)> = None;
     let mut out = Vec::new();
-    for (by, m, mut path, args) in tags {
-        let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
-        let Some(target) = dig(cfg, &args) else {
+    for (by, m, tag) in tags {
+        let Some(target) = dig(cfg, &tag.args) else {
             continue;
         };
+        let mut path: Vec<Seg<'a>> = tag.path.clone();
         let mut sites = Vec::new();
         read_value(target, &mut path, &mut seen, &mut |s| {
             let site = (s.site.file, s.site.span.start);
@@ -537,7 +578,10 @@ pub(super) fn reference_reads<'a>(cfg: &'a Map, models: &'a [Rc<FileModel>]) -> 
         if sites.is_empty() {
             continue;
         }
-        let index = lines.entry(m.id).or_insert_with(|| LineIndex::new(&m.text));
+        let index = match &lines {
+            Some((of, index)) if *of == m.id => index,
+            _ => &lines.insert((m.id, LineIndex::new(&m.text))).1,
+        };
         let (f, l) = (clip(&m.display, TEXT_MAX), index.line_of(by.1) + 1);
         let why = format!("the reference is also read through !reference at {f}:{l}");
         out.extend(sites.into_iter().map(|site| (site, by, why.clone())));
@@ -561,31 +605,80 @@ pub(super) fn reference_bindings(
             break; // every use fails anyway
         }
         let (mut seen, mut scalars) = (HashSet::new(), 0);
-        for root in m.docs.iter().filter_map(|d| d.root.as_ref()) {
-            visit(root, &mut Vec::new(), false, &mut |t, _| {
-                let Tree::Tagged { tag, args, .. } = t else {
-                    return;
-                };
-                if tag != "!reference" {
-                    return;
-                }
-                let args: Vec<String> = args.iter().map(|w| w.value.clone()).collect();
-                let Some(target) = dig(cfg, &args) else {
-                    return;
-                };
-                // Below `variables`, no position is a use: every scalar.
-                let mut at = vec![Seg::Key("variables")];
-                read_value(target, &mut at, &mut seen, &mut |s| {
-                    scalars += 1;
-                    let by = out.entry((s.site.file, s.site.span.start));
-                    let by = by.or_insert(Some(m.id));
-                    *by = by.filter(|f| *f == m.id);
-                });
+        for args in &m.facts.own_tags {
+            let Some(target) = dig(cfg, args) else {
+                continue;
+            };
+            // Below `variables`, no position is a use: every scalar.
+            let mut at = vec![Seg::Key("variables")];
+            read_value(target, &mut at, &mut seen, &mut |s| {
+                scalars += 1;
+                let by = out.entry((s.site.file, s.site.span.start));
+                let by = by.or_insert(Some(m.id));
+                *by = by.filter(|f| *f == m.id);
             });
         }
         budget::spend(seen.len() + scalars);
     }
     out
+}
+
+/// The `!reference` tags of a file: at each path they are read at, those its
+/// aliases copy them to included (H2, T22; for [`reference_reads`]), and the
+/// arguments of each once, at its own place (for [`reference_bindings`]).
+pub(super) fn reference_facts(docs: &[Doc]) -> (Vec<RefTag>, Vec<Rc<[String]>>) {
+    let (mut tags, mut own) = (Vec::new(), Vec::new());
+    // One copy of each tag's arguments, by its offset.
+    let mut words: HashMap<usize, Rc<[String]>> = HashMap::new();
+    let mut args_of = move |t: &Tree| match t {
+        Tree::Tagged {
+            tag, args, span, ..
+        } if tag == "!reference" => {
+            let copy = || args.iter().map(|w| w.value.clone()).collect();
+            Some((
+                span.start,
+                Rc::clone(words.entry(span.start).or_insert_with(copy)),
+            ))
+        }
+        _ => None,
+    };
+    for root in docs.iter().filter_map(|d| d.root.as_ref()) {
+        let before = own.len();
+        visit(root, &mut Vec::new(), false, &mut |t, _| {
+            own.extend(args_of(t).map(|(_, args)| args));
+        });
+        // An alias reaches only nodes of its own document: without a tag there
+        // is nothing to follow, and following costs memory per node.
+        if own.len() == before {
+            continue;
+        }
+        Deep::new(root).visit(root, &mut Vec::new(), &mut |t, path| {
+            if let Some((at, args)) = args_of(t) {
+                let path = open(path).unwrap_or(vec![Seg::Item]);
+                let path = path.into_iter().map(lasting).collect();
+                tags.push(RefTag { at, path, args });
+            }
+        });
+    }
+    (tags, own)
+}
+
+/// `seg` without the tree's lifetime: an [`open`] path holds no other key than
+/// these and the blanked job key ([`at_use`]).
+fn lasting(seg: Seg) -> Seg<'static> {
+    const KEYS: [&str; 7] = [
+        "include",
+        "image",
+        "name",
+        "services",
+        "component",
+        "project",
+        "ref",
+    ];
+    match seg {
+        Seg::Item => Seg::Item,
+        Seg::Key(k) => Seg::Key(KEYS.into_iter().find(|s| *s == k).unwrap_or("")),
+    }
 }
 
 /// `f` on every scalar of `v` (read at `path`) that is not at a use position;
@@ -652,8 +745,8 @@ fn entry_path(path: &[Seg]) -> bool {
 }
 
 /// A step of a path in a file's tree.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Seg<'t> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Seg<'t> {
     Key(&'t str),
     Item,
 }
@@ -857,11 +950,8 @@ pub(super) fn scan(
         .collect();
     for e in configs.iter().copied().flat_map(entry_uses) {
         match e {
-            EntryUse::Component { s, .. } => lists.targets.insert(Rc::as_ptr(&s)),
-            EntryUse::Project { project, reference } => {
-                lists.targets.insert(Rc::as_ptr(&project))
-                    | lists.targets.insert(Rc::as_ptr(&reference))
-            }
+            EntryUse::Component { entry, .. } => lists.targets.insert(entry, true),
+            EntryUse::Project { entry, .. } => lists.targets.insert(entry, false),
         };
     }
     path_reads(&built.cfg, paths, &built.reached, out);
@@ -888,8 +978,8 @@ pub(super) fn scan(
         let read = lists.names(value, Pos::Plain, out);
         let all = std::iter::once(None).chain(names.iter().map(|n| Some(*n)));
         let mut within: Vec<Option<&str>> = all.collect();
-        if names.contains(&top.as_str()) {
-            within = vec![Some(top.as_str())];
+        if names.contains(&&**top) {
+            within = vec![Some(&**top)];
         }
         for job in within {
             let sc = scope(job, out);
@@ -986,7 +1076,7 @@ impl<'a> Unmatched<'a> {
                 } else {
                     continue;
                 };
-                let why = format!("${name} {why}");
+                let why = format!("${} {why}", clip(name, TEXT_MAX));
                 self.conditional_read(u, rel, why, out);
             }
         }
@@ -1024,7 +1114,7 @@ impl<'a> Unmatched<'a> {
     fn keys(
         &self,
         b: &'a Built,
-        (n, job): (&str, &Map),
+        (n, job): (&'a str, &Map),
         sc: &Scope,
         ls: &mut Lists,
         out: &mut Scan,
@@ -1039,7 +1129,7 @@ impl<'a> Unmatched<'a> {
         // the next map that has it, not added, gives the hidden value.
         let (mut open, mut seen): (Vec<(&str, &str)>, _) = (Vec::new(), HashSet::new());
         for (top, m, via) in self.chain(&b.pre, n, out) {
-            let added = self.added.get(top.as_str()).map_or(&[][..], Vec::as_slice);
+            let added = self.added.get(top).map_or(&[][..], Vec::as_slice);
             for (k, v) in m.iter() {
                 // R-3x: every key of a map an added `extends:` reaches is added.
                 let keyed = via.filter(|_| k != "variables").map(|r| (k, r));
@@ -1070,7 +1160,7 @@ impl<'a> Unmatched<'a> {
     fn inherit(
         &self,
         b: &Built,
-        (n, job): (&str, &Map),
+        (n, job): (&'a str, &Map),
         sc: &Scope,
         ls: &mut Lists,
         out: &mut Scan,
@@ -1131,7 +1221,7 @@ impl<'a> Unmatched<'a> {
     fn job(
         &self,
         built: &'a Built,
-        (job, map): (&str, &Map),
+        (job, map): (&'a str, &Map),
         sc: &Scope,
         defs: &Defs,
         out: &mut Scan,
@@ -1155,6 +1245,7 @@ impl<'a> Unmatched<'a> {
                 let rel = rel.or(bound);
                 let global = inherit.filter(|_| read_by(self.global, name) == Some(d));
                 if let Some(r) = via(name).or(global).filter(|_| rel.is_none()) {
+                    let name = clip(name, TEXT_MAX);
                     let why = format!("${name} is not overridden when {r} does not match");
                     self.conditional_read(u, r, why, out);
                 }
@@ -1165,7 +1256,7 @@ impl<'a> Unmatched<'a> {
                 if let Some(at) = self.outer(chain, name, sc, defs, out) {
                     let what = format!("not overridden when {rel} does not match");
                     budget::spend(2 * budget::copy_units(what.len()));
-                    out.later.push((at, name.into(), u.at.clone(), what));
+                    out.later.push((at, d, u.at.clone(), what));
                 }
             }
         }
@@ -1207,15 +1298,13 @@ impl<'a> Unmatched<'a> {
     /// nearest first: the job, then each base, the last first, with its own
     /// chain; once each. A map reached through an `extends:` that a
     /// conditionally included file adds carries that file's rel (R-3x).
-    fn chain(&self, pre: &'a Map, job: &str, out: &mut Scan) -> Vec<Link<'a>> {
-        let (mut todo, mut seen, mut maps) =
-            (vec![(job.to_string(), None)], HashSet::new(), Vec::new());
+    fn chain(&self, pre: &'a Map, job: &'a str, out: &mut Scan) -> Vec<Link<'a>> {
+        let (mut todo, mut seen, mut maps) = (vec![(job, None)], HashSet::new(), Vec::new());
         while let Some((k, via)) = todo.pop() {
-            let Some(Value::Map(m)) = pre.get(&k).filter(|_| out.tick() && seen.insert(k.clone()))
-            else {
+            let Some(Value::Map(m)) = pre.get(k).filter(|_| out.tick() && seen.insert(k)) else {
                 continue;
             };
-            let added = self.added.get(k.as_str()).map_or(&[][..], Vec::as_slice);
+            let added = self.added.get(k).map_or(&[][..], Vec::as_slice);
             let extends = added.iter().find(|(a, _)| *a == "extends");
             let next = via.or(extends.map(|(_, rel)| *rel));
             let names = bases(m).and_then(Result::ok).unwrap_or_default();
@@ -1259,7 +1348,7 @@ fn takes_default(job: &Map, key: &str) -> bool {
 
 /// A map of a job's `extends` chain: its name, the map, and the rel of the
 /// conditionally included file whose added `extends:` reaches it (R-3x).
-type Link<'p> = (String, &'p Map, Option<&'p str>);
+type Link<'p> = (&'p str, &'p Map, Option<&'p str>);
 
 /// The names of the keys of a job (or of `default:`), once per key: every
 /// string scalar except the target positions, `variables:` and `extends`.
@@ -1480,6 +1569,8 @@ pub(super) fn close(uses: &[Use<Target>], scan: Scan, defs: &[Definition]) -> Ve
             continue;
         }
         let Definition { name, at, .. } = &defs[f.0 as usize];
+        // Kept once per name the value reads; a printer cuts it so (D703).
+        let name = clip(name, TEXT_MAX);
         let what = match env_only {
             true => format!("${name}, read only through the environment"),
             false => format!("${name}"),
@@ -1572,7 +1663,6 @@ mod tests {
     use super::*;
     use crate::pipeline::budget;
     use crate::pipeline::load::Loader;
-    use crate::pipeline::uses::file_targets;
     use crate::pipeline::value::{alias_dag, steps};
     use crate::pipeline::{Inputs, MAIN, RootKind, Scopes, build, uses_of};
     use pin_core::files::MemFiles;
@@ -1598,17 +1688,17 @@ mod tests {
     /// `setup` with the plugin's `image-paths`.
     fn setup_with(text: &str, image_paths: &[&str]) -> Setup {
         let files = MemFiles::new().run(MAIN, text);
-        let mut loader = Loader::new(&files);
-        let root = loader.load(MAIN).unwrap();
         let inputs = Inputs {
             image_paths: ImagePaths::parse_all(image_paths.iter().copied()).unwrap(),
             ..Inputs::default()
         };
+        let mut loader = Loader::new(&files).with_image_paths(&inputs.image_paths);
+        let root = loader.load(MAIN).unwrap();
         let built = build(&mut loader, &inputs, &root);
         let explicit = built
             .models
             .iter()
-            .flat_map(|m| file_targets(m, &inputs.image_paths))
+            .flat_map(|m| &m.facts.targets)
             .filter(|(_, explicit, _)| *explicit)
             .map(|(_, _, s)| (s.site.file, s.site.span.start))
             .collect();
@@ -1651,6 +1741,28 @@ mod tests {
                 out,
             );
         }
+    }
+
+    /// Security review 4, P1: of the names in a text each is kept once and
+    /// paid for, so what the scan keeps ends at the budget. It costs no step:
+    /// those are for reads (`shapes_reach_the_unit_cap`).
+    #[test]
+    fn names_kept_of_a_text_are_paid_for() {
+        let kept_of = |text: &str| {
+            let s = setup(&format!("j: {{script: [\"{text}\"]}}\n"));
+            let mut out = Scan::with_cap(200);
+            let _meter = budget::Meter::start(400);
+            s.scan(&mut out);
+            let kept: usize = out.names.values().map(|(_, names)| names.len()).sum();
+            (kept, out.cut())
+        };
+        assert_eq!(kept_of(&"$a".repeat(1000)), (1, false));
+        let many: String = (0..1000).map(|i| format!("$V{i}")).collect();
+        let (kept, cut) = kept_of(&many);
+        assert!(cut && kept <= 200, "{kept} names, cut: {cut}");
+        let read = many[..many.find("$V90").unwrap()].to_string();
+        let (kept, cut) = kept_of(&read);
+        assert_eq!((kept, cut), (90, false), "a step for each read only");
     }
 
     /// `(definition name, its line, occurrence line, what)`, sorted.
@@ -1842,6 +1954,19 @@ mod tests {
     }
 
     #[test]
+    fn occ_shared_include_target_is_read_where_no_use() {
+        // Security review 5, L1 (D705): nested anchors share their scalars, so
+        // the `project` of one entry's use is the same scalar as that of an
+        // entry without `ref:`, which is no use but reads `TAG`'s value.
+        let text = "include:\n\
+            \x20 - &lib {project: &p r.io/ci-lib:1.0, ref: $CI_DEFAULT_BRANCH, file: a.yml}\n\
+            \x20 - {<<: *lib, file: b.yml}\n\
+            \x20 - {project: *p, file: c.yml}\n\
+            variables: {TAG: *p}\nj: {image: \"$TAG\", script: [x]}\n";
+        assert_eq!(occs(text), [row("TAG", 1, 1, "include")]);
+    }
+
+    #[test]
     fn occ_default_before_script_job_scope() {
         // H1: `default:` is bound where a job runs it: job `a` reads its own
         // `TAG`, job `b` the global one.
@@ -1893,6 +2018,46 @@ mod tests {
                 row("TAG", 8, 5, "include inputs")
             ]
         );
+    }
+
+    /// D629: a `RefTag`'s path borrows nothing, so every [`open`] path keeps
+    /// its segments without the tree (all paths of ≤ 4 steps).
+    #[test]
+    fn lasting_keeps_every_open_path() {
+        let steps = [
+            "job",
+            "include",
+            "image",
+            "name",
+            "services",
+            "component",
+            "project",
+            "ref",
+            "variables",
+        ];
+        let steps: Vec<Seg<'static>> = (steps.into_iter().map(Seg::Key))
+            .chain([Seg::Item])
+            .collect();
+        let mut paths: Vec<Vec<Seg<'static>>> = vec![Vec::new()];
+        let mut done = 0;
+        for _ in 0..4 {
+            let end = paths.len();
+            for i in done..end {
+                for &step in &steps {
+                    let mut longer = paths[i].clone();
+                    longer.push(step);
+                    paths.push(longer);
+                }
+            }
+            done = end;
+        }
+        let mut forms = HashSet::new();
+        for open in paths.iter().filter_map(|p| open(p)) {
+            let kept: Vec<Seg<'static>> = open.iter().map(|s| lasting(*s)).collect();
+            assert_eq!(kept, open);
+            forms.insert(open);
+        }
+        assert_eq!(forms.len(), 15, "{forms:?}");
     }
 
     #[test]

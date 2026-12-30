@@ -2,13 +2,14 @@
 //! scalar (M7 §F.8, D88) and the helm chart targets found in it.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use pin_core::text::LineIndex;
 use pin_core::yaml::{PathSeg, ScalarRef, Style};
 
 use crate::HELM_OCI;
 use crate::discover::{HelmVersion, PinTarget};
-use crate::helm_cmd::{chart_uses, push_destinations};
+use crate::helm_cmd::{Arg, chart_uses, push_destinations};
 use crate::shell::{Shape, tokenize};
 
 /// One verified run: `value[dec..dec + len] == text[raw..raw + len]`.
@@ -172,6 +173,17 @@ pub(crate) fn helm_targets(text: &str, lines: &LineIndex, s: &ScalarRef) -> Vec<
         Shape::Quoted => (start + 1, end - 1),
         Shape::Plain | Shape::Complex => (start, end),
     };
+    let version = |a: &Arg| HelmVersion {
+        value: a.value.clone(),
+        span: Some(a.shape)
+            .filter(|sh| *sh != Shape::Complex)
+            .and_then(|_| map.range(a.start..a.end))
+            .map(|r| (r.start, r.end)),
+        dec: inner(a.start, a.end, a.shape),
+    };
+    let scalar = Arc::new(s.clone());
+    // The charts of a command follow each other: its version is built once.
+    let mut last: Option<(&Arc<Arg>, Arc<HelmVersion>)> = None;
     uses.iter()
         .map(|u| {
             let w = &u.chart;
@@ -184,17 +196,13 @@ pub(crate) fn helm_targets(text: &str, lines: &LineIndex, s: &ScalarRef) -> Vec<
                 start: r.start,
                 end: r.end,
                 value: w.value.clone(),
-                version: u.version.as_ref().map(|a| HelmVersion {
-                    value: a.value.clone(),
-                    span: Some(a.shape)
-                        .filter(|sh| *sh != Shape::Complex)
-                        .and_then(|_| map.range(a.start..a.end))
-                        .map(|r| (r.start, r.end)),
-                    dec: inner(a.start, a.end, a.shape),
+                version: u.version.as_ref().map(|a| match &last {
+                    Some((of, v)) if Arc::ptr_eq(of, a) => Arc::clone(v),
+                    _ => Arc::clone(&last.insert((a, Arc::new(version(a)))).1),
                 }),
                 devel: u.devel,
                 skip: u.problem.clone(),
-                scalar: s.clone(),
+                scalar: Arc::clone(&scalar),
                 dec: inner(w.start, w.end, w.shape),
             }
         })

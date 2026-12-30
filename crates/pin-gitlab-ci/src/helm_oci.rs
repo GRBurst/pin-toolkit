@@ -624,7 +624,7 @@ mod tests {
             version: Some(v), ..
         } = &mut t
         {
-            v.span = None;
+            std::sync::Arc::make_mut(v).span = None;
         }
         let new = ChartRef::parse(&format!("oci://h.io/c@sha256:{}", "a".repeat(64))).unwrap();
         let f = written(

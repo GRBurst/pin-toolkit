@@ -384,11 +384,10 @@ fn not_read_reasons(text: &str) -> Vec<String> {
     re.captures_iter(text).map(|c| c[1].to_string()).collect()
 }
 
-/// `<local>` (V §6.1 L2, D500, D511): no local source is read in this
-/// version, so every `… is not read (<why>)` — row, note or JSON reason —
-/// says `no local copy; ` and then its remote part; and a `sources` entry
-/// that is a local path adds the note `local paths are not read in this
-/// version`. Over every corpus of `follow_api.rs` and the S60 fixture, with
+/// `<local>` (V §6.1 L2, D500, D511, D654): there is no local copy here,
+/// so every `… is not read (<why>)` — row, note or JSON reason — says
+/// `no local copy; ` and then its remote part; and a `sources` entry whose
+/// local path is no checkout adds a warning (D650). Over every corpus of `follow_api.rs` and the S60 fixture, with
 /// the switch off, with remote reads off for the host, and as JSON.
 #[tokio::test]
 async fn local_reason_is_no_local_copy() {
@@ -447,6 +446,6 @@ async fn local_reason_is_no_local_copy() {
         "--api-includes",
     ];
     let text = corpus_run(s22, &flags, local).await;
-    let note = "sources entry teama/ci-lib (global config) is not used (local paths are not read in this version)";
-    assert!(text.contains(note), "{text}");
+    let warning = "sources entry teama/ci-lib (global config): not a checkout of teama/ci-lib";
+    assert!(text.contains(warning), "{text}");
 }

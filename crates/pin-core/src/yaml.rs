@@ -376,6 +376,8 @@ fn mask_templates(text: &str) -> (String, Vec<Range<usize>>) {
 #[derive(Debug)]
 struct Walked {
     nodes: Vec<Node>,
+    /// See `Walker::breaks`.
+    breaks: Vec<Range<usize>>,
     flows: Vec<Range<usize>>,
 }
 
@@ -400,6 +402,9 @@ struct Walker<'a> {
     flows: Vec<Range<usize>>,
     /// The open outermost flow collection: its start and `depth` before it.
     flow: Option<(usize, usize)>,
+    /// The scalar tokens holding a line break that are no node: keys, and all
+    /// below a local tag or a complex key (D639).
+    breaks: Vec<Range<usize>>,
     /// Open collections, skipped ones included: at most [`MAX_DEPTH`].
     depth: usize,
     /// The bytes the paths of `nodes` hold: at most `path_max`.
@@ -635,6 +640,7 @@ impl Walker<'_> {
         span: &Span,
     ) -> Result<(), ScanError> {
         if self.at_key() {
+            self.no_node(&value, style, anchor > 0 || tag.is_some(), span);
             if let Some(Frame::Map { key, want_key, .. }) = self.stack.last_mut() {
                 *key = Some(PathSeg::Key(value.into_owned()));
                 *want_key = false;
@@ -642,6 +648,7 @@ impl Walker<'_> {
             return Ok(());
         }
         if let Some(tag) = opaque_tag(tag) {
+            self.no_node(&value, style, true, span);
             let path = self.path(span)?;
             self.nodes.push(Node::Tagged {
                 path,
@@ -652,12 +659,7 @@ impl Walker<'_> {
             return Ok(());
         }
         let (s, e) = self.bytes(span)?;
-        let style = match style {
-            ScalarStyle::Plain => Style::Plain,
-            ScalarStyle::SingleQuoted => Style::Single,
-            ScalarStyle::DoubleQuoted => Style::Double,
-            ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
-        };
+        let style = style_of(style);
         let range = if style == Style::Plain && value.is_empty() {
             s..s
         } else {
@@ -724,6 +726,21 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// Keeps the token of a scalar that is no node when it spans lines
+    /// (`breaks`); `props`: it has an anchor or a tag.
+    fn no_node(&mut self, value: &str, style: ScalarStyle, props: bool, span: &Span) {
+        let style = style_of(style);
+        let Ok((s, e)) = self.bytes(span) else { return };
+        // The parser's span of an empty plain scalar is the next token.
+        if style == Style::Plain && value.is_empty() || !self.src[s..e].contains(&b'\n') {
+            return;
+        }
+        let token = token_span(self.src, s, e, style, props).unwrap_or(s..e);
+        if self.src[token.clone()].contains(&b'\n') {
+            self.breaks.push(token);
+        }
+    }
+
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
         self.note_flow(&ev, span)?;
         match ev {
@@ -739,6 +756,9 @@ impl Walker<'_> {
         }
         if let Some((depth, was_key)) = self.skip {
             match ev {
+                Event::Scalar(value, style, anchor, tag) => {
+                    self.no_node(&value, style, anchor > 0 || tag.is_some(), span);
+                }
                 Event::MappingStart(..) | Event::SequenceStart(..) => {
                     self.skip = Some((depth + 1, was_key));
                 }
@@ -810,11 +830,20 @@ pub fn number_keeps_text(plain: &str) -> bool {
         .is_ok_and(|f| (1e-4..1e6).contains(&f) && f.to_string() == plain)
 }
 
+fn style_of(style: ScalarStyle) -> Style {
+    match style {
+        ScalarStyle::Plain => Style::Plain,
+        ScalarStyle::SingleQuoted => Style::Single,
+        ScalarStyle::DoubleQuoted => Style::Double,
+        ScalarStyle::Literal | ScalarStyle::Folded => Style::Block,
+    }
+}
+
 /// Whether the byte `at` lies strictly inside the token of a scalar or alias
 /// in `nodes`: a line break there is part of a multi-line scalar (or of a
 /// quoted one's escape), so nothing — a comment — may be inserted at it
 /// (review M2). Keys and the subtrees of [`Node::Tagged`] are not nodes
-/// and not covered.
+/// and not covered ([`scan_breaks`] has them).
 pub fn inside_token(nodes: &[Node], at: usize) -> bool {
     nodes.iter().any(|n| match n {
         Node::Scalar(ScalarRef { span, .. }) | Node::Alias { span, .. } => {
@@ -856,13 +885,16 @@ fn walk(
         nodes: Vec::new(),
         flows: Vec::new(),
         flow: None,
+        breaks: Vec::new(),
         depth: 0,
         path_bytes: 0,
         path_max,
     };
+    let mut at = 0;
     for item in Parser::new_from_str(src) {
         let built = walker.path_bytes;
         let (ev, span) = item.map_err(|e| {
+            parsed(&mut at, e.marker().index());
             let marker = (e.info() == TAB_AFTER_COLON).then(|| e.marker().index());
             let err = ScanError {
                 line: Some(e.marker().line()),
@@ -870,14 +902,35 @@ fn walk(
             };
             (err, marker, built)
         })?;
+        parsed(&mut at, span.end.index());
         walker
             .event(ev, &span)
             .map_err(|e| (e, None, walker.path_bytes))?;
     }
     Ok(Walked {
         nodes: walker.nodes,
+        breaks: walker.breaks,
         flows: walker.flows,
     })
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local!(static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// The characters the parser has got through on this thread since the last
+/// call, over every parse, so that tests bound the work without a clock.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn take_parsed() -> usize {
+    PARSED.take()
+}
+
+/// One parse moved from char `at` to `to` (counted in tests only).
+fn parsed(at: &mut usize, to: usize) {
+    let to = to.max(*at);
+    #[cfg(any(test, feature = "test-support"))]
+    PARSED.set(PARSED.get() + (to - *at));
+    *at = to;
 }
 
 /// `src` with the tab run that ends at char `marker` blanked (tab → space:
@@ -1091,6 +1144,23 @@ pub fn flow_spans(text: &str, opts: ScanOpts) -> Result<Vec<Range<usize>>, ScanE
     scan_within(text, opts, RETRY_BUDGET).map(|w| w.flows)
 }
 
+/// [`scan`] without masking, and the spans of the tokens holding a line break
+/// that are no node: mapping keys, and every scalar below a local tag or in a
+/// complex key. Nothing may be inserted at those breaks either (D639).
+pub fn scan_breaks(text: &str) -> Result<(Vec<Node>, Vec<Range<usize>>), ScanError> {
+    if let Some(err) = bare_cr(text) {
+        return Err(err);
+    }
+    let walked = scan_plain(text, &LineIndex::new(text), &mut { RETRY_BUDGET })?;
+    Ok((walked.nodes, walked.breaks))
+}
+
+fn scan_plain(text: &str, lines: &LineIndex, budget: &mut usize) -> Result<Walked, ScanError> {
+    let src = text.to_string();
+    let plain = parse(text, src, lines, &[], budget, MAX_PATH_BYTES, None);
+    plain.map(|(walked, _)| walked)
+}
+
 /// Bytes of text the tab retries may re-parse in all (each retry parses
 /// the file again, up to the next flagged tab): bounds a file full of tab
 /// separators to seconds. Beyond it the parser's error is returned.
@@ -1102,16 +1172,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Walked, 
     }
     let lines = LineIndex::new(text);
     if !opts.mask_templates {
-        let plain = parse(
-            text,
-            text.to_string(),
-            &lines,
-            &[],
-            &mut budget,
-            MAX_PATH_BYTES,
-            None,
-        );
-        return plain.map(|(walked, _)| walked);
+        return scan_plain(text, &lines, &mut budget);
     }
     let (masked, mask) = mask_templates(text);
     match parse(
@@ -1132,7 +1193,7 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Walked, 
     }
 }
 
-/// The nodes of `src` (the text the parser sees) and the final scan copy,
+/// What [`walk`] finds in `src` (the text the parser sees) and the final scan copy,
 /// with the tab retries of [`scan`] within `budget`. `path_max` bounds
 /// each walk; with `spent` (D574: a shared budget) it bounds them in
 /// total: each failed walk adds the path bytes it built to `spent`, and
@@ -2243,22 +2304,46 @@ mod tests {
 
     /// Linear: the crossing check finds each mask's line in one lookup, not
     /// by a scan back to the line start (1 MiB of templates on one line).
+    /// 4 times the text may take at most 8 times the thread CPU time
+    /// (linear is about 4, quadratic about 16; best of 3, whatever the
+    /// load), and 1 MiB has a 5 s bound. The wait only ends a hang.
     #[test]
     fn crossing_check_is_linear() {
         const MIB: usize = 1 << 20;
-        let texts = [
-            format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(MIB / 7)),
-            format!("a: x{}\nb: c\n", "{{ x }}".repeat(MIB / 7)),
-        ];
-        for t in texts {
+        fn cpu(t: &std::sync::Arc<String>) -> f64 {
             let (tx, rx) = std::sync::mpsc::channel();
+            let t = t.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(scan(&t, mask_on()).map(|n| n.len()));
+                let start = crate::test_clock::thread_cpu();
+                let got = scan(&t, mask_on()).map(|n| n.len());
+                let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
             });
-            let got = rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("scan did not finish within 5 s");
+            let (got, secs) = rx
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("scan did not finish within 120 s");
             assert_eq!(got, Ok(2));
+            secs
+        }
+        let shapes: [fn(usize) -> String; 2] = [
+            |len| format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(len / 7)),
+            |len| format!("a: x{}\nb: c\n", "{{ x }}".repeat(len / 7)),
+        ];
+        for (i, shape) in shapes.into_iter().enumerate() {
+            let small = std::sync::Arc::new(shape(MIB / 4));
+            let big = std::sync::Arc::new(shape(MIB));
+            let mut bound = crate::test_clock::CpuBound::new(&format!("text {i}"), 5.0);
+            let (mut small_best, mut big_best) = (f64::INFINITY, f64::INFINITY);
+            for _ in 0..3 {
+                small_best = small_best.min(cpu(&small));
+                let secs = cpu(&big);
+                big_best = big_best.min(secs);
+                bound.took(secs);
+            }
+            assert!(
+                big_best <= 8.0 * small_best + 0.05,
+                "text {i}: 1 MiB {big_best:.3} s CPU, 256 KiB {small_best:.3} s"
+            );
+            bound.check();
         }
     }
 
