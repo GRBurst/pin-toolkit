@@ -1,0 +1,13 @@
+apiVersion: v2
+name: app
+dependencies:
+- {name: redis, version: ~1.2, repository: https://r/x}
+- { version: '^1' , name: redis, alias: "b # c", repository: "https://r/x" }
+- {name: redis, alias: d,
+   version: ~1.2, repository: https://r/x}
+# the line of the version ends inside the braces
+- {name: redis, alias: e, version: ~1.2, repository: https://r/x,
+  }
+- {name: redis, alias: f, version: ~1.2,
+   repository: https://r/x}
+- {name: redis, alias: g, version: 1.2.7, repository: https://r/x}

@@ -1,0 +1,12 @@
+---
+source: crates/pin-helm/tests/deps_properties.rs
+expression: "visible(&Report::new(rows).render_human())"
+---
+Chart.yaml:4  helm:chart-dependency  pinned  ~1.2 -> 1.2.7  # https://r/x/redis:~1.2
+Chart.yaml:5  helm:chart-dependency  skipped (existing comment; pinning would lose constraint ^1)  '^1' -> -  # https://r/x/redis:^1
+Chart.yaml:7  helm:chart-dependency  pinned  ~1.2 -> 1.2.7  # https://r/x/redis:~1.2
+Chart.yaml:9  helm:chart-dependency  skipped (no safe place for comment)  ~1.2 -> -  # https://r/x/redis:~1.2
+Chart.yaml:11  helm:chart-dependency  skipped (no safe place for comment)  ~1.2 -> -  # https://r/x/redis:~1.2
+Chart.yaml:13  helm:chart-dependency  ok  1.2.7 -> -  # https://r/x/redis:1.2.7
+pinned: 2, ok: 1, updated: 0, skipped: 3, unresolved: 0
+follow-up: helm dependency update .

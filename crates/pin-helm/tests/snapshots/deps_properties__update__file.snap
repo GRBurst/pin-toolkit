@@ -1,0 +1,29 @@
+---
+source: crates/pin-helm/tests/deps_properties.rs
+expression: visible(&after)
+---
+apiVersion: v2
+name: app
+dependencies:
+- name: redis
+  version: 1.2.7  # ~1.2
+  repository: https://r/x
+- name: redis
+  version: 1.9.0
+  repository: https://r/x
+- name: redis
+  version: "1.9.0" # note
+  repository: oci://h.example/p
+- name: redis
+  version: 1.9.0  # ~1.2
+  repository: https://r/x
+- name: postgresql
+  version: 13.1.0  # 12.x || 13.x
+  repository: https://r/x
+- name: common
+  version: 1.18.0
+  repository: "@stable"
+- name: redis
+  version: 1.2.7  # ~1.2
+  repository: https://r/x
+- {name: redis, version: 1.9.0, repository: https://r/x}  # ^1

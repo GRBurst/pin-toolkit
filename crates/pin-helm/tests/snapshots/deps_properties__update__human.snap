@@ -1,0 +1,14 @@
+---
+source: crates/pin-helm/tests/deps_properties.rs
+expression: "visible(&Report::new(rows).render_human())"
+---
+Chart.yaml:5  helm:chart-dependency  updated  1.2.5 -> 1.2.7  # https://r/x/redis:1.2.5
+Chart.yaml:8  helm:chart-dependency  updated  1.2.5 -> 1.9.0  # https://r/x/redis:1.2.5
+Chart.yaml:11  helm:chart-dependency  updated  "1.2.5" -> "1.9.0"  # oci://h.example/p/redis:1.2.5
+Chart.yaml:14  helm:chart-dependency  ok  1.9.0 -> -  # https://r/x/redis:1.9.0
+Chart.yaml:17  helm:chart-dependency  updated  12.0.0 -> 13.1.0  # https://r/x/postgresql:12.0.0
+Chart.yaml:20  helm:chart-dependency  updated  =1.17.1 -> 1.18.0  # https://r/x/common:=1.17.1
+Chart.yaml:23  helm:chart-dependency  pinned  ~1.2 -> 1.2.7  # https://r/x/redis:~1.2
+Chart.yaml:25  helm:chart-dependency  updated  1.2.5 -> 1.9.0  # https://r/x/redis:1.2.5
+pinned: 1, ok: 1, updated: 6, skipped: 0, unresolved: 0
+follow-up: helm dependency update .

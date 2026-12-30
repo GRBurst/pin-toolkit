@@ -1,0 +1,39 @@
+---
+source: crates/pin-helm/tests/deps_properties.rs
+expression: visible(&after)
+---
+# One dependency of each kind.
+apiVersion: v2
+name: app
+version: 0.1.0
+dependencies:
+  - name: redis
+    version: 1.2.7  # ~1.2
+    repository: https://r/x
+  - name: postgresql
+    repository: https://r/x/
+    version: 12.5.9  # 12.x.x
+    condition: postgresql.enabled
+  - name: common
+    version: 2.2.3+b1  # ^2
+    repository: "@stable"
+    tags:
+      - version
+  - name: redis
+    alias: cache
+    version: 1.2.7  # 1.2 - 1.4
+    repository: oci://h.example/p
+  # exact: nothing to do
+  - name: redis
+    version: 1.2.5
+    repository: https://r/x
+  - name: lib
+    version: ~0.1
+    repository: file://../lib
+  # its newest version is written 1.2, which is a range for Helm
+  - name: odd
+    version: ~1
+    repository: https://r/x
+maintainers:
+  - name: me
+    version: ~1.2
