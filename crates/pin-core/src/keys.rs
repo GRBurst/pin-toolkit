@@ -633,13 +633,14 @@ pub static KEYS: &[Key] = &[
     )
     .class(Class::Leak)
     .merge(Merge::Replace),
-    // P §6.1, D519: global only; the folders whose group files apply.
+    // P §6.1, D519: global only; the folders whose group files apply and
+    // whose child checkouts serve includes (VD46).
     Key::new(
         name::TRUSTED_GROUPS,
         Kind::Strings,
         Dflt::Empty,
         G,
-        "Folders below $HOME (`~/x` or absolute) whose .pin-toolkit.toml files outside a repository configure the repositories below them (see README \"Group config\")",
+        "Folders below $HOME (`~/x` or absolute) whose .pin-toolkit.toml files outside a repository configure the repositories below them and whose child checkouts serve includes, whoever owns them (see README \"Group config\")",
     )
     .class(Class::Trust)
     .merge(Merge::Replace),
@@ -1365,6 +1366,12 @@ mod tests {
         assert_eq!((k.class, k.merge), (Class::Trust, Merge::Replace));
         assert_eq!((k.env, k.flags), (None, &[] as &[&str]));
         assert!(k.doc.contains("see README \"Group config\""), "{}", k.doc);
+        // V1e-2a (VD46): listing a folder also trusts its child checkouts.
+        assert!(
+            k.doc.contains("child checkouts serve includes"),
+            "{}",
+            k.doc
+        );
         let k = get(name::GROUP_CONFIG_IN_CI).expect("group-config-in-ci");
         let gec = Layers::GLOBAL.or(Layers::ENV).or(Layers::CLI);
         assert_eq!(k.layers, gec);
