@@ -2149,31 +2149,45 @@ mod tests {
 
     /// Linear: the crossing check finds each mask's line in one lookup, not
     /// by a scan back to the line start (1 MiB of templates on one line).
-    /// Thread CPU time; the wait only ends a hang.
+    /// 4 times the text may take at most 8 times the thread CPU time
+    /// (linear is about 4, quadratic about 16; best of 3, whatever the
+    /// load), and 1 MiB has a 5 s bound. The wait only ends a hang.
     #[test]
     fn crossing_check_is_linear() {
         const MIB: usize = 1 << 20;
-        let texts = [
-            format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(MIB / 7)),
-            format!("a: x{}\nb: c\n", "{{ x }}".repeat(MIB / 7)),
+        fn cpu(t: &std::sync::Arc<String>) -> f64 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = t.clone();
+            std::thread::spawn(move || {
+                let start = crate::test_clock::thread_cpu();
+                let got = scan(&t, mask_on()).map(|n| n.len());
+                let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
+            });
+            let (got, secs) = rx
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("scan did not finish within 120 s");
+            assert_eq!(got, Ok(2));
+            secs
+        }
+        let shapes: [fn(usize) -> String; 2] = [
+            |len| format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(len / 7)),
+            |len| format!("a: x{}\nb: c\n", "{{ x }}".repeat(len / 7)),
         ];
-        for (i, t) in texts.into_iter().enumerate() {
-            let t = std::sync::Arc::new(t);
+        for (i, shape) in shapes.into_iter().enumerate() {
+            let small = std::sync::Arc::new(shape(MIB / 4));
+            let big = std::sync::Arc::new(shape(MIB));
             let mut bound = crate::test_clock::CpuBound::new(&format!("text {i}"), 5.0);
-            while bound.again() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let t = t.clone();
-                std::thread::spawn(move || {
-                    let start = crate::test_clock::thread_cpu();
-                    let got = scan(&t, mask_on()).map(|n| n.len());
-                    let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
-                });
-                let (got, secs) = rx
-                    .recv_timeout(std::time::Duration::from_secs(120))
-                    .expect("scan did not finish within 120 s");
-                assert_eq!(got, Ok(2));
+            let (mut small_best, mut big_best) = (f64::INFINITY, f64::INFINITY);
+            for _ in 0..3 {
+                small_best = small_best.min(cpu(&small));
+                let secs = cpu(&big);
+                big_best = big_best.min(secs);
                 bound.took(secs);
             }
+            assert!(
+                big_best <= 8.0 * small_best + 0.05,
+                "text {i}: 1 MiB {big_best:.3} s CPU, 256 KiB {small_best:.3} s"
+            );
             bound.check();
         }
     }

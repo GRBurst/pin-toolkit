@@ -1,6 +1,7 @@
 //! Speed bounds of tests: a thread's CPU time, and a bound whose miss counts
 //! only on a host quiet enough to measure on.
 
+use std::io::Write;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -9,11 +10,20 @@ pub fn thread_cpu() -> f64 {
     static START: OnceLock<Instant> = OnceLock::new();
     std::fs::read_to_string("/proc/thread-self/schedstat")
         .ok()
-        .and_then(|s| s.split(' ').next()?.parse::<u64>().ok())
+        .and_then(|s| schedstat_ns(&s))
         .map_or_else(
             || START.get_or_init(Instant::now).elapsed().as_secs_f64(),
             |ns| ns as f64 / 1e9,
         )
+}
+
+/// The CPU nanoseconds of a `schedstat` line, unless the thread was never
+/// counted as scheduled (no accounting: `0 0 0`). `ns` alone can be 0 on a
+/// fresh thread.
+fn schedstat_ns(line: &str) -> Option<u64> {
+    let mut fields = line.split_whitespace();
+    let ns = fields.next()?.parse().ok()?;
+    (fields.nth(1)? != "0").then_some(ns)
 }
 
 /// The load figures when the 1-minute average or the number of other running
@@ -91,6 +101,50 @@ impl CpuBound {
             return;
         }
         assert!(!self.quiet_miss, "{what}: {best:.1} s CPU, over {secs} s");
-        eprintln!("inconclusive: {what}: {best:.1} s CPU, over {secs} s ({busy})");
+        // not `eprintln!`: libtest hides that in a passing test
+        let _ = writeln!(
+            std::io::stderr(),
+            "inconclusive: {what}: {best:.1} s CPU, over {secs} s ({busy})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedstat_without_accounting_is_absent() {
+        assert_eq!(schedstat_ns("0 0 0\n"), None);
+        assert_eq!(schedstat_ns("0 0 1\n"), Some(0));
+        assert_eq!(schedstat_ns("1500 20 3\n"), Some(1500));
+        assert_eq!(schedstat_ns(""), None);
+    }
+
+    /// Runs itself again as a child process, to see what libtest lets through.
+    #[test]
+    fn inconclusive_shows_in_a_passing_test() {
+        const CHILD: &str = "PIN_CPU_BOUND_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // a miss with no quiet one, whatever the host's load
+            CpuBound {
+                best: 1.0,
+                ..CpuBound::new("probe", 0.0)
+            }
+            .check();
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_clock::tests::inconclusive_shows_in_a_passing_test",
+            ])
+            .env(CHILD, "1")
+            .env_remove("RUST_TEST_NOCAPTURE")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains("inconclusive: probe"), "{err:?}");
     }
 }
