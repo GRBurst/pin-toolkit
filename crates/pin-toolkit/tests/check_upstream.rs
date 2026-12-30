@@ -1,0 +1,193 @@
+//! V1e2b.T14 (`docs/plans/v1e2b-check-upstream.md`): the switch
+//! `check-upstream` through the binary. The scene, and what is checked after
+//! every run, are in `support/upstream.rs` (§G.1).
+#![cfg(all(feature = "gitlab-ci", feature = "helm"))]
+
+mod support;
+#[path = "support/upstream.rs"]
+mod upstream;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use support::{MARKER, ScriptedTerminal, digest_of, write};
+use upstream::{Expect, LIB, LIB_URL, Opts, PRIMARY, Read, STALE, Scene};
+
+/// The request for `file` of `project` at `git_ref` on the primary, without a
+/// token.
+fn asked(project: &str, git_ref: &str, file: &str) -> Read {
+    Read {
+        host: PRIMARY.into(),
+        project: project.into(),
+        file: file.into(),
+        git_ref: git_ref.into(),
+        token: None,
+    }
+}
+
+/// The row of `app`'s image when GitLab's `build.yml` is read: it reads `$TAG`.
+const SHARED: &str =
+    "gitlab-ci:image  skipped ($TAG is also used at teama/ci-lib:build.yml:7 (script))  ";
+
+/// `TAG` and the image that uses it, after the includes of a pipeline.
+const USES_TAG: &str =
+    "variables:\n  TAG: \"1.0\"\napp:\n  image: registry.example.com/teama/app:$TAG\n";
+
+/// An included file that has nothing to do with `build.yml`, whose job a
+/// second `lib-build` would replace.
+const OTHER: &str = "other:\n  script: [make]\n";
+
+/// That row when the copy's `build.yml` is read.
+fn pinned() -> String {
+    let digest = digest_of("registry.example.com/teama/app:1.0");
+    format!("gitlab-ci:image  pinned  1.0 -> 1.0@{digest}  ")
+}
+
+/// D655's note: `app` read the copy's `build.yml` of the default branch.
+fn copy_note(commit: &str) -> String {
+    format!(
+        "pin-toolkit: note: include teama/ci-lib:build.yml is read from the local copy ../lib at \
+         refs/remotes/origin/HEAD ({commit})"
+    )
+}
+
+/// Every part of the helper's interface (§G.1) at work in one run: two
+/// checkouts of two projects, a tag, a redirect, three config files, env and
+/// flags, a terminal, a token in the log.
+#[tokio::test]
+async fn helper_covers_its_interface() {
+    let s = Scene::new("helper");
+    let includes = "include:\n  - project: teama/ci-lib\n    file: build.yml\n  \
+                    - project: teama/ci-lib\n    ref: v1\n    file: tagged.yml\n  \
+                    - project: teama/tools\n    ref: dev\n    file: run.yml\n";
+    s.app(&format!("{includes}{USES_TAG}"));
+    let git = "git@gitlab.example.com:teama/tools.git";
+    let tools = s.checkout("tools", git, Some("dev"), &[("run.yml", OTHER)]);
+    let tagged = s.tag("lib", "v1", &[("tagged.yml", OTHER)]);
+    s.redirect(PRIMARY, "teama/tools", "run.yml", "/api/v4/projects/123/x");
+    let global = s.global(
+        "[repo-remote-reads]\nmode = \"ask\"\n\
+         [hosts.\"gitlab.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"STUB_TOKEN\"\n",
+    );
+    s.group_config("[pin]\nstyle = \"digest\"\n");
+    s.repo_config("[plugins.gitlab-ci]\ncheck-upstream = true\n");
+    let term = ScriptedTerminal::tty(&["y"]);
+    let ran = s
+        .run(Opts {
+            cwd: "g/app",
+            argv: &["-v", "--check", "--global-config", global.to_str().unwrap()],
+            env: &[("STUB_TOKEN", "stub-token")],
+            term: Some(term),
+            expect: Expect::Upstream,
+        })
+        .await;
+    let stderr = &ran.out.stderr;
+    let token = Some(("PRIVATE-TOKEN".to_owned(), "stub-token".to_owned()));
+    let with_token = |r: Read| Read {
+        token: token.clone(),
+        ..r
+    };
+    let want = [
+        asked(LIB, "HEAD", "build.yml"),
+        asked("teama/tools", "dev", "run.yml"),
+    ];
+    assert_eq!(ran.reads, want.map(with_token), "{stderr}");
+    let at = "/gl/gitlab.example.com/projects/teama%2Ftools/repository/files/run.yml/raw";
+    assert!(ran.requests.contains(&format!("GET {at}")));
+    assert!(ran.transcript.contains("check-upstream"), "{stderr}");
+    assert_eq!(ran.lines("group ../.pin-toolkit.toml").len(), 1, "{stderr}");
+    assert_eq!(ran.lines(&format!("refs/tags/v1 ({tagged})")).len(), 1);
+    let moved = format!("read from the local copy at {tools}; GitLab could not be asked");
+    assert_eq!(ran.lines(&moved).len(), 1, "{stderr}");
+    assert!(ran.out.stdout.contains(SHARED), "{}", ran.out.stdout);
+    // A second checkout in the place of the first: nothing is left of it.
+    s.checkout("tools", LIB_URL, None, &[("other.yml", STALE)]);
+    assert!(!s.path("g/tools/.git/refs/remotes/origin/dev").exists());
+}
+
+/// What `run` checks after every run (§G.1), each broken once.
+#[test]
+fn helper_checks_panic() {
+    let on = &["-v", "--check-upstream"][..];
+    let s = Scene::new("helper-none");
+    let found = panic_of(&s, on, Expect::None);
+    assert!(found.starts_with("a Files API request"), "{found}");
+    let found = panic_of(&s, &["-v"], Expect::Upstream);
+    assert!(found.starts_with("no Files API request"), "{found}");
+    // A file that the copy has at a tag only.
+    s.tag("lib", "v1", &[("tagged.yml", OTHER)]);
+    let include = "include:\n  - project: teama/ci-lib\n    file: tagged.yml\n";
+    s.app(&format!("{include}{USES_TAG}"));
+    let found = panic_of(&s, &["-v", "--api-includes"], Expect::Upstream);
+    assert!(found.starts_with("no checkout has"), "{found}");
+
+    let s = Scene::new("helper-bytes");
+    let job = "job:\n  image: registry.example.com/teama/app:1.0\n";
+    write(&s.path("g/lib"), ".gitlab-ci.yml", job);
+    let found = panic_of(&s, &["-v", "../lib"], Expect::None);
+    assert!(found.starts_with("the run changed a checkout"), "{found}");
+
+    let s = Scene::new("helper-marker");
+    s.app(&format!("job:\n  script: [echo {MARKER}]\n"));
+    let found = panic_of(&s, &["-v"], Expect::None);
+    assert!(found.contains(&format!("holds {MARKER}")), "{found}");
+}
+
+/// The panic of a run of `s`.
+fn panic_of(s: &Scene, argv: &[&str], expect: Expect) -> String {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let opts = Opts {
+        argv,
+        expect,
+        ..Opts::default()
+    };
+    let caught = catch_unwind(AssertUnwindSafe(|| runtime.block_on(s.run(opts))));
+    let panic = caught.err().expect("the run fails a check");
+    panic.downcast_ref::<String>().expect("a message").clone()
+}
+
+/// S48 (VD58, VD66): by default the copy is read and GitLab is not asked.
+#[tokio::test]
+async fn s48_default_reads_copy() {
+    let s = Scene::new("s48-default");
+    let commit = s.checkout("lib", LIB_URL, None, &[("build.yml", STALE)]);
+    let ran = s.run(Opts::default()).await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert!(stdout.contains(&pinned()), "{stdout}\n{stderr}");
+    assert_eq!(ran.lines(" is read from "), [copy_note(&commit)]);
+    let gitlab = ran.requests.iter().find(|r| r.contains("/gl/"));
+    assert_eq!(gitlab, None);
+}
+
+/// S48 (VD58): with the switch on, by flag, env or global key, GitLab's
+/// `build.yml` is read, not the copy's.
+#[tokio::test]
+async fn s48_on_asks_gitlab() {
+    let s = Scene::new("s48-on");
+    let env = [("PIN_TOOLKIT_CHECK_UPSTREAM", "true")];
+    let flag = &["-v", "--check-upstream"][..];
+    let none: &[(&str, &str)] = &[];
+    let ways = [
+        ("flag", flag, none),
+        ("env", &["-v"], &env),
+        ("global key", &["-v"], none),
+    ];
+    for (way, argv, env) in ways {
+        if way == "global key" {
+            s.global("[plugins.gitlab-ci]\ncheck-upstream = true\n");
+        }
+        let opts = Opts {
+            argv,
+            env,
+            expect: Expect::Upstream,
+            ..Opts::default()
+        };
+        let ran = s.run(opts).await;
+        let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+        assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{way}");
+        assert!(stdout.contains(SHARED), "{way}: {stdout}\n{stderr}");
+        assert_eq!(ran.lines("local copy"), [""; 0], "{way}");
+    }
+}

@@ -218,7 +218,7 @@ after this join.
 
 ### Serial — first end-to-end run and reviews
 
-- [ ] V1e2b.T14: S48 end to end (VD58). New helper `tests/support/upstream.rs` with the whole interface of §G.1, which
+- [x] V1e2b.T14: S48 end to end (VD58). New helper `tests/support/upstream.rs` with the whole interface of §G.1, which
   Fork B's lanes only read (included with `#[path]`, `tests/support/mod.rs` untouched). `tests/check_upstream.rs`:
   `helper_covers_its_interface` (each part of §G.1 used once: a second checkout with another origin, a tag, a redirect,
   a global, a group and a repository config, env and flags, a scripted terminal, a token in the log; each of `run`'s own
