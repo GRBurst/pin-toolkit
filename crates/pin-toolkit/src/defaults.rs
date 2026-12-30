@@ -93,6 +93,9 @@ pub const API_INCLUDES: bool = false;
 /// `plugins.gitlab-ci.api-sources` (D481): `sources` URL entries are not read.
 pub const API_SOURCES: bool = false;
 
+/// `plugins.gitlab-ci.check-upstream` (D680): a local copy is read without asking GitLab.
+pub const CHECK_UPSTREAM: bool = false;
+
 /// `send-followed-text` (P §11.5): off.
 pub const SEND_FOLLOWED_TEXT: bool = false;
 
@@ -221,6 +224,7 @@ mod tests {
             (name::PLUGINS_FOLLOW, Dflt::Bool(FOLLOW)),
             (name::GITLAB_CI_API_INCLUDES, Dflt::Bool(API_INCLUDES)),
             (name::GITLAB_CI_API_SOURCES, Dflt::Bool(API_SOURCES)),
+            (name::GITLAB_CI_CHECK_UPSTREAM, Dflt::Bool(CHECK_UPSTREAM)),
             (name::SEND_FOLLOWED_TEXT, Dflt::Bool(SEND_FOLLOWED_TEXT)),
             (
                 name::REPO_REMOTE_READS_MODE,

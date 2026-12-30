@@ -91,6 +91,8 @@ pub const FOLLOW: &str = env_of(name::PLUGINS_FOLLOW);
 pub const API_INCLUDES: &str = env_of(name::GITLAB_CI_API_INCLUDES);
 /// `plugins.gitlab-ci.api-sources` (D481): a boolean.
 pub const API_SOURCES: &str = env_of(name::GITLAB_CI_API_SOURCES);
+/// `plugins.gitlab-ci.check-upstream` (D680): a boolean.
+pub const CHECK_UPSTREAM: &str = env_of(name::GITLAB_CI_CHECK_UPSTREAM);
 /// `group-config-in-ci` (PD44, D522): a boolean.
 pub const GROUP_CONFIG_IN_CI: &str = env_of(name::GROUP_CONFIG_IN_CI);
 /// `send-followed-text` (P §11.5): a boolean.
@@ -246,6 +248,7 @@ pub fn layer(vars: &BTreeMap<String, String>) -> Result<Layer, Fatal> {
         follow: boolean(vars, FOLLOW)?,
         api_includes: boolean(vars, API_INCLUDES)?,
         api_sources: boolean(vars, API_SOURCES)?,
+        check_upstream: boolean(vars, CHECK_UPSTREAM)?,
         send_followed_text: boolean(vars, SEND_FOLLOWED_TEXT)?,
         group_config_in_ci: boolean(vars, GROUP_CONFIG_IN_CI)?,
         repo_remote_reads: choice(vars, REPO_REMOTE_READS, GATE_VALUES)?,

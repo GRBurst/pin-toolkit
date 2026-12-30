@@ -150,6 +150,10 @@ pub struct Opts {
     pub api_sources: bool,
     #[arg(long, global = true, overrides_with = "api_sources")]
     pub no_api_sources: bool,
+    #[arg(long, global = true, overrides_with = "no_check_upstream")]
+    pub check_upstream: bool,
+    #[arg(long, global = true, overrides_with = "check_upstream")]
+    pub no_check_upstream: bool,
     #[arg(long, global = true, overrides_with = "no_send_followed_text")]
     pub send_followed_text: bool,
     #[arg(long, global = true, overrides_with = "send_followed_text")]
@@ -461,6 +465,7 @@ pub fn layer(cli: &Cli) -> Result<Layer, Fatal> {
         follow: pair(o.follow, o.no_follow),
         api_includes: pair(o.api_includes, o.no_api_includes),
         api_sources: pair(o.api_sources, o.no_api_sources),
+        check_upstream: pair(o.check_upstream, o.no_check_upstream),
         send_followed_text: pair(o.send_followed_text, o.no_send_followed_text),
         group_config_in_ci: pair(o.group_config_in_ci, o.no_group_config_in_ci),
         repo_remote_reads: gate_mode(&o.repo_remote_reads)?,
@@ -976,6 +981,7 @@ mod tests {
                 name::OWN_PATH_API,
                 name::GITLAB_CI_API_INCLUDES,
                 name::GITLAB_CI_API_SOURCES,
+                name::GITLAB_CI_CHECK_UPSTREAM,
                 name::SEND_FOLLOWED_TEXT,
                 name::PIN_UPDATE,
                 name::PIN_UPDATE_MAJOR,
@@ -999,6 +1005,7 @@ mod tests {
                     name::PLUGINS_FOLLOW => l.follow,
                     name::GITLAB_CI_API_INCLUDES => l.api_includes,
                     name::GITLAB_CI_API_SOURCES => l.api_sources,
+                    name::GITLAB_CI_CHECK_UPSTREAM => l.check_upstream,
                     name::SEND_FOLLOWED_TEXT => l.send_followed_text,
                     name::GROUP_CONFIG_IN_CI => l.group_config_in_ci,
                     other => panic!("{other}: no layer field mapped"),

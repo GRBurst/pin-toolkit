@@ -1749,6 +1749,7 @@ async fn remote_switch_layers() {
     let out = run_in(&root, &no, &[on]).await;
     assert_eq!(line(&out).as_deref(), Some("own-path-api = false  # cli"));
     api_sources_layers(&show).await;
+    check_upstream_layers(&show).await;
 }
 
 /// V1e1b.T11 (PT-C22, D481): `plugins.gitlab-ci.api-sources` layers like
@@ -1792,9 +1793,51 @@ async fn api_sources_layers(show: &[&str]) {
 #[cfg(not(feature = "gitlab-ci"))]
 async fn api_sources_layers(_: &[&str]) {}
 
+/// V1e2b.T10 (PT-C22, D680): `plugins.gitlab-ci.check-upstream` layers like
+/// `api-sources`: default off in and outside CI; global, repo, env, flag;
+/// env `false` beats a repository's `true`.
+#[cfg(feature = "gitlab-ci")]
+async fn check_upstream_layers(show: &[&str]) {
+    const KEY: &str = "plugins.gitlab-ci.check-upstream";
+    let line = |out: &pin_toolkit::Output| show_line(out, KEY);
+    let want = |v: &str| Some(format!("{KEY} = {v}"));
+    let root = repo("check-upstream-default");
+    for vars in [&[][..], &[("CI", "true"), ("GITLAB_CI", "true")][..]] {
+        let out = run_in(&root, show, vars).await;
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(line(&out), want("false  # default"), "{vars:?}");
+    }
+    let table = "version = 1\n[plugins.gitlab-ci]\ncheck-upstream = true\n";
+    let xdg = global_file(&root, table);
+    let out = run_in(&root, show, &[("XDG_CONFIG_HOME", xdg.as_str())]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(line(&out), want("true  # global"));
+    let flag = [show, &["--check-upstream"]].concat();
+    let out = run_in(&root, &flag, &[]).await;
+    assert_eq!(line(&out), want("true  # cli"));
+    let on = ("PIN_TOOLKIT_CHECK_UPSTREAM", "true");
+    let off = ("PIN_TOOLKIT_CHECK_UPSTREAM", "false");
+    let out = run_in(&root, show, &[on]).await;
+    assert_eq!(line(&out), want("true  # env"));
+    let root = repo("check-upstream-repo");
+    write(&root, ".pin-toolkit.toml", table);
+    let out = run_in(&root, show, &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(line(&out), want("true  # repo"));
+    let out = run_in(&root, show, &[off]).await;
+    assert_eq!(line(&out), want("false  # env"));
+    let no = [show, &["--no-check-upstream"]].concat();
+    let out = run_in(&root, &no, &[on]).await;
+    assert_eq!(line(&out), want("false  # cli"));
+}
+
+#[cfg(not(feature = "gitlab-ci"))]
+async fn check_upstream_layers(_: &[&str]) {}
+
 /// PT-C22 group half (P §6.2, §9.9, §9.10; D590): a remote switch set
 /// `true` in a trusted group's file — `own-path-api`, and (with the plugin)
-/// `plugins.gitlab-ci.api-includes` and `api-sources` — is origin `group`;
+/// `plugins.gitlab-ci.api-includes`, `api-sources` and `check-upstream` — is
+/// origin `group`;
 /// the repository's `false` beats it, env beats both; and the remote-read
 /// gate never sees a group layer: under `deny` the same switch in the
 /// repository's own file is "not applied" with a warning, in the group's
@@ -1805,12 +1848,15 @@ async fn remote_switch_layers_group() {
     #[cfg_attr(not(feature = "gitlab-ci"), allow(unused_mut))]
     let mut on = String::from("version = 1\nown-path-api = true\n");
     #[cfg(feature = "gitlab-ci")]
-    on.push_str("[plugins.gitlab-ci]\napi-includes = true\napi-sources = true\n");
+    on.push_str(
+        "[plugins.gitlab-ci]\napi-includes = true\napi-sources = true\ncheck-upstream = true\n",
+    );
     let mut keys = vec!["own-path-api"];
     if cfg!(feature = "gitlab-ci") {
         keys.extend([
             "plugins.gitlab-ci.api-includes",
             "plugins.gitlab-ci.api-sources",
+            "plugins.gitlab-ci.check-upstream",
         ]);
     }
     let lines = |out: &pin_toolkit::Output| -> Vec<String> {
@@ -1831,7 +1877,9 @@ async fn remote_switch_layers_group() {
     #[cfg_attr(not(feature = "gitlab-ci"), allow(unused_mut))]
     let mut off = String::from("version = 1\nown-path-api = false\n");
     #[cfg(feature = "gitlab-ci")]
-    off.push_str("[plugins.gitlab-ci]\napi-includes = false\napi-sources = false\n");
+    off.push_str(
+        "[plugins.gitlab-ci]\napi-includes = false\napi-sources = false\ncheck-upstream = false\n",
+    );
     let (_d, a, mut vars) = group_world("switch-group-repo", Some(&on), Some(&off), "");
     let out = run_vars(&a, &show, &vars).await;
     assert_eq!(out.code, 0, "{}", out.stderr);

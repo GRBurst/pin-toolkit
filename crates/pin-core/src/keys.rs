@@ -232,6 +232,9 @@ pub mod name {
     /// The remote-read switch `api-sources` (its key: `plugins.gitlab-ci.api-sources`; D481).
     pub const API_SOURCES: &str = "api-sources";
     pub const GITLAB_CI_API_SOURCES: &str = "plugins.gitlab-ci.api-sources";
+    /// The remote-read switch `check-upstream` (its key: `plugins.gitlab-ci.check-upstream`; D680).
+    pub const CHECK_UPSTREAM: &str = "check-upstream";
+    pub const GITLAB_CI_CHECK_UPSTREAM: &str = "plugins.gitlab-ci.check-upstream";
     /// One `[plugins.gitlab-ci.sources]` entry (D479).
     pub const GITLAB_CI_SOURCES: &str = "plugins.gitlab-ci.sources.<project>";
     pub const SEND_FOLLOWED_TEXT: &str = "send-followed-text";
@@ -703,6 +706,17 @@ pub static KEYS: &[Key] = &[
     )
     .env("PIN_TOOLKIT_API_SOURCES")
     .flags(&["--api-sources", "--no-api-sources"])
+    .class(Class::Leak),
+    // P §9.8, §11.6 (D680): GitLab is asked before a local copy at a branch.
+    Key::new(
+        name::GITLAB_CI_CHECK_UPSTREAM,
+        Kind::Bool,
+        Dflt::Bool(false),
+        GREC,
+        "Ask GitLab first for included files at a branch that a local copy has (see README \"Remote reads\")",
+    )
+    .env("PIN_TOOLKIT_CHECK_UPSTREAM")
+    .flags(&["--check-upstream", "--no-check-upstream"])
     .class(Class::Leak),
     // D479, D480, VD74: per project key; a repository file names URLs only (S27).
     Key::new(
@@ -1319,6 +1333,7 @@ mod tests {
         "plugins.<id>.follow",
         "plugins.gitlab-ci.api-includes",
         "plugins.gitlab-ci.api-sources",
+        "plugins.gitlab-ci.check-upstream",
         "plugins.gitlab-ci.sources.<project>",
         "plugins.gitlab-ci.gitlab-hosts",
         "plugins.gitlab-ci.image-paths",
@@ -1511,10 +1526,12 @@ mod tests {
             "PIN_TOOLKIT_SEND_FOLLOWED_TEXT",
             // V1e1b.T11 (D481).
             "PIN_TOOLKIT_API_SOURCES",
+            // V1e2b.T10 (D680).
+            "PIN_TOOLKIT_CHECK_UPSTREAM",
         ]
         .into_iter()
         .collect();
-        assert_eq!(want.len(), 42);
+        assert_eq!(want.len(), 43);
         assert_eq!(env_names().collect::<BTreeSet<_>>(), want);
     }
 

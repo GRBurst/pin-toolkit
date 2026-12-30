@@ -174,6 +174,8 @@ struct GitlabCiTable {
     api_includes: Option<bool>,
     /// D481: every file layer, like `api-includes`.
     api_sources: Option<bool>,
+    /// D680: every file layer, like `api-includes`.
+    check_upstream: Option<bool>,
     /// D479, D480: `"group/project" = "<url>" | "<local path>"`.
     #[serde(default)]
     sources: BTreeMap<String, String>,
@@ -470,6 +472,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
     let gitlab_ci = file.plugins.and_then(|p| p.gitlab_ci);
     let api_includes = gitlab_ci.as_ref().and_then(|t| t.api_includes);
     let api_sources = gitlab_ci.as_ref().and_then(|t| t.api_sources);
+    let check_upstream = gitlab_ci.as_ref().and_then(|t| t.check_upstream);
     let sources = (gitlab_ci.as_ref())
         .map(|t| value::sources_table(&t.sources))
         .transpose()
@@ -504,6 +507,7 @@ pub fn parse(display: &Path, text: &str) -> Result<Layer, Fatal> {
         follow: None,
         api_includes,
         api_sources,
+        check_upstream,
         sources,
         send_followed_text: file.send_followed_text,
         repo_remote_reads: repo_remote_reads(remote).map_err(fatal)?,

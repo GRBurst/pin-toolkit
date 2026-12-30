@@ -592,7 +592,7 @@ fn plugin(
         out.push(&own("strict-resolution").1, strict, origin);
     }
     // P §9.6, §9.9, D481: the gitlab-ci switches `follow`, `api-includes`,
-    // `api-sources` (folded at the top level, shown here). Like every plugin key (`own`,
+    // `api-sources`, `check-upstream` (D680; folded at the top level, shown here). Like every plugin key (`own`,
     // `strict-resolution`): a built plugin shows its effective value, an
     // unbuilt one only what a layer sets.
     if id == "gitlab-ci" {
@@ -608,6 +608,11 @@ fn plugin(
         let sources = origin(|x| x.api_sources.is_some());
         if built.is_some() || sources != Origin::Default {
             out.push(name::GITLAB_CI_API_SOURCES, l.eff.api_sources, sources);
+        }
+        let upstream = origin(|x| x.check_upstream.is_some());
+        if built.is_some() || upstream != Origin::Default {
+            let on = l.eff.check_upstream;
+            out.push(name::GITLAB_CI_CHECK_UPSTREAM, on, upstream);
         }
         source_entries(out, &l.eff.sources);
     }
@@ -1017,6 +1022,7 @@ mod tests {
                 "plugins.gitlab-ci.follow = true",
                 "plugins.gitlab-ci.api-includes = false",
                 "plugins.gitlab-ci.api-sources = false",
+                "plugins.gitlab-ci.check-upstream = false",
             ]
         );
         let all: Vec<&str> = text.lines().collect();
@@ -1063,6 +1069,7 @@ mod tests {
                 "plugins.gitlab-ci.follow = true",
                 "plugins.gitlab-ci.api-includes = false",
                 "plugins.gitlab-ci.api-sources = false",
+                "plugins.gitlab-ci.check-upstream = false",
             ]
         );
     }
@@ -1117,6 +1124,7 @@ mod tests {
         set.follow = Some(false);
         set.api_includes = Some(true);
         set.api_sources = Some(true);
+        set.check_upstream = Some(true);
         let l = loaded(None, None, vec![(Origin::Env, set)]);
         assert_eq!(
             under(&render(&l, "gitlab.com", false), "plugins.gitlab-ci."),
@@ -1124,6 +1132,7 @@ mod tests {
                 "plugins.gitlab-ci.follow = false",
                 "plugins.gitlab-ci.api-includes = true",
                 "plugins.gitlab-ci.api-sources = true",
+                "plugins.gitlab-ci.check-upstream = true",
             ]
         );
         let l = with_plugin(
@@ -1775,6 +1784,7 @@ mod tests {
                 "plugins.gitlab-ci.follow = true  # default",
                 "plugins.gitlab-ci.api-includes = false  # default",
                 "plugins.gitlab-ci.api-sources = false  # default",
+                "plugins.gitlab-ci.check-upstream = false  # default",
             ]
         );
         let none = loaded(None, None, vec![(Origin::Env, Layer::default())]);

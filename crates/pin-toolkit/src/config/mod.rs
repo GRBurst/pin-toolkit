@@ -173,6 +173,8 @@ pub struct Layer {
     pub api_includes: Option<bool>,
     /// `plugins.gitlab-ci.api-sources` (every file layer, env, CLI; D481).
     pub api_sources: Option<bool>,
+    /// `plugins.gitlab-ci.check-upstream` (every file layer, env, CLI; D680).
+    pub check_upstream: Option<bool>,
     /// `[plugins.gitlab-ci.sources]` (global, repository; D479): folded key
     /// → (key as written, value).
     pub sources: BTreeMap<String, (String, value::SourceValue)>,
@@ -351,6 +353,9 @@ pub struct Effective {
     pub api_includes: bool,
     /// `plugins.gitlab-ci.api-sources` (D481): `sources` URL entries are read.
     pub api_sources: bool,
+    /// `plugins.gitlab-ci.check-upstream` (D680): GitLab is asked before a
+    /// local copy at a branch.
+    pub check_upstream: bool,
     /// `[plugins.gitlab-ci.sources]` per slot, nearest layer per key (D472).
     pub sources: EffSources,
     /// `send-followed-text` (P §11.5): text of followed files may reach an
@@ -467,6 +472,7 @@ impl Effective {
             follow: acc.follow.unwrap_or(defaults::FOLLOW),
             api_includes: acc.api_includes.unwrap_or(defaults::API_INCLUDES),
             api_sources: acc.api_sources.unwrap_or(defaults::API_SOURCES),
+            check_upstream: acc.check_upstream.unwrap_or(defaults::CHECK_UPSTREAM),
             sources: fold_sources(layers, repo_at),
             send_followed_text: acc
                 .send_followed_text
@@ -771,6 +777,7 @@ impl Layer {
         over(&mut self.follow, &h.follow);
         over(&mut self.api_includes, &h.api_includes);
         over(&mut self.api_sources, &h.api_sources);
+        over(&mut self.check_upstream, &h.check_upstream);
         over(&mut self.send_followed_text, &h.send_followed_text);
         over(&mut self.repo_remote_reads, &h.repo_remote_reads);
         over(&mut self.remote_allow, &h.remote_allow);
@@ -2394,6 +2401,12 @@ mod tests {
                 want: |k| k.map_or(defaults::API_SOURCES, b).to_string(),
             },
             Field {
+                name: keys::name::GITLAB_CI_CHECK_UPSTREAM,
+                set: |l, k| l.check_upstream = Some(b(k)),
+                get: |e| e.check_upstream.to_string(),
+                want: |k| k.map_or(defaults::CHECK_UPSTREAM, b).to_string(),
+            },
+            Field {
                 name: keys::name::SEND_FOLLOWED_TEXT,
                 set: |l, k| l.send_followed_text = Some(b(k)),
                 get: |e| e.send_followed_text.to_string(),
@@ -3367,6 +3380,7 @@ mod tests {
             ("plugins.<id>.follow", Last),
             ("plugins.gitlab-ci.api-includes", Last),
             ("plugins.gitlab-ci.api-sources", Last),
+            ("plugins.gitlab-ci.check-upstream", Last),
             ("plugins.gitlab-ci.sources.<project>", Replace),
             ("send-followed-text", Last),
             ("repo-remote-reads.mode", Last),

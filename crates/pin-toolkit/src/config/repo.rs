@@ -282,6 +282,8 @@ struct GitlabCiTable {
     api_includes: Option<bool>,
     /// D481: the switch of `sources` URL entries.
     api_sources: Option<bool>,
+    /// D680: GitLab before a local copy at a branch.
+    check_upstream: Option<bool>,
     /// D479: `"group/project" = "<url>"` (URLs only here, S27).
     #[serde(default)]
     sources: BTreeMap<String, String>,
@@ -449,6 +451,7 @@ pub fn parse_as(kind: FileKind, path: &Path, text: &str) -> Result<Layer, Fatal>
         layer.follow = t.follow;
         layer.api_includes = t.api_includes;
         layer.api_sources = t.api_sources;
+        layer.check_upstream = t.check_upstream;
         layer.sources = value::sources_table(&t.sources).map_err(fatal)?;
         // D593: a group file may name local paths (P §11.6).
         if kind == FileKind::Repo

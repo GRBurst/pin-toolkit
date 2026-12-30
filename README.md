@@ -1917,6 +1917,7 @@ plugins.gitlab-ci.gitlab-hosts = []
 plugins.gitlab-ci.follow = true
 plugins.gitlab-ci.api-includes = false
 plugins.gitlab-ci.api-sources = false
+plugins.gitlab-ci.check-upstream = false
 plugins.helm.run = true
 plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]
 plugins.helm.ignore = []
@@ -1969,6 +1970,7 @@ and command line add.
 | `own-path-api` | bool | false | G F R E C | `PIN_TOOLKIT_OWN_PATH_API` | `--own-path-api`, `--no-own-path-api` | last | L |
 | `plugins.gitlab-ci.api-includes` | bool | false | G F R E C | `PIN_TOOLKIT_API_INCLUDES` | `--api-includes`, `--no-api-includes` | last | L |
 | `plugins.gitlab-ci.api-sources` | bool | false | G F R E C | `PIN_TOOLKIT_API_SOURCES` | `--api-sources`, `--no-api-sources` | last | L |
+| `plugins.gitlab-ci.check-upstream` | bool | false | G F R E C | `PIN_TOOLKIT_CHECK_UPSTREAM` | `--check-upstream`, `--no-check-upstream` | last | L |
 | `plugins.gitlab-ci.sources.<project>` | URL | — | G F R | — | — | replace | L |
 | `send-followed-text` | bool | false | G E C | `PIN_TOOLKIT_SEND_FOLLOWED_TEXT` | `--send-followed-text`, `--no-send-followed-text` | last | L |
 | `repo-remote-reads.mode` | allow\|ask\|ask-once\|deny | `allow` | G E C | `PIN_TOOLKIT_REPO_REMOTE_READS` | `--repo-remote-reads` | last | T |
@@ -2296,6 +2298,7 @@ with a short version of this section.
 | `plugins.<id>.follow` | a read of each external include (`project:`, `component:`) from the local copy or, with `api-includes`, the GitLab Files API | the include's GitLab host, only as the API rules allow | `follow = false` reads nothing, local or remote, and the variable uses of such pipelines are skipped; `--no-follow` sets it per run | F R E C |
 | `plugins.gitlab-ci.api-includes` | GitLab Files API requests for included `project:` and `component:` files, with that host's credential | the include's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G F R E C |
 | `plugins.gitlab-ci.api-sources` | GitLab Files API requests for included files through the URL entries of `[plugins.gitlab-ci.sources]`, with the URL host's credential | the URL's GitLab host, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed | G F R E C |
+| `plugins.gitlab-ci.check-upstream` | GitLab Files API requests for included files at a branch that a local copy has, with that host's credential | the GitLab host of the copy's `origin`, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed; when GitLab cannot be asked, the copy is read | G F R E C |
 | `plugins.gitlab-ci.sources.<project>` | nothing by itself: with `api-sources`, included files of that project are read from the URL's GitLab host, with that host's credential | the URL's GitLab host, only if it is allowed for remote reads | `https` only; no credentials, query, fragment or `.git` suffix; a repository file names URLs only (a local path exits `2`); merged per project key; errors and notes name the key, never the value; `config show` prints the value | G F R |
 | `send-followed-text` | registry lookups whose text comes from followed files may go to registries that are not trusted | those registries | off by default; global file only; a `trust` warning names the hosts it was sent to | G E C |
 | `repo-remote-reads.mode` | nothing by itself: it decides whether a repository's own remote-read switch (`own-path-api`) may send a request | — | a repository file that sets it exits `2`; `allow` is the default; see [Remote reads](#remote-reads) | G E C |

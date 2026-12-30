@@ -39,15 +39,17 @@ const S40_TAIL: &str =
 /// §F.9 names `http://`/`https://`; BASE's remote label starts `remote:`.
 const NOT_FOLLOWED: [&str; 2] = ["template:", "remote:"];
 /// The `config show` keys V1e-1a adds (T2–T4).
-const NEW_KEYS: [&str; 4] = [
+const NEW_KEYS: [&str; 5] = [
     "plugins.gitlab-ci.follow",
     "plugins.gitlab-ci.api-includes",
     // V1e1b.T11 (D481).
     "plugins.gitlab-ci.api-sources",
+    // V1e2b.T10 (D680).
+    "plugins.gitlab-ci.check-upstream",
     "send-followed-text",
 ];
 /// The `--help` flags V1e-1a adds (D455).
-const NEW_FLAGS: [&str; 8] = [
+const NEW_FLAGS: [&str; 10] = [
     "--follow",
     "--no-follow",
     "--api-includes",
@@ -55,6 +57,9 @@ const NEW_FLAGS: [&str; 8] = [
     // V1e1b.T11 (D481).
     "--api-sources",
     "--no-api-sources",
+    // V1e2b.T10 (D680).
+    "--check-upstream",
+    "--no-check-upstream",
     "--send-followed-text",
     "--no-send-followed-text",
 ];
@@ -691,9 +696,9 @@ fn other_entry() -> Value {
 }
 
 const SHOW_BA: &str = "pin.style = \"digest\"  # default\nown-path-api = false  # default\nplugins.gitlab-ci.run = true  # default\nplugins.gitlab-ci.files = [\".gitlab-ci.yml\"]  # default\n";
-const SHOW_NEW: &str = "pin.style = \"digest\"  # default\nown-path-api = false  # default\nsend-followed-text = false  # default\nplugins.gitlab-ci.run = true  # default\nplugins.gitlab-ci.follow = true  # default\nplugins.gitlab-ci.api-includes = false  # default\nplugins.gitlab-ci.api-sources = false  # default\nplugins.gitlab-ci.files = [\".gitlab-ci.yml\"]  # default\n";
+const SHOW_NEW: &str = "pin.style = \"digest\"  # default\nown-path-api = false  # default\nsend-followed-text = false  # default\nplugins.gitlab-ci.run = true  # default\nplugins.gitlab-ci.follow = true  # default\nplugins.gitlab-ci.api-includes = false  # default\nplugins.gitlab-ci.api-sources = false  # default\nplugins.gitlab-ci.check-upstream = false  # default\nplugins.gitlab-ci.files = [\".gitlab-ci.yml\"]  # default\n";
 const HELP_BA: &str = "Options:\n      --own-path-api              Ask the GitLab projects API\n      --no-own-path-api           Turn off --own-path-api\n  -h, --help                      Print help\n";
-const HELP_NEW: &str = "Options:\n      --own-path-api              Ask the GitLab projects API\n      --no-own-path-api           Turn off --own-path-api\n      --follow                    Follow includes\n      --no-follow                 Turn off --follow\n      --api-includes              Read included files\n      --no-api-includes           Turn off --api-includes\n      --api-sources               Read sources URL entries\n      --no-api-sources            Turn off --api-sources\n      --send-followed-text        Send followed text\n      --no-send-followed-text     Turn off --send-followed-text\n  -h, --help                      Print help\n";
+const HELP_NEW: &str = "Options:\n      --own-path-api              Ask the GitLab projects API\n      --no-own-path-api           Turn off --own-path-api\n      --follow                    Follow includes\n      --no-follow                 Turn off --follow\n      --api-includes              Read included files\n      --no-api-includes           Turn off --api-includes\n      --api-sources               Read sources URL entries\n      --no-api-sources            Turn off --api-sources\n      --check-upstream            Ask GitLab first\n      --no-check-upstream         Turn off --check-upstream\n      --send-followed-text        Send followed text\n      --no-send-followed-text     Turn off --send-followed-text\n  -h, --help                      Print help\n";
 
 /// Post-change outputs (human and JSON; one and two S40 warnings; singular
 /// and plural headers; a block BASE did not print) map to the BASE output

@@ -171,7 +171,7 @@ Lane C ends with TC '' && TT ''.
 
 ### Lane K — the switch, its layers and the gate (`.worktrees/v1e2b-k`; ∥ C; T10–T13)
 
-- [ ] V1e2b.T10: The key `plugins.gitlab-ci.check-upstream` (D680; P §9.8, §11.6, PT-C22). Mirrors `api-sources` row for
+- [x] V1e2b.T10: The key `plugins.gitlab-ci.check-upstream` (D680; P §9.8, §11.6, PT-C22). Mirrors `api-sources` row for
   row (§A.2 K): `keys.rs` names `CHECK_UPSTREAM`, `GITLAB_CI_CHECK_UPSTREAM` and the row (§F.6); serde fields in
   `repo.rs` and `global.rs`, `env.rs`, the `cli.rs` pair, `defaults.rs`, fold and `Effective.check_upstream`; the
   `show.rs` line after `api-sources`; schemas regenerated; README key-table and Security rows, and the line in README's

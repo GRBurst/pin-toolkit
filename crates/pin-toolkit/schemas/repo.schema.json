@@ -102,6 +102,25 @@
           ],
           "x-pin-merge": "last"
         },
+        "check-upstream": {
+          "default": false,
+          "description": "Ask GitLab first for included files at a branch that a local copy has (see README \"Remote reads\")",
+          "type": "boolean",
+          "x-pin-class": "leak",
+          "x-pin-env": "PIN_TOOLKIT_CHECK_UPSTREAM",
+          "x-pin-flags": [
+            "--check-upstream",
+            "--no-check-upstream"
+          ],
+          "x-pin-layers": [
+            "global",
+            "group",
+            "repo",
+            "env",
+            "cli"
+          ],
+          "x-pin-merge": "last"
+        },
         "files": {
           "description": "The files this plugin reads",
           "items": {
