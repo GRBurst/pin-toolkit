@@ -51,7 +51,7 @@ let
                            else v) a);
   # F.10 (D270, D271, D272): the switches of pin_core::policy::REMOTE_READ_SWITCHES
   # (checks.nix compares them with the schema's enum)
-  remoteReadSwitches = [ "own-path-api" "api-includes" "api-sources" ];
+  remoteReadSwitches = [ "own-path-api" "api-includes" "api-sources" "check-upstream" ];
   remoteReadEntry = lib.types.submodule { options = {
     root = lib.mkOption { type = lib.types.str; description = "Absolute path of the project root (compared after canonicalisation, else lexically)."; };
     origin = nullOpt lib.types.str "The origin `host[:port]/path` (no scheme, user or query); \"\": a project without origin; unset: any origin in a deny entry, a project without origin in an allow entry.";
@@ -146,6 +146,7 @@ in
           send-followed-text = nullOpt lib.types.bool "Look up uses whose text comes from followed files even when the registry is not trusted (default false; a trust warning names the hosts).";
           plugins.gitlab-ci.api-includes = nullOpt lib.types.bool "Read included files of other projects through the GitLab Files API (default false).";
           plugins.gitlab-ci.api-sources = nullOpt lib.types.bool "Read included files through the URL entries of [plugins.gitlab-ci.sources] (default false).";
+          plugins.gitlab-ci.check-upstream = nullOpt lib.types.bool "Ask GitLab first for included files at a branch that a local copy has (default false).";
           plugins.gitlab-ci.sources = nullOpt (lib.types.attrsOf lib.types.str) "Per project path: the URL of its GitLab source, or a local path.";
           trust-gitlab-registry = nullOpt lib.types.bool "Trust the whole container registry host of a self-managed GitLab's derived own path, never a public one (default false).";
           # D536: the build-time `config check --global` never resolves entries against $HOME.

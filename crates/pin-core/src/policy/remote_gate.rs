@@ -34,6 +34,11 @@ pub const REMOTE_READ_SWITCHES: &[RemoteRead] = &[
         name: crate::keys::name::API_SOURCES,
         prompt: "read \"sources\" URL entries",
     },
+    // D681; P §9.10 l.1731 (literal).
+    RemoteRead {
+        name: crate::keys::name::CHECK_UPSTREAM,
+        prompt: "ask GitLab first for branch includes that have a local copy",
+    },
 ];
 
 /// `repo-remote-reads.mode`: what a widening repository file gets when no
@@ -545,6 +550,7 @@ mod tests {
                 crate::keys::name::OWN_PATH_API,
                 crate::keys::name::API_INCLUDES,
                 crate::keys::name::API_SOURCES,
+                crate::keys::name::CHECK_UPSTREAM,
                 TEST_SWITCH.name
             ]
         );
@@ -567,6 +573,25 @@ mod tests {
             }
         );
         assert_eq!(row.name, crate::keys::name::API_SOURCES);
+    }
+
+    /// V1e2b.T11 (D681; P §9.10 l.1731): `check-upstream` follows
+    /// `api-sources`, its prompt literal as P fixes it.
+    #[test]
+    fn check_upstream_row_follows_api_sources() {
+        let at = |n: &str| REMOTE_READ_SWITCHES.iter().position(|r| r.name == n);
+        let sources = at(crate::keys::name::API_SOURCES).expect("api-sources row");
+        let row = REMOTE_READ_SWITCHES
+            .get(sources + 1)
+            .expect("a row after api-sources");
+        assert_eq!(
+            row,
+            &RemoteRead {
+                name: "check-upstream",
+                prompt: "ask GitLab first for branch includes that have a local copy",
+            }
+        );
+        assert_eq!(row.name, crate::keys::name::CHECK_UPSTREAM);
     }
 
     #[test]

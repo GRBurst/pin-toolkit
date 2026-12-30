@@ -143,10 +143,16 @@ pub const SWITCH_FIELDS: &[SwitchField] = &[
         off: |e| e.api_sources = false,
         hosts: api_sources_hosts,
     },
+    SwitchField {
+        name: name::CHECK_UPSTREAM,
+        get: |e| e.check_upstream,
+        off: |e| e.check_upstream = false,
+        hosts: api_includes_hosts,
+    },
 ];
 
-/// `api-includes`' hosts (P §9.9, D454): the resolve set's hosts that
-/// remote reads may reach.
+/// The hosts of `api-includes` (P §9.9, D454) and of `check-upstream`
+/// (D681): the resolve set's hosts that remote reads may reach.
 fn api_includes_hosts(c: &HostCtx) -> SwitchHosts {
     SwitchHosts::Hosts(
         c.gitlab
@@ -941,6 +947,52 @@ mod tests {
         assert_eq!(cases, 16 * 8 * 27);
     }
 
+    /// V1e2b.T11 (D681; L2 of [`api_sources_gate_covers_reads`]): over
+    /// generated resolve sets, allowed hosts and copies, the origin host of a
+    /// copy that a check may ask (in the resolve set, allowed for the copy's
+    /// project) is a gate host. "May ask" restates `follow::upstream`, which
+    /// is `pub(crate)` in pin-core.
+    #[test]
+    fn check_upstream_gate_covers_reads() {
+        use pin_core::policy::{PathPrefix, ProjectPath, RemoteReads};
+        let row = (SWITCH_FIELDS.iter()).find(|f| f.name == "check-upstream");
+        let row = row.expect("a check-upstream row");
+        let universe = [PRIMARY, "b.example:8443", "c.example"];
+        let project = ProjectPath::parse("teama/ci-lib").unwrap();
+        let mut asked = 0;
+        for res in 0..1usize << universe.len() {
+            for allow in 0..4usize.pow(universe.len() as u32) {
+                let mut c = ctx("", ORIGIN, PRIMARY);
+                c.gitlab.resolve = (universe.iter().enumerate())
+                    .filter(|(i, _)| res >> i & 1 == 1)
+                    .map(|(_, h)| h.to_string())
+                    .collect();
+                let mut allowed = BTreeMap::new();
+                for (i, h) in universe.iter().enumerate() {
+                    let paths = match allow / 4usize.pow(i as u32) % 4 {
+                        0 => continue,
+                        1 => None,
+                        2 => Some(vec![PathPrefix::parse("teama").unwrap()]),
+                        _ => Some(vec![PathPrefix::parse("teamb").unwrap()]),
+                    };
+                    allowed.insert(h.to_string(), paths);
+                }
+                c.gitlab.allowed = RemoteReads { hosts: allowed };
+                let SwitchHosts::Hosts(gate) = (row.hosts)(&c) else {
+                    panic!("check-upstream is never unused");
+                };
+                for h in universe {
+                    if c.gitlab.resolve.contains(h) && c.gitlab.allowed.allows(h, &project) {
+                        asked += 1;
+                        assert!(gate.contains(h), "{h}: asked, not gated: {gate:?}");
+                    }
+                }
+            }
+        }
+        // Per host: in half of the resolve sets, allowed in two of four ways.
+        assert_eq!(asked, universe.len() * 4 * 2 * 16);
+    }
+
     fn layer(origin: Origin, v: Option<bool>) -> (Origin, Layer) {
         let l = Layer {
             origin,
@@ -1278,6 +1330,60 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// V1e2b.T11 (D681; P §9.10, VD71): a repository-only
+    /// `check-upstream = true` is gated under mode `deny`: off after `apply`,
+    /// with one trust warning that names the switch and the host.
+    #[test]
+    fn repo_only_check_upstream_gated() {
+        let dir = scratch("gate-check-upstream");
+        let root = dir.join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = "version = 1\n[plugins.gitlab-ci]\ncheck-upstream = true\n";
+        std::fs::write(root.join(".pin-toolkit.toml"), file).unwrap();
+        let env = scratch_env(&dir, &[]);
+        let (p, cli) = process(&root, &env, &dir);
+        let run = crate::config::load_run(&p, &cli).unwrap();
+        let loaded = crate::config::load_project(&p, &run, &root, &cli).unwrap();
+        assert!(
+            loaded.eff.check_upstream,
+            "premise: the repository turns it on"
+        );
+        let mut projects = [Project {
+            root: root.clone(),
+            display: ".".into(),
+            inputs: vec![],
+            loaded: Ok(loaded),
+            origin: None,
+            origin_refused: None,
+        }];
+        let mut eff = run.eff();
+        eff.repo_remote_reads = GateMode::Deny;
+        let auth = GitlabEnv::default();
+        let term = Arc::new(Scripted::new(&[]));
+        let g = RunGate::new(
+            &eff,
+            ModeSource::Global,
+            &env,
+            term,
+            None,
+            "g.toml".into(),
+            false,
+            &auth,
+        );
+        let diag = Diagnostics::default();
+        apply(&mut projects, &g, SWITCH_FIELDS, &eff, PRIMARY, &diag);
+        assert!(!projects[0].loaded.as_ref().unwrap().eff.check_upstream);
+        let lines: Vec<String> = diag.take().into_iter().map(|d| d.message).collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("turns on check-upstream")
+                && lines[0].contains(PRIMARY)
+                && lines[0].contains("not applied"),
+            "{lines:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// D268 (plan review H2; P41): a loose folder (no `.git`, no origin)
     /// whose own file turns on a switch whose hosts need no origin is
     /// asked about as `({root}, no origin)`, and `a` remembers it as
@@ -1448,10 +1554,11 @@ mod tests {
         let table: Vec<&str> = REMOTE_READ_SWITCHES.iter().map(|r| r.name).collect();
         assert_eq!(fields, table);
         // Every switch on: `own-path-api` and `api-includes` (V1e1a.T3),
-        // `api-sources` (V1e1b.T12).
+        // `api-sources` (V1e1b.T12), `check-upstream` (V1e2b.T11).
         let (origin, mut l) = layer(Origin::Repo, Some(true));
         l.api_includes = Some(true);
         l.api_sources = Some(true);
+        l.check_upstream = Some(true);
         let on = loaded(vec![(origin, l)]).eff;
         for f in SWITCH_FIELDS {
             let mut eff = on.clone();

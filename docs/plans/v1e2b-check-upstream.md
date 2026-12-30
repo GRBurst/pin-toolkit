@@ -184,7 +184,7 @@ Lane C ends with TC '' && TT ''.
   `remote_switch_layers` red. Split T10a (key, layers, env, CLI, README rows) / T10b (show, schemas, masks) only if > 50
   lines. Size ≈ 45.
   files: crates/pin-core/src/keys.rs, crates/pin-toolkit/src/{config/mod.rs,config/repo.rs,config/global.rs,config/env.rs,cli.rs,defaults.rs,show.rs}, crates/pin-toolkit/schemas/*.json, README.md (key table, security rows, `config show` block), crates/pin-toolkit/tests/{config_layers.rs,cli.rs,follow_base.rs} · verify: TC keys && TT remote_switch && TT follow_base && TT readme_ && OPT0 · check: `grep -q 'plugins.gitlab-ci.check-upstream = false' README.md && grep -q 'PIN_TOOLKIT_CHECK_UPSTREAM' crates/pin-core/src/keys.rs` · depends: T1
-- [ ] V1e2b.T11: The gate (D681; P §9.10, VD71, M-R carry-over). `remote_gate.rs`: a `REMOTE_READ_SWITCHES` row after
+- [x] V1e2b.T11: The gate (D681; P §9.10, VD71, M-R carry-over). `remote_gate.rs`: a `REMOTE_READ_SWITCHES` row after
   `api-sources`, prompt `ask GitLab first for branch includes that have a local copy` (P l.1731, literal). `gate.rs`:
   the `SWITCH_FIELDS` row; its `hosts` = `api_includes_hosts` (resolve set ∩ allowed; its doc comment names both
   switches). `nix/hm-module.nix`: `remoteReadSwitches` and the option `plugins.gitlab-ci.check-upstream`. RED:
