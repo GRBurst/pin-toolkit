@@ -237,10 +237,10 @@ after this join.
   later scene too (§G.1), so T18–T27 need no list of scenes. Planted: ask for files that no copy has →
   `upstream_adds_only_its_requests` red; the phase ignores `follow` → `upstream_no_follow_no_request` red.
   files: crates/pin-toolkit/tests/check_upstream.rs · verify: `cargo test -p pin-toolkit --test check_upstream` && OPT0 · check: `grep -q 'fn upstream_adds_only_its_requests' crates/pin-toolkit/tests/check_upstream.rs` · depends: T14
-- [ ] V1e2b.T16: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): `BA..HEAD` against §C–§F and §E. Output
+- [x] V1e2b.T16: CHECKPOINT REVIEW (fresh read-only subagent, `review` card): `BA..HEAD` against §C–§F and §E. Output
   `$RD/checkpoint-1.md`; fixes `T16a…` (RED first, spot check each), decisions from D688.
   files: — · verify: review file exists, verdict line · check: — · depends: T15
-- [ ] V1e2b.T17: SECURITY REVIEW (∥ T16; `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`). Scope:
+- [x] V1e2b.T17: SECURITY REVIEW (∥ T16; `model: "anthropic/claude-opus-5-5"`, read-only, scratch under `.tmp/`). Scope:
   §G.2 U1–U12; which address is sent, where, with which token; the widened hosts and the gate; followed text in the new
   lines; blocking reads next to requests (D676); that `Read::Request` is made only from a route's own read or from
   `Upstream::Ask`, never from `Admitted::local` directly (§H); what a hostile checkout or a hostile GitLab answer can
@@ -255,20 +255,20 @@ body). A test that asserts that something is absent also asserts, in the same ru
 
 ### Lane A1 — refs, CI and failures (`.worktrees/v1e2b-a1`; `tests/check_upstream.rs`; T18–T21)
 
-- [ ] V1e2b.T18: S48's other variants. `s48_local_tag_no_request` (`ref: v1`, a tag of the copy, switch on: no request
+- [x] V1e2b.T18: S48's other variants. `s48_local_tag_no_request` (`ref: v1`, a tag of the copy, switch on: no request
   for it, the note names `refs/tags/v1`; a second include without `ref` in the same run gives exactly one request),
   `s48_503_reads_copy_and_warns` (one request, the copy's rows, and exactly one warning `teama/ci-lib@HEAD: read from
   the local copy at <c>; GitLab could not be asked (HTTP 503)`, also in the JSON `warnings` with class `follow`).
   Planted: every ref is branch-like → `s48_local_tag_no_request` red; no fallback → `s48_503_reads_copy_and_warns` red.
   files: crates/pin-toolkit/tests/check_upstream.rs · verify: `cargo test -p pin-toolkit --test check_upstream` && OPT0 · check: `grep -q 'fn s48_503_reads_copy_and_warns' crates/pin-toolkit/tests/check_upstream.rs` · depends: Fork B
-- [ ] V1e2b.T19: S49 and the CI twin (D684; PD44). `CI=true`, `--global-config G` with a `sources` path:
+- [x] V1e2b.T19: S49 and the CI twin (D684; PD44). `CI=true`, `--global-config G` with a `sources` path:
   `s49_ci_default_reads_copy` (no request), `s49_ci_on_asks_gitlab` (∀ of flag, env, key in `G`: one request, S48's
   skip), `ci_twin_check_upstream` (∀ {unset, on} × {200, 503}: stdout, JSON and request log with the CI job env equal
   those without it, `G` named in both). Planted: default `true` → `s49_ci_default_reads_copy` red; read the copy first
   while on → `s49_ci_on_asks_gitlab` red; `ByCi { local: true, ci: false }` → `ci_twin_check_upstream` red with the
   switch unset.
   files: crates/pin-toolkit/tests/check_upstream.rs · verify: `cargo test -p pin-toolkit --test check_upstream` && OPT0 · check: `grep -q 'fn ci_twin_check_upstream' crates/pin-toolkit/tests/check_upstream.rs` · depends: T18
-- [ ] V1e2b.T20: Credentials and the no-credential note (r4 L3, D674; D31, D37; PT-C25).
+- [x] V1e2b.T20: Credentials and the no-credential note (r4 L3, D674; D31, D37; PT-C25).
   `upstream_no_credential_is_a_note` (401, 403, 404 without a token: no line at the default level, with `-v` the line,
   ending in the bind hint), `upstream_token_refused_warns` (the same statuses with `GITLAB_TOKEN`, and with
   `CI_JOB_TOKEN` on the CI server: one warning), `upstream_token_only_to_its_host` (one run, four checkouts, their hosts
@@ -278,7 +278,7 @@ body). A test that asserts that something is absent also asserts, in the same ru
   first red; a note in both → the second; `GITLAB_TOKEN` for every host (U4), and skip the allowed-host test → the
   third.
   files: crates/pin-toolkit/tests/check_upstream.rs · verify: `cargo test -p pin-toolkit --test check_upstream` && OPT0 · check: `grep -q 'fn upstream_no_credential_is_a_note' crates/pin-toolkit/tests/check_upstream.rs` · depends: T19
-- [ ] V1e2b.T21: Components, nested files, two projects (D677–D679). `upstream_component_branch` (`…/build@main`, the
+- [x] V1e2b.T21: Components, nested files, two projects (D677–D679). `upstream_component_branch` (`…/build@main`, the
   copy has the second template: that one is asked), `upstream_new_nested_file_is_not_asked` (the row names the copy and
   `api-includes = false`; with `--api-includes` it is read), `upstream_two_projects_one_request` (a run over the group
   folder, two apps include the file: one request; on 503 one warning). Planted: ask for the first
@@ -288,26 +288,26 @@ body). A test that asserts that something is absent also asserts, in the same ru
 
 ### Lane A2 — hosts, redirects, gate, widening (`.worktrees/v1e2b-a2`; `tests/upstream_hosts.rs`, `tests/sources_widened.rs`; T22–T27)
 
-- [ ] V1e2b.T22: S53's `check-upstream` variant and row 74 (VD59). 2a's S53 scene (origin and `gitlab-hosts` name
+- [x] V1e2b.T22: S53's `check-upstream` variant and row 74 (VD59). 2a's S53 scene (origin and `gitlab-hosts` name
   `evil.example.com`, the `sources` path is a checkout of `gitlab.example.com/teama/ci-lib`), `evil.example.com` answers
   503 and is also allowed in the global `[hosts]` (so a wrong host would be reached): `s53_check_goes_to_origin_host`
   (exactly one request, to `gitlab.example.com`; none to `evil`). An origin written as
   `git@gitlab.example.com:teama/ci-lib.git` gives the same (VD24). Planted: send the check to the include's host → red.
   files: crates/pin-toolkit/tests/upstream_hosts.rs · verify: `cargo test -p pin-toolkit --test upstream_hosts` && OPT0 · check: `grep -q 'fn s53_check_goes_to_origin_host' crates/pin-toolkit/tests/upstream_hosts.rs` · depends: Fork B
-- [ ] V1e2b.T23: S69 (d) and row 91 (VD71, VD75, D672). Switch on: `s69d_host_not_allowed_reads_copy` (`remote-reads =
+- [x] V1e2b.T23: S69 (d) and row 91 (VD71, VD75, D672). Switch on: `s69d_host_not_allowed_reads_copy` (`remote-reads =
   false` for the primary: no request, S48's default row, one `-v` note `…; GitLab was not asked (remote reads to
   gitlab.example.com are not allowed)`, no warning), `row91_path_not_covered_reads_copy` (`… are not allowed for
   teama/ci-lib`), `upstream_host_not_enabled_reads_copy` (a `sources` path whose origin host is in no resolve set,
   though the global `[hosts]` allows it: no request, the note; §L Q1 (a)). Planted: skip the allowed-host
   test, `remote-read-paths`, the resolve set → the first, second, third red (a request).
   files: crates/pin-toolkit/tests/upstream_hosts.rs · verify: `cargo test -p pin-toolkit --test upstream_hosts` && OPT0 · check: `grep -q 'fn s69d_host_not_allowed_reads_copy' crates/pin-toolkit/tests/upstream_hosts.rs` · depends: T22
-- [ ] V1e2b.T24: PT-C34 (k), redirects (VD76, PD71). `ptc34k_moved_reads_copy`: a 301 to `/api/v4/projects/123/…` on the
+- [x] V1e2b.T24: PT-C34 (k), redirects (VD76, PD71). `ptc34k_moved_reads_copy`: a 301 to `/api/v4/projects/123/…` on the
   same host, whose target would answer 200 with other text: one request, none to `/projects/123/`, the copy's rows, the
   `-v` note ends in `(project moved)`, no warning; the same for a `sources` path (the entry is not passed over).
   Planted: a client that follows redirects in `read_file` → red (a second request); no fallback for a 3xx → the
   `sources` row red (the entry is passed over).
   files: crates/pin-toolkit/tests/upstream_hosts.rs · verify: `cargo test -p pin-toolkit --test upstream_hosts` && OPT0 · check: `grep -q 'fn ptc34k_moved_reads_copy' crates/pin-toolkit/tests/upstream_hosts.rs` · depends: T23
-- [ ] V1e2b.T25: Followed text and names in every sink (VD47, VD62, R8.3-1, D669). GitLab's text carries `glpat-secret`
+- [x] V1e2b.T25: Followed text and names in every sink (VD47, VD62, R8.3-1, D669). GitLab's text carries `glpat-secret`
   in values, names and image hosts: `guard_upstream_markers_every_sink` (default, `-v`, `--debug`, `--json`, `--check`,
   `--update`: first that GitLab's text was used, by its one request and a row that only its text gives; then no marker,
   no lookup at an untrusted registry); `upstream_ref_escaped_every_sink` (a nested include's branch name with U+202E,
@@ -317,7 +317,7 @@ body). A test that asserts that something is absent also asserts, in the same ru
   is not allowed: both lines of §F.3 are there, the folder is in neither). Planted, in this order: GitLab's text as a
   run file's; the raw ref; drop `!w.in_followed_file`; name the copy's folder in §F.3's lines.
   files: crates/pin-toolkit/tests/upstream_hosts.rs · verify: `cargo test -p pin-toolkit --test upstream_hosts` && OPT0 · check: `grep -q 'fn guard_upstream_markers_every_sink' crates/pin-toolkit/tests/upstream_hosts.rs` · depends: T24
-- [ ] V1e2b.T26: The gate end to end (P §9.10, PT-C22). The switch only in the repository's file:
+- [x] V1e2b.T26: The gate end to end (P §9.10, PT-C22). The switch only in the repository's file:
   `gate_check_upstream_modes` (∀ `allow`, `deny`, `ask` without a terminal: one request resp. none; the gate's line
   names `check-upstream` and `gitlab.example.com`; the rows of a denied run equal the default run's, those of an allowed
   run equal the rows of `--check-upstream` without the repository's key, and the two differ, V §10 rev. 8),
@@ -325,7 +325,7 @@ body). A test that asserts that something is absent also asserts, in the same ru
   Planted: no `REMOTE_READ_SWITCHES` row → `deny` red (a request) and `gate_prompt_names_check_upstream` red; the gate
   turns the switch off under `allow` too → `allow` red.
   files: crates/pin-toolkit/tests/upstream_hosts.rs · verify: `cargo test -p pin-toolkit --test upstream_hosts` && OPT0 · check: `grep -q 'fn gate_check_upstream_modes' crates/pin-toolkit/tests/upstream_hosts.rs` · depends: T25
-- [ ] V1e2b.T27: The N1 widening end to end (D682, D683). New `tests/sources_widened.rs`, primary `gitlab.example.com`,
+- [x] V1e2b.T27: The N1 widening end to end (D682, D683). New `tests/sources_widened.rs`, primary `gitlab.example.com`,
   a global URL entry on `mirror.example.com`, no `gitlab-hosts`: `n1_global_entry_read_from_bound_host`
   (`[hosts."mirror.example.com"]` with `kind = "gitlab"`, `remote-reads = true`, `token-env`: with `--api-sources` one
   request there with its own token, never `GITLAB_TOKEN`; the same for the entry in the group file of a folder listed in
@@ -343,14 +343,14 @@ body). A test that asserts that something is absent also asserts, in the same ru
 
 ### Serial close
 
-- [ ] V1e2b.T28: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, scratch branch), red seen, reverted;
+- [x] V1e2b.T28: ACCEPTANCE SWEEP. Re-plant every §E and §G.2 plant (one at a time, scratch branch), red seen, reverted;
   GATE NIX DRIFT OPT0 SPEC0; no `build-up: V1e2b` marker; greps: `fn upstream` and `enum Upstream` are `pub(crate)`;
   outside its definition and `#[cfg(test)]`, `gitlab_file(` is called only in `run/pass/follow.rs` and `file_raw(` only
   in `run/remote.rs` (both names are also in their own files' tests); `host_allowed(` in `follow.rs` only in `may_read`
   and `host_enabled` (D687); `git diff "$BA" --stat -- crates/pin-gitlab-ci` is empty; `assert_no_marker` in every test
   of the new files that reads a followed file; every box ticked; log `$RD/acceptance-1.md`.
   files: docs/plans/v1e2b-check-upstream.md (boxes) · verify: GATE && NIX && OPT0 && SPEC0 · check: `! grep -q '^|.*\[ \]' docs/plans/v1e2b-check-upstream.md` · depends: Join B
-- [ ] V1e2b.T29: README. "Behaviour changes (V1e-2b)" (§D); "Remote reads": four reads, not three, and a
+- [x] V1e2b.T29: README. "Behaviour changes (V1e-2b)" (§D); "Remote reads": four reads, not three, and a
   `check-upstream` bullet (what is asked, when, the fallback, both lines, the limits §D 9 and 10, and the cost when
   GitLab does not answer, with R2's numbers and `--no-check-upstream` as the way out, §D 11); "Remote reads a repository
   turns on" names it; "Project sources": the Host bullet as widened, with its limits (§D 7, 8). The V1e-1b entry keeps
@@ -358,7 +358,7 @@ body). A test that asserts that something is absent also asserts, in the same ru
   (`tests/readme_keys.rs`: the entry names the switch, the default, tags and commits, both lines, `project moved`,
   `api-includes`, the widened host, `1 MiB`, `19 minutes`, `--no-check-upstream`); `scripts/check-readme-anchors.sh`.
   files: README.md, crates/pin-toolkit/tests/readme_keys.rs · verify: TT readme_ && bash scripts/check-readme-anchors.sh · check: `grep -q 'Behaviour changes (V1e-2b)' README.md` · depends: T28
-- [ ] V1e2b.T30: CLOSE-OUT. Main spec §12 rows D670–D687 and the overflow used, D473 and D481 amended by D682 and D683
+- [x] V1e2b.T30: CLOSE-OUT. Main spec §12 rows D670–D687 and the overflow used, D473 and D481 amended by D682 and D683
   (the hosts are no longer "∩ resolve set" for a trusted entry), D505 by D686, §14.1 "V1e-2b close-out" (built,
   deviations, carry-overs: §J, §R's last rows; V1f gets one more `REMOTE_READ_SWITCHES` precedent). V: VD44 and §5.3, §9
   "(VD44)" amended by D682; VD58 and §6.1 "As built" (D671–D679, and D685: a copy's file over 1 MiB is not asked, unlike
@@ -496,30 +496,30 @@ is the address 2a already records for the file, so slots, memo, file host and ne
 
 | Outline item | Check (task) | Planted violation → red | Seen |
 |---|---|---|---|
-| S48 default | `s48_default_reads_copy` (T14), `phase_upstream_off_no_request` (T5) | `ByCi` for the default | [ ] |
-| S48 on: flag, env, global key | `s48_on_asks_gitlab` (T14), `phase_upstream_text_wins` (T5) | read the copy first while on (`TAG` pinned) | [ ] |
-| S48 local tag | `s48_local_tag_no_request` (T18), `branch_like_iff_no_tag_no_sha` (T2) | treat every ref as branch-like | [ ] |
-| S48 503 | `s48_503_reads_copy_and_warns` (T18), `phase_upstream_failure_reads_copy` (T6) | no fallback | [ ] |
-| S49 | `s49_ci_default_reads_copy`, `s49_ci_on_asks_gitlab` (T19) | `ByCi` | [ ] |
-| S53 `check-upstream` variant, row 74 | `s53_check_goes_to_origin_host` (T22), `phase_upstream_asks_origin_host_only` (T5) | ask the include's host | [ ] |
-| S69 (d), row 91 | `s69d_host_not_allowed_reads_copy`, `row91_path_not_covered_reads_copy` (T23), `upstream_ask_iff` (T3) | skip the host test | [ ] |
-| PT-C22 (`check-upstream`) | `remote_switch_layers`, `remote_switch_layers_group` (T10), `s48_default_reads_copy` | default `!is_ci` | [ ] |
-| Gate, prompt line (P l.1731), M-R rows | `check_upstream_row_follows_api_sources`, `prompt_text_golden`, `switch_fields_match_table`, `check_upstream_gate_covers_reads` (T11), NIX (`remoteReadSwitches`), `gate_check_upstream_modes`, `gate_prompt_names_check_upstream` (T26) | no table row; hosts = the primary only | [ ] |
-| Redirects off, PT-C34 (k) | `ptc34k_moved_reads_copy` (T24), T6's 301 row | follow the redirect | [ ] |
-| r4 L3, no credential | `upstream_no_credential_is_a_note` (T20), `unbound_refusal_iff_hint` (T4) | a warning in both cases | [ ] |
-| CI twin (D684) | `ci_twin_check_upstream` (T19) | `ByCi { local: true, ci: false }` | [ ] |
-| N1 widening | `route_trusted_host_widened`, `route_repo_entry_not_widened` (T9), `n1_*` (T27) | widen a repository entry | [ ] |
-| N1 in the gate (D683) | `api_sources_gate_names_widened_host` (T13), `n1_gate_names_host` (T27) | filter by the resolve set alone | [ ] |
-| VD66: only its own requests | `upstream_adds_only_its_requests` (T15), `phase_upstream_requests_iff_copy_has_file` (T5), and the helper's check in every binary run (§G.1) | ask for files no copy has | [ ] |
-| V §6.1: a `sources` URL is unaffected | `phase_upstream_url_entry_unaffected` (T5) | the copies before the URL entry | [ ] |
-| PT-C25, this read's share | `upstream_token_only_to_its_host` (T20), `s69d_host_not_allowed_reads_copy` (T23) | `GITLAB_TOKEN` for every host; skip the allowed-host test | [ ] |
-| V §9: `follow = false` | `upstream_no_follow_no_request` (T15) | the phase ignores `follow` | [ ] |
-| D676: the copy only after a failure; true lines | `phase_upstream_copy_read_only_on_failure`, `phase_upstream_copy_unreadable` (T6) | read the copy before the request; print the note before the read | [ ] |
-| D685: over 1 MiB in the copy | `phase_upstream_requests_iff_copy_has_file` (T5) | `TooLarge` passes the copy over | [ ] |
-| D686: the summary past 50 lines | `warn_follow_text_once_counts_in_cap` (T4) | always today's summary | [ ] |
-| V §10 bytes, P5, idempotence | T15 | write to a checkout (2a T23's plant) | [ ] |
-| D677 one slot, one request | `phase_upstream_one_slot` (T7), `upstream_two_projects_one_request` (T21) | a second slot; a memo per project | [ ] |
-| D678, D679 | T8, T21 | a 404 moves to the next template | [ ] |
+| S48 default | `s48_default_reads_copy` (T14), `phase_upstream_off_no_request` (T5) | `ByCi` for the default | [x] |
+| S48 on: flag, env, global key | `s48_on_asks_gitlab` (T14), `phase_upstream_text_wins` (T5) | read the copy first while on (`TAG` pinned) | [x] |
+| S48 local tag | `s48_local_tag_no_request` (T18), `branch_like_iff_no_tag_no_sha` (T2) | treat every ref as branch-like | [x] |
+| S48 503 | `s48_503_reads_copy_and_warns` (T18), `phase_upstream_failure_reads_copy` (T6) | no fallback | [x] |
+| S49 | `s49_ci_default_reads_copy`, `s49_ci_on_asks_gitlab` (T19) | `ByCi` | [x] |
+| S53 `check-upstream` variant, row 74 | `s53_check_goes_to_origin_host` (T22), `phase_upstream_asks_origin_host_only` (T5) | ask the include's host | [x] |
+| S69 (d), row 91 | `s69d_host_not_allowed_reads_copy`, `row91_path_not_covered_reads_copy` (T23), `upstream_ask_iff` (T3) | skip the host test | [x] |
+| PT-C22 (`check-upstream`) | `remote_switch_layers`, `remote_switch_layers_group` (T10), `s48_default_reads_copy` | default `!is_ci` | [x] |
+| Gate, prompt line (P l.1731), M-R rows | `check_upstream_row_follows_api_sources`, `prompt_text_golden`, `switch_fields_match_table`, `check_upstream_gate_covers_reads` (T11), NIX (`remoteReadSwitches`), `gate_check_upstream_modes`, `gate_prompt_names_check_upstream` (T26) | no table row; hosts = the primary only | [x] |
+| Redirects off, PT-C34 (k) | `ptc34k_moved_reads_copy` (T24), T6's 301 row | follow the redirect | [x] |
+| r4 L3, no credential | `upstream_no_credential_is_a_note` (T20), `unbound_refusal_iff_hint` (T4) | a warning in both cases | [x] |
+| CI twin (D684) | `ci_twin_check_upstream` (T19) | `ByCi { local: true, ci: false }` | [x] |
+| N1 widening | `route_trusted_host_widened`, `route_repo_entry_not_widened` (T9), `n1_*` (T27) | widen a repository entry | [x] |
+| N1 in the gate (D683) | `api_sources_gate_names_widened_host` (T13), `n1_gate_names_host` (T27) | filter by the resolve set alone | [x] |
+| VD66: only its own requests | `upstream_adds_only_its_requests` (T15), `phase_upstream_requests_iff_copy_has_file` (T5), and the helper's check in every binary run (§G.1) | ask for files no copy has | [x] |
+| V §6.1: a `sources` URL is unaffected | `phase_upstream_url_entry_unaffected` (T5) | the copies before the URL entry | [x] |
+| PT-C25, this read's share | `upstream_token_only_to_its_host` (T20), `s69d_host_not_allowed_reads_copy` (T23) | `GITLAB_TOKEN` for every host; skip the allowed-host test | [x] |
+| V §9: `follow = false` | `upstream_no_follow_no_request` (T15) | the phase ignores `follow` | [x] |
+| D676: the copy only after a failure; true lines | `phase_upstream_copy_read_only_on_failure`, `phase_upstream_copy_unreadable` (T6) | read the copy before the request; print the note before the read | [x] |
+| D685: over 1 MiB in the copy | `phase_upstream_requests_iff_copy_has_file` (T5) | `TooLarge` passes the copy over | [x] |
+| D686: the summary past 50 lines | `warn_follow_text_once_counts_in_cap` (T4) | always today's summary | [x] |
+| V §10 bytes, P5, idempotence | T15 | write to a checkout (2a T23's plant) | [x] |
+| D677 one slot, one request | `phase_upstream_one_slot` (T7), `upstream_two_projects_one_request` (T21) | a second slot; a memo per project | [x] |
+| D678, D679 | T8, T21 | a 404 moves to the next template | [x] |
 
 ### §F Snippets
 
@@ -760,18 +760,18 @@ hosts of all checkouts, configs and `serve` calls get a base at the stub, so no 
 
 | Invariant | Check | Plant | Seen |
 |---|---|---|---|
-| U1 a request only if: switch ∧ the copy has the file ∧ branch-like ∧ resolve set ∧ allowed host ∧ path covered | T3, T5 | skip each condition | [ ] |
-| U2 it goes to the checkout's origin host, for the checkout's origin project | T3, T5, T22 | the include's host | [ ] |
-| U3 no redirect followed | T6, T24 | a client that follows | [ ] |
-| U4 only the credential bound to that host (three hosts in one run) | T20, T27 | `GITLAB_TOKEN` for every host | [ ] |
-| U5 the new lines: ref escaped and cut; no request URL; no folder of a `sources` path; nothing about a nested include that was not asked | T4, T6, T25 | print the raw ref; print the transport error's text | [ ] |
-| U6 GitLab's text is followed text in every sink | T25 | as a run file's text | [ ] |
-| U7 ≤ 150 slots over all routes, one request per address and run, ≤ 50 `follow` warnings | T4, T7, T21 | a second slot; an uncounted warning | [ ] |
-| U8 a repository's `true` passes the gate, which names every host a check can reach | T11, T26 | no table row | [ ] |
-| U9 a repository's `gitlab-hosts` alone allows no host | T3, T20 (its fourth host) | skip the allowed-host test | [ ] |
-| U10 the widening: trusted slot only, allowed hosts only, `remote-read-paths` kept, named by the gate | T9, T13, T27 | widen both slots; resolve-set filter in the gate | [ ] |
-| U11 a default run makes no request | T14, T15 | `ByCi` | [ ] |
-| U12 no checkout is written | T15 | write to a checkout | [ ] |
+| U1 a request only if: switch ∧ the copy has the file ∧ branch-like ∧ resolve set ∧ allowed host ∧ path covered | T3, T5 | skip each condition | [x] |
+| U2 it goes to the checkout's origin host, for the checkout's origin project | T3, T5, T22 | the include's host | [x] |
+| U3 no redirect followed | T6, T24 | a client that follows | [x] |
+| U4 only the credential bound to that host (three hosts in one run) | T20, T27 | `GITLAB_TOKEN` for every host | [x] |
+| U5 the new lines: ref escaped and cut; no request URL; no folder of a `sources` path; nothing about a nested include that was not asked | T4, T6, T25 | print the raw ref; print the transport error's text | [x] |
+| U6 GitLab's text is followed text in every sink | T25 | as a run file's text | [x] |
+| U7 ≤ 150 slots over all routes, one request per address and run, ≤ 50 `follow` warnings | T4, T7, T21 | a second slot; an uncounted warning | [x] |
+| U8 a repository's `true` passes the gate, which names every host a check can reach | T11, T26 | no table row | [x] |
+| U9 a repository's `gitlab-hosts` alone allows no host | T3, T20 (its fourth host) | skip the allowed-host test | [x] |
+| U10 the widening: trusted slot only, allowed hosts only, `remote-read-paths` kept, named by the gate | T9, T13, T27 | widen both slots; resolve-set filter in the gate | [x] |
+| U11 a default run makes no request | T14, T15 | `ByCi` | [x] |
+| U12 no checkout is written | T15 | write to a checkout | [x] |
 
 ### §H Type checking and testing strategy
 
