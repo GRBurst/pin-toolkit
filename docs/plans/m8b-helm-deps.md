@@ -512,10 +512,9 @@ exact: `Dep` → several versions on one line → existing comment → no safe p
 | review-3 N2 passwords leave the helper environment twice | kept: the front-end also knows the password of a binding without a user; the removal in pin-core is the one that must stay |
 | review-3 N3 only the password is a secret | accepted (D753), README |
 
-### Open for the owner
+### Decided by the owner (2026-12-24)
 
-One question: does an existing `Chart.lock` decide the version? Default, implemented here: no, the highest match (D21, a
-builder's choice that the owner never confirmed). Example in the overview at the end.
+An existing `Chart.lock` does not decide the version: the highest match is used (D21).
 
 ### Review resolution (`$RD/plan-review.md`, verdict REJECT at 661f9f78)
 
@@ -536,7 +535,7 @@ builder's choice that the owner never confirmed). Example in the overview at the
 | L1 comment in a multi-line flow list | skipped, as spec §3 says (D731, T16b) |
 | L2 index differs from Helm | applied, with one correction: an unquoted `version: 1.10` in an index is not read as `1.1`; Helm refuses the whole index (`cannot unmarshal number …`), so we do too (D748) |
 | L3–L6 | applied: T11 and checklist 4, 6; `flate2` and `tls_support` in T11, T12; build metadata in D728 and T28; B37 and T22 |
-| Question 1 (Chart.lock) | stays with the owner; default: highest match |
+| Question 1 (Chart.lock) | decided by the owner (2026-12-24): highest match |
 | Question 2 (CI range) | decided: rewrite; the owner is informed (D743, T28) |
 | Question 3 (gzip crates) | decided: yes (D723) |
 | Question 4 (`ca-file` per repository) | decided: later; one TLS test now (T11) |
@@ -567,11 +566,5 @@ https host, never to a host it redirects to. The second part needs the separate 
 - Seven small new libraries unpack compressed downloads (Bitnami: 1.4 MB instead of 27.7 MB).
 - Not yet: an own certificate file for a repository that also needs a login; until then `SSL_CERT_FILE` covers it.
 
-**One question: should an existing `Chart.lock` decide the version?**
-Example: Chart.yaml says `~1.2`. `Chart.lock` says 1.2.5, which you deploy today. The newest match is 1.2.7.
-- *Default: no.* pin-toolkit writes `1.2.7  # ~1.2`. After `helm dependency update` the lock says 1.2.7 too, so your next
-  deployment moves from 1.2.5 to 1.2.7. You would see this in the `Chart.lock` diff. Renovate's pinning does the same.
-- *Alternative: yes.* It writes `1.2.5  # ~1.2`. Your deployment stays the same, and only `--update` moves it to 1.2.7. The
-  price: pin-toolkit must read a second file next to each Chart.yaml, which means extra work and a change to the design.
-
-The spec says "highest match", but that was the builder's choice, not your answer. The plan uses the default unless you object.
+**Decided (2026-12-24): an existing `Chart.lock` does not decide the version.** With `~1.2` in Chart.yaml, 1.2.5 in
+`Chart.lock` and 1.2.7 as the newest match, pin-toolkit writes `1.2.7  # ~1.2`.

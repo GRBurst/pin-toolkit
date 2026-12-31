@@ -492,7 +492,8 @@ async fn execute(
             .headers()
             .get(reqwest::header::WWW_AUTHENTICATE)
             .map(|v| String::from_utf8_lossy(v.as_bytes()))
-            .map(|v| hide_echo(&v, &sanitise_www(&redact_www(&v)), &sent));
+            // Cut after the check: a cut could split an echoed credential.
+            .map(|v| sanitise_www(&hide_echo(&v, &redact_www(&v), &sent)));
         match www {
             Some(www) => format!("{} -> {status} www-authenticate: {www}", http()),
             None => format!("{} -> {status}", http()),
@@ -558,15 +559,32 @@ fn credentials(request: &reqwest::Request) -> Vec<String> {
     found
 }
 
-/// `shown`, the debug-line form of the server's `text`; `REDACTED` when the
-/// text repeats one of the credentials `sent` to it. As a whole: a gap would
-/// show where a short password occurs.
+/// `shown`, the debug-line form of the server's `text`; `REDACTED` when
+/// either repeats one of the credentials `sent` to it, `shown` also once
+/// decoded: [`redact_url`] undoes encodings and drops tabs. As a whole: a gap
+/// would show where a short password occurs.
 fn hide_echo(text: &str, shown: &str, sent: &[String]) -> String {
-    let echoes = |secret: &String| !secret.is_empty() && text.contains(secret.as_str());
+    let decoded = form_decoded(shown);
+    let echoes = |secret: &String| {
+        !secret.is_empty()
+            && [text, shown, &decoded]
+                .iter()
+                .any(|t| t.contains(secret.as_str()))
+    };
     match sent.iter().any(echoes) {
         true => "REDACTED".to_string(),
         false => shown.to_string(),
     }
+}
+
+/// The names and values of `text` read as a query string, decoded.
+fn form_decoded(text: &str) -> String {
+    let mut url: reqwest::Url = "http://h/".parse().expect("a URL");
+    url.set_query(Some(text));
+    url.query_pairs()
+        .flat_map(|(name, value)| [name, value])
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The debug-line form of a request URL (design §5): no userinfo, no
@@ -761,6 +779,23 @@ mod tests {
         assert_eq!(hide_echo("a pw b", "shown", &sent), "REDACTED");
         assert_eq!(hide_echo("a p w b", "shown", &sent), "shown");
         assert_eq!(hide_echo("a pw b", "shown", &[]), "shown");
+
+        // Our own printing undoes encodings, and drops a tab (D752).
+        let sent = ["s3cr3t-pa55", "p@ss w", "bWU6cHc"].map(String::from);
+        for realm in [
+            "https://h/t?service=%733cr3t-pa55",
+            "https://h/t?service=p%40ss%20%77",
+            "https://h/t?service=bWU6\tcHc",
+        ] {
+            let www = format!("Bearer realm=\"{realm}\"");
+            assert_eq!(
+                hide_echo(&www, &redact_www(&www), &sent),
+                "REDACTED",
+                "{www:?}"
+            );
+            let hop = redact_url(&u(realm));
+            assert_eq!(hide_echo(realm, &hop, &sent), "REDACTED", "{realm:?}");
+        }
     }
 
     /// O5/D111: the request carries the configured timeout.

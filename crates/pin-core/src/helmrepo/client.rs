@@ -75,7 +75,9 @@ impl HelmRepoClient {
     /// mistake.
     fn login(&self, repo: &RepoUrl) -> Result<Option<&BasicAuth>, String> {
         if repo.is_https() {
-            return Ok(self.logins.get(&repo.host_key()).and_then(Option::as_ref));
+            let binding = self.logins.get(&repo.host_key());
+            self.trace_login(repo, binding);
+            return Ok(binding.and_then(Option::as_ref));
         }
         let same_host =
             |key: &String| HostName::parse(key).is_some_and(|key| key.host() == repo.host());
@@ -85,7 +87,20 @@ impl HelmRepoClient {
                     .into(),
             );
         }
+        self.trace_login(repo, None);
         Ok(None)
+    }
+
+    /// Which credential the index of `repo` is asked with; never its value.
+    fn trace_login(&self, repo: &RepoUrl, binding: Option<&Option<BasicAuth>>) {
+        let source = match binding {
+            Some(Some(_)) => "[hosts] helm-repo binding (Basic)",
+            Some(None) => "anonymous ([hosts] helm-repo binding, variable unset or empty)",
+            None => "anonymous",
+        };
+        self.net
+            .trace()
+            .emit(|| format!("creds helm-repo {}: {source}", repo.host_key()));
     }
 
     fn url(&self, repo: &RepoUrl) -> reqwest::Url {
@@ -142,7 +157,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::net::{Stopwatch, SystemClock};
+    use crate::net::{Stopwatch, SystemClock, Trace};
 
     /// Counts the parses that start, and notes what each finds of the permit.
     #[derive(Default)]
@@ -174,6 +189,32 @@ mod tests {
                 Duration::ZERO
             })
         }
+    }
+
+    #[test]
+    fn the_debug_line_names_the_login() {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        let mut env = ResolverEnv::from_vars(&BTreeMap::new(), None, Default::default()).unwrap();
+        env.net.trace = Trace::to(move |l| sink.lock().unwrap().push(l.to_string()));
+        let login = BasicAuth {
+            user: "u-SECRET".into(),
+            password: "p-SECRET".into(),
+        };
+        env.helm_repos = BTreeMap::from([("bound".into(), Some(login)), ("unset".into(), None)]);
+        let client = HelmRepoClient::new(&env, &Tls::bundled().unwrap()).unwrap();
+        for host in ["bound", "unset", "anon"] {
+            let repo = RepoUrl::parse(&format!("https://{host}/charts")).unwrap();
+            client.login(&repo).unwrap();
+        }
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "creds helm-repo bound: [hosts] helm-repo binding (Basic)",
+                "creds helm-repo unset: anonymous ([hosts] helm-repo binding, variable unset or empty)",
+                "creds helm-repo anon: anonymous",
+            ]
+        );
     }
 
     /// The time limit and the memory are those of one parse: none starts, and

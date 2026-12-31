@@ -1371,6 +1371,11 @@ read from local checkouts (see [Project sources](#project-sources)).
   without `--check` rewrites it. Opt-outs: `--pin helm:chart-dependency=off`, a
   `[[pin.rules]]` entry with `what = "helm:chart-dependency"` and
   `style = "off"`, or `files` of `[plugins.helm]`.
+- **`--update` changes exact chart versions.** With `--update` (or
+  `pin.update = true`), every exactly pinned dependency, vendored charts
+  included, now moves to the newest version of its major, which can collide
+  with Renovate. To opt out of updates alone, use a `[[pin.rules]]` entry with
+  `what = "helm:chart-dependency"` and `update = false`.
 - **Files that do not parse.** Such a file that is not valid YAML, or whose
   templates span YAML structure (a chart skeleton), is now a per-file error
   (exit `2`); the other files are still written. With the kind off it is not
@@ -2940,6 +2945,7 @@ one line.
 | credential helper | `helper docker-credential-pass for registry.example.com: not found on PATH (absolute directories only)` |
 | unusable entry | `/home/me/.docker/config.json auths["registry.example.com"]: unusable entry` |
 | GitLab credentials | `creds gitlab gitlab.example.com: CI_JOB_TOKEN (JOB-TOKEN)` |
+| Helm repository credentials | `creds helm-repo charts.example.com: anonymous ([hosts] helm-repo binding, variable unset or empty)` |
 | pinning decision | `policy .gitlab-ci.yml:2 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)` |
 
 - A `policy` line is printed once per reference that reaches the pinning
@@ -2958,8 +2964,8 @@ one line.
   invisible format characters replaced by `?`, the query values of its
   `realm` URL redacted by the same rule (`realm="…/token?account=REDACTED"`),
   and is cut at 512 bytes. When the value repeats a credential sent with the
-  request (the password or token, not a user name), the whole value is printed
-  as `REDACTED`. A network error after a followed redirect
+  request (the password or token, not a user name), as sent or once decoded,
+  the whole value is printed as `REDACTED`. A network error after a followed redirect
   ends with ` (at <URL>)`, the hop that failed, redacted the same way:
   a TLS reason there is about that host's certificate (and `ca-file`),
   not the request host's.
@@ -2968,7 +2974,8 @@ one line.
 - A `creds` line is printed once per (host, repository), after the
   registry asked for credentials: the tier, the file and the step of
   [Per-host logins](#per-host-logins). A file that could not be used is
-  named with a fixed word: `missing`, `unreadable` or `invalid JSON`.
+  named with a fixed word: `missing`, `unreadable` or `invalid JSON`. For a
+  chart repository the line is printed when its `index.yaml` is read.
 - **Never printed:** request headers (`Authorization`, `PRIVATE-TOKEN`,
   `JOB-TOKEN`), request and response bodies (token responses, the
   refresh-token form), credential values, credential-helper output, and
@@ -2977,7 +2984,7 @@ one line.
 ### Rate limits
 
 Every HTTP request (registry, token endpoint, Docker Hub API, GitLab
-API) is retried on `429 Too Many Requests` and `503 Service
+API, chart repository) is retried on `429 Too Many Requests` and `503 Service
 Unavailable`; other statuses and network errors are not retried.
 
 - At most 4 attempts (1 + 3 retries).
@@ -3086,7 +3093,8 @@ Two deliberate divergences from `pin-ci-images.sh` (renovate + crane):
 published tags: a bump candidate must have been pushed at least N days
 before the run, per its Docker Hub push timestamp (`tag_last_pushed`,
 fallback `last_updated`) for images, or its GitLab tag creation date for
-components and includes.
+components and includes, or the `created` date in `index.yaml` for chart
+dependencies.
 
 - **Default off.** Without the flag, pin/update behaviour is unchanged —
   the newest stable tag is picked even if it was pushed minutes ago.
@@ -4397,7 +4405,7 @@ the chart behind a version.
 - **Where versions come from.** `https://` and `http://`: the repository's
   `index.yaml`, read once per run. `oci://`: the registry's tag list, with the
   [logins](#per-host-logins) of images. `@name` and `alias:name`: the URL in
-  `plugins.helm.aliases` of the repository file.
+  `plugins.helm.aliases` of the repository file or a group file.
 - **Exact versions** (`1.2.7`, `v1.2.7`, `=1.2.7`) are `ok` without a request.
   With `https`, `1.2` is a range for Helm; with `oci://` it is the tag `1.2`.
 - **Ranges** follow Helm 3.19 and later. Older versions differ only in ranges
@@ -4406,7 +4414,8 @@ the chart behind a version.
   Without such a comment, or with one that the current version does not match,
   it stays inside the major version (`--update-major` crosses it). The
   [release age guard](#release-age-guard) uses the dates of `index.yaml`; tag
-  lists have none.
+  lists have none. It guards updates only: the first pin of a range takes what
+  Helm would take now, however recently it was published.
 - **Run Helm afterwards.** The report names the command
   (`follow-up: helm dependency update charts/app`). Until it ran,
   `helm dependency build` fails with `out of sync`. pin-toolkit neither reads
