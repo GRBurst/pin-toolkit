@@ -1075,7 +1075,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rcgen",
  "regex",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "pin-gitlab-ci"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "insta",
  "pin-core",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "pin-helm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "insta",
  "pin-core",
@@ -1124,7 +1124,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-toolkit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "globset",
