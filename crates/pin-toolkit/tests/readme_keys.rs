@@ -824,6 +824,60 @@ fn readme_behaviour_changes_m8b() {
     }
 }
 
+/// V1e2b.T29 (plan §D; review 1 M1, L1): the "Behaviour changes (V1e-2b)"
+/// entry names the switch and its default, what is still read locally, both
+/// lines, the silent fallbacks, the widened host and the limits, and "Remote
+/// reads" counts and describes the fourth read (planted: drop one of them from
+/// the README → red).
+#[test]
+fn readme_behaviour_changes_v1e2b() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (V1e-2b).**")
+        .expect("V1e-2b entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n## ").unwrap_or(entry.len())];
+    let flat = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "`check-upstream`",
+        "off by default",
+        "`--check-upstream`",
+        "`--no-check-upstream`",
+        "`PIN_TOOLKIT_CHECK_UPSTREAM`",
+        "Tags and commit ids",
+        "GitLab could not be asked",
+        "GitLab was not asked",
+        "`project moved`",
+        "`token-env`",
+        "not set",
+        "nested include",
+        "no line",
+        "`api-includes`",
+        "global config",
+        "`trusted-groups`",
+        "`[hosts]`",
+        "1 MiB",
+        "19 minutes",
+    ] {
+        assert!(flat.contains(phrase), "V1e-2b entry lacks {phrase}");
+    }
+    let section = section(&text, "### Remote reads");
+    let flat = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    for phrase in [
+        "This build has four",
+        "`plugins.gitlab-ci.check-upstream`",
+        "with no request",
+        "not followed",
+        "`token-env`",
+        "nested include",
+        "two notes",
+        "some say that a file was read from the local copy",
+        "19 minutes",
+    ] {
+        assert!(flat.contains(phrase), "Remote reads lacks {phrase}");
+    }
+}
+
 /// V1e-1c.T32: the README's "Behaviour changes (V1e-1c)" entry names cases D
 /// and E as live, and no D or E text (README example, key table, registry
 /// one-liner) still says they are "parsed and shown" or "inert until V1e-1"

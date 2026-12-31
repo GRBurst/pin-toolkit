@@ -1080,7 +1080,8 @@ control them arrive in this version. What a run prints changes:
   repository's `gitlab-hosts` gives `include <label> could not be read
   (sources entry <K> (<layer> config): host not enabled: <h>)`, with no request.
   The global file has no `gitlab-hosts` key, so a global entry also needs the
-  repository to list its host.
+  repository to list its host. (V1e-2b changes this last sentence, see
+  below.)
 - **Not found.** A `404` through an entry is the generic `include <label>
   could not be read (HTTP 404; …)`, with no note naming the entry.
 - **Transport errors.** Through an entry: `include <label> could not be read
@@ -1330,8 +1331,8 @@ read from local checkouts (see [Project sources](#project-sources)).
   checkout is now read instead of GitLab (a `sources` URL that is used still
   wins), with what it last fetched: a branch ref reads
   `refs/remotes/origin/R`, which can lag behind both the server and your local
-  branch. Nothing checks it against the server yet, and only `-v` names the
-  copy that was read. A `sources` URL for the project (with `api-sources`)
+  branch. Only `check-upstream` (V1e-2b) checks it against the server, and
+  only `-v` names the copy that was read. A `sources` URL for the project (with `api-sources`)
   still reads it from GitLab; `follow = false` (`--no-follow`) stops all
   include reads, and the uses are then skipped.
 - **Read at the include's ref.** The text comes from the checkout's git objects
@@ -1394,6 +1395,46 @@ read from local checkouts (see [Project sources](#project-sources)).
 - **`--debug`.** A challenge that repeats the login it answers is printed as
   `REDACTED`.
 
+**Behaviour changes (V1e-2b).** A new switch asks GitLab before a local
+checkout is read, and a `sources` URL of your own config works on more hosts
+(see [Remote reads](#remote-reads) and [Project sources](#project-sources)).
+
+- **New switch `check-upstream`, off by default:** `[plugins.gitlab-ci]
+  check-upstream`, `PIN_TOOLKIT_CHECK_UPSTREAM`, `--check-upstream` /
+  `--no-check-upstream`. Without it no run makes a new request.
+- **Branches are asked first.** With it, a file that a local checkout has at a
+  branch (or at the default branch) is asked of the checkout's GitLab host
+  first, and GitLab's text is used. Tags and commit ids are still read from the
+  checkout, with no request.
+- **The checkout is the fallback.** When GitLab gives no text, the checkout is
+  read and a warning says so: `teama/ci-lib@HEAD: read from the local copy at
+  <commit>; GitLab could not be asked (HTTP 503)`. Without a credential for the
+  host, a 401, 403 or 404 is only a `-v` note, and so is `project moved` (a
+  redirect).
+- **Two fallbacks that are silent without `-v`.** The old checkout is read, and
+  can pin a variable that GitLab's file reads: when GitLab answers with a
+  redirect, also to a request with a token (a renamed project); and when
+  `[hosts]` names a `token-env` for the host whose variable is not set in this
+  shell and the request without it is refused.
+- **Not allowed.** Where remote reads to the host or project are not allowed
+  there is no request, and `-v` says `…; GitLab was not asked (<why>)`. For a
+  nested include (one written in a followed file) there is no line at all, also
+  with `-v`.
+- **`api-includes` stays separate.** `check-upstream` asks only for files that
+  a checkout has. A file that no checkout has is still read only with
+  `api-includes`, also when GitLab's newer version of an included file asks for
+  it.
+- **A repository can turn it on;** `repo-remote-reads` decides, and the prompt
+  has a line for it.
+- **`sources` URLs.** A URL in your global config, or in a group file you trust
+  (the file of a folder listed in `trusted-groups`), now works on every host
+  that your global `[hosts]` allows for remote reads: the repository no longer
+  has to list that host. A repository's own entries still need it.
+- **Limits.** A file over 1 MiB in your checkout is not asked. Of a
+  component's two possible files only the one your checkout has is asked.
+- **When GitLab does not answer** (VPN off), 10 asked files take about 90
+  seconds and the 150 that one project can have about 19 minutes;
+  `--no-check-upstream` skips them (see [Remote reads](#remote-reads)).
 
 ## Configuration
 
@@ -2544,10 +2585,11 @@ with the names only: `--config bypasses 2 group config files: <names>`.
 
 A *remote read* is a request pin-toolkit makes only because the files it
 reads ask for it, to a GitLab host those files point at, with the
-credential [Credentials](#credentials) gives that host. This build has
-three: the projects API request of `own-path-api`, the GitLab Files API
-requests of `api-includes`, and those of `api-sources` for `sources` URLs. Their switches are off by default and a host list
-limits where they may go.
+credential [Credentials](#credentials) gives that host. This build has four:
+the projects API request of `own-path-api`, and the GitLab Files API requests
+of `api-includes`, of `api-sources` for `sources` URLs, and of
+`check-upstream` for includes that a local checkout has. Their switches are off
+by default and a host list limits where they may go.
 
 - **`plugins.<id>.follow`** (default on; `--follow`, `--no-follow`,
   `PIN_TOOLKIT_FOLLOW`) is the switch of the reads that a run's files ask for:
@@ -2560,7 +2602,7 @@ limits where they may go.
   credential. Only the include's host is asked, and only where the host is
   allowed (below). A file of more than 1 MiB, one that is not UTF-8, or one
   that fails gives `include <label> could not be read (<why>)`. A redirect is
-  not followed, and a run asks at most 150 files.
+  not followed. At most 150 files are requested per project and plugin.
 - **`plugins.gitlab-ci.api-sources`** (default off; `--api-sources`,
   `--no-api-sources`, `PIN_TOOLKIT_API_SOURCES`) reads the included files of
   a `sources` URL from that URL's host, with `GET /projects/{path}/repository/
@@ -2569,6 +2611,50 @@ limits where they may go.
   passes the entry over. A repository's `true` applies only as
   `repo-remote-reads` decides; a global `true` applies without a prompt, as
   `api-includes` does. See [Project sources](#project-sources).
+- **`plugins.gitlab-ci.check-upstream`** (default off; `--check-upstream`,
+  `--no-check-upstream`, `PIN_TOOLKIT_CHECK_UPSTREAM`) asks GitLab before a
+  [local checkout](#local-checkouts) is read, because a checkout is only as new
+  as your last fetch. It adds requests only for files that a checkout has: one
+  that no checkout has is still read only with `api-includes`.
+  - **What is asked.** A file found at a branch, or at the default branch, from
+    the host and project of the checkout's `origin`, with that host's
+    credential. A tag or a commit id is read from the checkout with no request.
+    The host must be the primary host or in the repository's `gitlab-hosts`,
+    and allowed for remote reads (below). A redirect is not followed. A
+    `sources` URL is read as before.
+  - **The fallback.** GitLab's text is used when there is one. Else the
+    checkout is read, and a `follow` warning says `<project>@<ref>: read from
+    the local copy at <commit>; GitLab could not be asked (<why>)`. It is only
+    a `-v` note for a redirect (`project moved`) and for a 401, 403 or 404
+    without a credential. So two cases are silent without `-v`, and the old
+    checkout can then pin a variable that GitLab's file reads: a redirect also
+    to a request with a token (a renamed project, for as long as the include and
+    the checkout's `origin` name the old path; `api-includes` skips the uses
+    instead), and a `[hosts]`
+    `token-env` whose variable is not set in this shell, where the note asks
+    you to bind the host although it is bound.
+  - **Not asked.** Where the host or project is not allowed, `-v` says `…;
+    GitLab was not asked (<why>)` for an include written in a run file. For a
+    nested include nothing is printed, also with `-v`, so a run can check only
+    part of a pipeline without saying so.
+  - **Lines.** With `-v` such a run-file include gets two notes: one names the
+    file, the checkout and the ref, the other why the text is not GitLab's.
+    When the limit of 50 `follow` warnings hides one of the warnings above, the
+    summary says `<n> more follow warning(s) not shown; some say that a file
+    was read from the local copy, as GitLab could not be asked`.
+  - **Limits.** A file over 1 MiB in the checkout is not asked (`could not be
+    read (too large)`). Of a component's two possible files only the one the
+    checkout has is asked: if GitLab has since added the other one, that is not
+    noticed.
+  - **When GitLab does not answer** (VPN off), each asked file waits for
+    `limits.http-timeout-secs` (30 s), `concurrency` (4) at a time: 10 files
+    take about 90 seconds, the 150 that one project can have about 19 minutes,
+    and each further project adds its own files. `--no-check-upstream` skips
+    that.
+  - A repository's `true` applies only as `repo-remote-reads` decides. A
+    checkout in a run folder is trusted as the run is: with the switch on it
+    can cause a request for the project its `origin` names, at an allowed host,
+    as an include can with `api-includes`.
 - **`send-followed-text`** (default off; global file, environment or flag)
   lets registry lookups whose text comes from followed files go to registries
   that are not trusted. A run with the switch on prints a `trust` warning at
@@ -2645,7 +2731,7 @@ keyed by the folder you run from. Listing that folder itself in
 gated. See [Group config](#group-config).
 
 A repository's own `.pin-toolkit.toml` can switch a remote read on (`own-path-api`,
-`api-includes` and `api-sources`). Whether that applies is your decision, made in the
+`api-includes`, `api-sources` and `check-upstream`). Whether that applies is your decision, made in the
 global config file or at the prompt, and it is `allow` by default: with the
 default, a repository that sets `own-path-api = true` gets the request, as it
 did before this setting existed.
@@ -3609,7 +3695,9 @@ The global file and trusted group files may also name a local checkout:
   inside a followed file uses the global entry only, so a repository cannot
   point another project's nested includes at a host of its choice.
 - **Order.** The `sources` entry, then checkouts of this run, then checkouts in
-  listed folders, then the GitLab API (with `api-includes`). A URL entry that is
+  listed folders, then the GitLab API (with `api-includes`). With
+  `check-upstream`, a checkout's file at a branch is asked of GitLab first
+  (see [Remote reads](#remote-reads)). A URL entry that is
   used wins over local checkouts. An entry that is not used (the switch is off,
   the host is not allowed, the project is outside the host's
   `remote-read-paths`, a `3xx`) is passed over: the include goes to the next
@@ -3617,11 +3705,19 @@ The global file and trusted group files may also name a local checkout:
   A host that is not enabled is not read at all: the include fails with a
   warning and no request, and no other source is tried (see Behaviour changes
   (V1e-1b)).
-- **Switch.** Local checkouts need no switch. The URL is read only with `api-sources` on (see
+- **Switch.** Local checkouts need no switch (`check-upstream` only asks GitLab
+  before one is read). The URL is read only with `api-sources` on (see
   [Remote reads](#remote-reads)).
-- **Host.** The URL's host must be the primary host or in the repository's
-  `gitlab-hosts`, and allowed for remote reads. A global entry's host needs the
-  same, because the global file has no `gitlab-hosts` key.
+- **Host.** The URL's host must be allowed for remote reads. A repository's
+  entry also needs it to be the primary host or in the repository's
+  `gitlab-hosts`. An entry of your global config, or of a group file you trust
+  (the file of a folder listed in `trusted-groups`), does not: it works on
+  every host that your global `[hosts]` allows for remote reads, and the
+  `repo-remote-reads` prompt names that host when a repository turns
+  `api-sources` on. A file read there can include further files of the same
+  project and ref. Another project on such a host needs its own `sources`
+  entry, also with `api-includes`, and `check-upstream` does not ask such a
+  host for the checkout of a `sources` path.
 - **Pinning.** `ref` is resolved on the include's own host, not on the URL's
   host, so the URL host must serve the same commits (a mirror). The text comes
   from the URL.
@@ -3633,7 +3729,7 @@ The global file and trusted group files may also name a local checkout:
 #### Local checkouts
 
 A `project:` or `component:` include is read from a local checkout when one
-qualifies, with no request and no switch: a `sources` local path, a repository
+qualifies, with no switch, and with no request unless `check-upstream` is on: a `sources` local path, a repository
 of this run, or a checkout directly inside a folder listed in the global
 `trusted-groups`. Only listed folders give such siblings: not their parents,
 not deeper folders (at most 2 048 entries per folder are looked at).
