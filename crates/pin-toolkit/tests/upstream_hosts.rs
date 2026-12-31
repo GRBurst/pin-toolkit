@@ -211,3 +211,135 @@ async fn upstream_unset_token_env_is_a_note() {
     assert!(said.len() == 1 && said[0].starts_with(&start), "{stderr}");
     assert_eq!(ran.lines("warning: "), [""; 0], "{stderr}");
 }
+
+// ---------------------------------------------------------------------------
+// T25: followed text and names in every sink (VD47, VD62, R8.3-1, D669)
+// ---------------------------------------------------------------------------
+
+/// The report formats and modes.
+const SINKS: [&[&str]; 6] = [
+    &[],
+    &["-v"],
+    &["--debug"],
+    &["--json"],
+    &["--check"],
+    &["--update"],
+];
+
+/// A run with the switch on in one of [`SINKS`], from `app`'s pipeline
+/// `pipeline`.
+async fn sink(s: &Scene, pipeline: &str, argv: &[&str]) -> Ran {
+    s.app(pipeline);
+    let argv = [argv, &["--check-upstream"]].concat();
+    run(s, &argv, Expect::Upstream).await
+}
+
+/// VD47, VD62: GitLab's text is followed text: its markers, in values, names
+/// and image hosts, reach no output, and no registry is asked for its images.
+/// `run` checks the outputs and files for the marker.
+#[tokio::test]
+async fn guard_upstream_markers_every_sink() {
+    let s = Scene::new("guard");
+    let text = "glpat-secret-job:\n  image: glpat-secret.example.com/teama/x:1\n  \
+                variables:\n    GLPAT_SECRET: glpat-secret\n  script:\n    \
+                - echo $TAG glpat-secret\n";
+    s.serve(PRIMARY, LIB, "build.yml", 200, text);
+    for argv in SINKS {
+        let ran = sink(&s, upstream::APP, argv).await;
+        let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+        assert_eq!(ran.reads, [build()], "{argv:?}: {stderr}");
+        // At work: only GitLab's text reads `$TAG`.
+        let shared = "also used at teama/ci-lib:build.yml:";
+        assert!(stdout.contains(shared), "{argv:?}: {stdout}\n{stderr}");
+        let untrusted = ran.requests.iter().find(|r| r.contains("/h/glpat"));
+        assert_eq!(untrusted, None, "{argv:?}");
+    }
+}
+
+/// D669: a nested include's branch may hold U+202E; the line about its copy
+/// shows it escaped, in every sink.
+#[tokio::test]
+async fn upstream_ref_escaped_every_sink() {
+    let s = Scene::new("escaped");
+    let branch = "dev\u{202e}x";
+    let nested =
+        format!("include:\n  - project: teama/ci-lib\n    ref: \"{branch}\"\n    file: n.yml\n");
+    s.checkout("lib", LIB_URL, Some(branch), &[("n.yml", STALE)]);
+    s.serve(PRIMARY, LIB, "build.yml", 200, &format!("{nested}{FRESH}"));
+    s.serve(PRIMARY, LIB, "n.yml", 503, "");
+    for argv in SINKS {
+        let ran = sink(&s, upstream::APP, argv).await;
+        let out = format!("{}{}", ran.out.stdout, ran.out.stderr);
+        assert_eq!(ran.reads.len(), 2, "{argv:?}: {out}");
+        assert!(out.contains("teama/ci-lib@dev"), "{argv:?}: {out}");
+        assert!(
+            out.contains("GitLab could not be asked (HTTP 503)"),
+            "{argv:?}: {out}"
+        );
+        assert!(!out.contains('\u{202e}'), "{argv:?}: {out:?}");
+    }
+}
+
+/// D672: a nested include that may not be asked says nothing: its line would
+/// carry the text of a followed file.
+#[tokio::test]
+async fn upstream_nested_refused_is_silent() {
+    let s = Scene::new("nested-refused");
+    let commit = s.checkout(
+        "lib",
+        LIB_URL,
+        None,
+        &[(
+            "build.yml",
+            "include:\n  - project: teama/tools\n    file: run.yml\n",
+        )],
+    );
+    let url = "https://gitlab.example.com/teama/tools.git";
+    s.checkout(
+        "tools",
+        url,
+        None,
+        &[("run.yml", "run:\n  script: [echo $TAG]\n")],
+    );
+    s.global(&host(PRIMARY, "remote-reads = false"));
+    let ran = run(&s, ON, Expect::None).await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    // At work: the nested file was read.
+    assert!(stdout.contains("teama/tools:run.yml"), "{stdout}\n{stderr}");
+    let why = "was not asked (remote reads to gitlab.example.com are not allowed)";
+    let note = format!("pin-toolkit: note: {}", copy_line(&commit, why));
+    assert_eq!(ran.lines("was not asked"), [note], "{stderr}");
+}
+
+/// No line about a copy that a `sources` path names shows its folder.
+#[tokio::test]
+async fn upstream_sources_dir_never_printed() {
+    let folder = "zz-private-folder";
+    for (why, more, expect) in [
+        (
+            "could not be asked (HTTP 503)",
+            "remote-reads = true",
+            Expect::Upstream,
+        ),
+        ("was not asked (", "remote-reads = false", Expect::None),
+    ] {
+        let s = Scene::new("sources-dir");
+        s.checkout(folder, LIB_URL, None, &[("build.yml", STALE)]);
+        let dir = s.path("g").join(folder).display().to_string();
+        s.global(&format!("{}{}", source(&dir), host(PRIMARY, more)));
+        s.serve(PRIMARY, LIB, "build.yml", 503, "");
+        for argv in SINKS {
+            s.app(upstream::APP);
+            let argv = [argv, &["--check-upstream"]].concat();
+            let ran = run(&s, &argv, expect).await;
+            let out = format!("{}{}", ran.out.stdout, ran.out.stderr);
+            let lines: Vec<&str> = out.lines().filter(|l| l.contains(why)).collect();
+            // A refusal is a note, so only `-v` and `--debug` show it.
+            let shown =
+                expect == Expect::Upstream || argv.contains(&"-v") || argv.contains(&"--debug");
+            assert_eq!(!lines.is_empty(), shown, "{why} {argv:?}: {out}");
+            let named = lines.iter().find(|l| l.contains(folder));
+            assert_eq!(named, None, "{argv:?}");
+        }
+    }
+}
