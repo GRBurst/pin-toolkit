@@ -411,3 +411,104 @@ async fn s48_503_reads_copy_and_warns() {
     assert_eq!(ours.len(), 1, "{}", ran.out.stdout);
     assert_eq!(ours[0]["class"], "follow");
 }
+
+/// A CI job of the primary.
+const CI_JOB: [(&str, &str); 4] = [
+    ("CI", "true"),
+    ("GITLAB_CI", "true"),
+    ("CI_SERVER_HOST", PRIMARY),
+    ("CI_JOB_TOKEN", "job-token"),
+];
+
+/// A global config that names `lib` as a `sources` path, then `more`; its
+/// path.
+fn with_lib_source(s: &Scene, more: &str) -> String {
+    let dir = s.path("g/lib");
+    let entry = format!(
+        "[plugins.gitlab-ci.sources]\n\"teama/ci-lib\" = \"{}\"\n",
+        dir.display()
+    );
+    let path = s.global(&format!("{entry}{more}"));
+    path.to_str().unwrap().to_owned()
+}
+
+/// S49 (PD44, D684): in CI the default reads the copy and asks nothing.
+#[tokio::test]
+async fn s49_ci_default_reads_copy() {
+    let s = Scene::new("s49-default");
+    let global = with_lib_source(&s, "");
+    let ran = s
+        .run(Opts {
+            argv: &["-v", "--check", "--global-config", &global],
+            env: &CI_JOB,
+            ..Opts::default()
+        })
+        .await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert!(stdout.contains("1.0 -> 1.0@"), "{stdout}\n{stderr}");
+    let read = ran.lines("is read from sources entry teama/ci-lib (global config)");
+    assert_eq!(read.len(), 1, "{stderr}");
+}
+
+/// S49: in CI the switch, by flag, env or key, asks GitLab.
+#[tokio::test]
+async fn s49_ci_on_asks_gitlab() {
+    let key = "[plugins.gitlab-ci]\ncheck-upstream = true\n";
+    for way in ["flag", "env", "global key"] {
+        let s = Scene::new("s49-on");
+        let global = with_lib_source(&s, if way == "global key" { key } else { "" });
+        let mut argv = vec!["-v", "--check", "--global-config", global.as_str()];
+        let mut env = CI_JOB.to_vec();
+        match way {
+            "flag" => argv.push("--check-upstream"),
+            "env" => env.push(("PIN_TOOLKIT_CHECK_UPSTREAM", "true")),
+            _ => {}
+        }
+        let ran = s
+            .run(Opts {
+                argv: &argv,
+                env: &env,
+                expect: Expect::Upstream,
+                ..Opts::default()
+            })
+            .await;
+        let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+        assert_eq!(ran.reads.len(), 1, "{way}: {stderr}");
+        assert!(stdout.contains(SHARED), "{way}: {stdout}\n{stderr}");
+    }
+}
+
+/// D684: the CI job reports, and asks for, what a run outside CI does.
+#[tokio::test]
+async fn ci_twin_check_upstream() {
+    for on in [false, true] {
+        for status in [200, 503] {
+            let s = Scene::new("ci-twin");
+            s.serve(PRIMARY, LIB, "build.yml", status, FRESH);
+            let global = with_lib_source(&s, "");
+            let expect = if on { Expect::Upstream } else { Expect::None };
+            for format in ["-v", "--json"] {
+                let mut argv = vec![format, "--check", "--global-config", global.as_str()];
+                if on {
+                    argv.push("--check-upstream");
+                }
+                let mut seen = Vec::new();
+                for env in [&[][..], &CI_JOB] {
+                    let ran = s
+                        .run(Opts {
+                            argv: &argv,
+                            env,
+                            expect,
+                            ..Opts::default()
+                        })
+                        .await;
+                    // At work: GitLab's `build.yml` reads `$TAG`.
+                    let shared = ran.out.stdout.contains("also used at");
+                    assert_eq!(shared, on && status == 200, "{}", ran.out.stdout);
+                    seen.push((ran.out.stdout, ran.requests));
+                }
+                assert_eq!(seen[0], seen[1], "{on} {status} {format}");
+            }
+        }
+    }
+}
