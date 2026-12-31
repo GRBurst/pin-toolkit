@@ -350,3 +350,64 @@ async fn upstream_no_follow_no_request() {
         assert_eq!(ran.reads, want);
     }
 }
+
+/// The line of a copy that was read because GitLab gave no text.
+fn not_given(commit: &str, why: &str) -> String {
+    format!(
+        "teama/ci-lib@HEAD: read from the local copy at {commit}; GitLab could not be asked ({why})"
+    )
+}
+
+/// The stale `lib` again, to name its commit.
+fn stale(s: &Scene) -> String {
+    s.checkout("lib", LIB_URL, None, &[("build.yml", STALE)])
+}
+
+/// S48 (D671): a tag of the copy is read from it and not asked for, though
+/// the switch is on; the include without `ref` beside it is.
+#[tokio::test]
+async fn s48_local_tag_no_request() {
+    let s = Scene::new("s48-tag");
+    s.tag("lib", "v1", &[("tagged.yml", OTHER)]);
+    let includes = "include:\n  - project: teama/ci-lib\n    file: build.yml\n  \
+                    - project: teama/ci-lib\n    ref: v1\n    file: tagged.yml\n";
+    s.app(&format!("{includes}{USES_TAG}"));
+    s.serve(PRIMARY, LIB, "tagged.yml", 200, OTHER);
+    let ran = run(
+        &s,
+        "g/app",
+        &["-v"],
+        &["--check-upstream"],
+        Expect::Upstream,
+    )
+    .await;
+    let stderr = &ran.out.stderr;
+    assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{stderr}");
+    assert_eq!(ran.lines("tagged.yml is read from the local copy").len(), 1);
+    assert_eq!(ran.lines("at refs/tags/v1 (").len(), 1, "{stderr}");
+}
+
+/// S48 (VD58, D674): GitLab answers 503: the copy's rows, and one warning.
+#[tokio::test]
+async fn s48_503_reads_copy_and_warns() {
+    let s = Scene::new("s48-503");
+    let commit = stale(&s);
+    s.serve(PRIMARY, LIB, "build.yml", 503, "");
+    let line = not_given(&commit, "HTTP 503");
+    let on = &["--check-upstream"][..];
+    let ran = run(&s, "g/app", &["-v", "--check"], on, Expect::Upstream).await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{stderr}");
+    assert!(stdout.contains("1.0 -> 1.0@"), "{stdout}\n{stderr}");
+    assert_eq!(
+        ran.lines("warning: "),
+        [format!("pin-toolkit: warning: {line}")],
+        "{stderr}"
+    );
+    let ran = run(&s, "g/app", &["--json", "--check"], on, Expect::Upstream).await;
+    let json: serde_json::Value = serde_json::from_str(&ran.out.stdout).unwrap();
+    let warnings = json["warnings"].as_array().unwrap();
+    let ours: Vec<_> = warnings.iter().filter(|w| w["message"] == line).collect();
+    assert_eq!(ours.len(), 1, "{}", ran.out.stdout);
+    assert_eq!(ours[0]["class"], "follow");
+}
