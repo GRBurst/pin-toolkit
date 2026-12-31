@@ -512,3 +512,129 @@ async fn ci_twin_check_upstream() {
         }
     }
 }
+
+/// `read`, sent with this token header.
+fn with_token(read: Read, header: &str, value: &str) -> Read {
+    Read {
+        token: Some((header.to_owned(), value.to_owned())),
+        ..read
+    }
+}
+
+/// r4 L3 (D674): without a token for the host, "not allowed" and "not found"
+/// are a `-v` note with the way to bind one, and no line at the default level.
+#[tokio::test]
+async fn upstream_no_credential_is_a_note() {
+    for status in [401, 403, 404] {
+        let s = Scene::new("no-credential");
+        let commit = stale(&s);
+        s.serve(PRIMARY, LIB, "build.yml", status, "");
+        let on = &["--check", "--check-upstream"][..];
+        let quiet = run(&s, "g/app", &[], on, Expect::Upstream).await;
+        assert_eq!(quiet.reads, [asked(LIB, "HEAD", "build.yml")], "{status}");
+        assert!(quiet.out.stdout.contains("1.0 -> 1.0@"), "{status}");
+        assert_eq!(quiet.lines("local copy"), [""; 0], "{status}");
+        let ran = run(&s, "g/app", &["-v"], on, Expect::Upstream).await;
+        let note = ran.lines("could not be asked");
+        assert_eq!(note.len(), 1, "{status}: {}", ran.out.stderr);
+        let line = not_given(&commit, &format!("HTTP {status}; bind it in "));
+        let start = format!("pin-toolkit: note: {}", line.trim_end_matches(')'));
+        assert!(note[0].starts_with(&start), "{}", note[0]);
+        assert!(note[0].ends_with("config.toml)"), "{}", note[0]);
+        assert_eq!(ran.lines("warning: "), [""; 0], "{status}");
+    }
+}
+
+/// D674: with a token, the same answers are one warning.
+#[tokio::test]
+async fn upstream_token_refused_warns() {
+    let private = [("GITLAB_TOKEN", "pt")];
+    let build = asked(LIB, "HEAD", "build.yml");
+    let ways = [
+        (
+            &private[..],
+            with_token(build.clone(), "PRIVATE-TOKEN", "pt"),
+        ),
+        (&CI_JOB[..], with_token(build, "JOB-TOKEN", "job-token")),
+    ];
+    for status in [401, 403, 404] {
+        for (env, sent) in &ways {
+            let s = Scene::new("token-refused");
+            let commit = stale(&s);
+            s.serve(PRIMARY, LIB, "build.yml", status, "");
+            let global = with_lib_source(&s, "");
+            let argv = ["--check", "--check-upstream", "--global-config", &global];
+            let ran = s
+                .run(Opts {
+                    argv: &argv,
+                    env,
+                    expect: Expect::Upstream,
+                    ..Opts::default()
+                })
+                .await;
+            let stderr = &ran.out.stderr;
+            assert_eq!(ran.reads, std::slice::from_ref(sent), "{status}: {stderr}");
+            // The job token's line says more than the status.
+            let line = not_given(&commit, &format!("HTTP {status}"));
+            let line = format!("pin-toolkit: warning: {}", line.trim_end_matches(')'));
+            let warned = ran.lines("warning: ");
+            assert_eq!(warned.len(), 1, "{status}: {stderr}");
+            assert!(warned[0].starts_with(&line), "{status}: {stderr}");
+        }
+    }
+}
+
+/// U4, U9 (D37): four checkouts on four hosts of the resolve set: each host
+/// gets its own token and no other; a host that only the repository names is
+/// not asked.
+#[tokio::test]
+async fn upstream_token_only_to_its_host() {
+    let s = Scene::new("token-hosts");
+    let hosts = [
+        ("b", "b.example.com"),
+        ("c", "c.example.com"),
+        ("d", "d.example.com"),
+    ];
+    let mut includes = "include:\n  - project: teama/ci-lib\n    file: build.yml\n".to_owned();
+    let mut sources = "[plugins.gitlab-ci.sources]\n".to_owned();
+    for (name, host) in hosts {
+        let file = format!("{name}.yml");
+        let job = format!("{name}-job:\n  script: [make]\n");
+        let url = format!("https://{host}/teama/{name}.git");
+        s.checkout(name, &url, None, &[(&file, &job)]);
+        s.serve(host, &format!("teama/{name}"), &file, 200, &job);
+        includes += &format!("  - project: teama/{name}\n    file: {file}\n");
+        let dir = s.path("g").join(name);
+        sources += &format!("\"teama/{name}\" = \"{}\"\n", dir.display());
+    }
+    s.app(&format!("{includes}{USES_TAG}"));
+    s.global(&format!(
+        "{sources}[hosts.\"b.example.com\"]\nkind = \"gitlab\"\ntoken-env = \"B_TOKEN\"\n\
+         remote-reads = true\n[hosts.\"c.example.com\"]\nkind = \"gitlab\"\nremote-reads = true\n"
+    ));
+    let named: Vec<_> = hosts.iter().map(|(_, h)| format!("\"{h}\"")).collect();
+    let named = named.join(", ");
+    s.repo_config(&format!("[plugins.gitlab-ci]\ngitlab-hosts = [{named}]\n"));
+    let env = [("GITLAB_TOKEN", "pt"), ("B_TOKEN", "bt")];
+    let ran = s
+        .run(Opts {
+            argv: &["-v", "--check", "--check-upstream"],
+            env: &env,
+            expect: Expect::Upstream,
+            ..Opts::default()
+        })
+        .await;
+    let stderr = &ran.out.stderr;
+    let at = |host: &str, name: &str| Read {
+        host: host.into(),
+        ..asked(&format!("teama/{name}"), "HEAD", &format!("{name}.yml"))
+    };
+    let want = [
+        with_token(at("b.example.com", "b"), "PRIVATE-TOKEN", "bt"),
+        at("c.example.com", "c"),
+        with_token(asked(LIB, "HEAD", "build.yml"), "PRIVATE-TOKEN", "pt"),
+    ];
+    assert_eq!(ran.reads, want, "{stderr}");
+    let refused = "GitLab was not asked (remote reads to d.example.com are not allowed)";
+    assert_eq!(ran.lines(refused).len(), 1, "{stderr}");
+}
