@@ -856,9 +856,14 @@ mod tests {
         write(&s.0, "ci/a.yml", "x");
         symlink(&s.0, "ci/l.yml", "a.yml");
         let name = std::ffi::OsStr::from_bytes(b"\xff.yml");
-        std::fs::write(s.0.join("ci").join(name), "x").unwrap();
+        // APFS refuses a name that is not UTF-8, so macOS has none to list.
+        let non_utf8 = cfg!(not(target_vendor = "apple"));
+        if non_utf8 {
+            std::fs::write(s.0.join("ci").join(name), "x").unwrap();
+        }
         let fs = FsFiles::new(&s.0, Vec::new(), 0).unwrap();
-        let want = ["ci/a.yml", "ci/l.yml", "ci/\u{FFFD}.yml"];
+        let mut want = vec!["ci/a.yml", "ci/l.yml"];
+        want.extend(non_utf8.then_some("ci/\u{FFFD}.yml"));
         assert_eq!(fs.glob("ci/*.yml").rels, want);
         assert!(fs.get("ci/l.yml").is_none());
         assert!(fs.get("ci/\u{FFFD}.yml").is_none());

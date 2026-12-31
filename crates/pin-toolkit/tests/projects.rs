@@ -817,13 +817,13 @@ mod gitlab {
     #[cfg(unix)]
     #[tokio::test]
     async fn root_fifo_config_is_a_config_error() {
-        use rustix::fs::{CWD, FileType, Mode, mknodat};
         let f = start_fakes().await;
         let g = group("proj-root-fifo");
         std::fs::create_dir_all(g.join(".git")).unwrap();
         write(&g, "x.gitlab-ci.yml", ALPINE);
         let fifo = g.join(".pin-toolkit.toml");
-        mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {fifo:?}");
         let out = run_group_seamed(&g, &DRY_JSON, &[], tune(&f), |_| Owner::CurrentUser).await;
         let want = "pin-toolkit: .pin-toolkit.toml: not a regular file\n";
         assert_eq!((out.code, no_summary(&out.stderr).as_str()), (2, want));

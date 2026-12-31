@@ -176,12 +176,12 @@ mod tests {
     /// at every root, without blocking; a missing file is absent.
     #[test]
     fn open_config_refuses_symlink_and_fifo() {
-        use rustix::fs::{CWD, FileType, Mode, mknodat};
         let dir = scratch("owner-open");
         std::fs::write(dir.join("real.toml"), "version = 1\n").unwrap();
         std::os::unix::fs::symlink("real.toml", dir.join("link.toml")).unwrap();
         let fifo = dir.join("fifo.toml");
-        mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {fifo:?}");
         std::fs::create_dir(dir.join("dir.toml")).unwrap();
         let rows = [
             ("real.toml", true, "file"),
