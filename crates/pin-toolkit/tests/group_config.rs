@@ -661,16 +661,11 @@ async fn owner_check_files() {
     // A FIFO: refused before it is opened, so nothing blocks.
     #[cfg(unix)]
     {
-        use rustix::fs::{CWD, FileType, Mode, mknodat};
         std::fs::remove_file(&group_file).unwrap();
-        mknodat(
-            CWD,
-            &group_file,
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&group_file)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "mkfifo {group_file:?}");
         let run = run(&b, &[], &home, &[]);
         let out = tokio::time::timeout(std::time::Duration::from_secs(60), run)
             .await
