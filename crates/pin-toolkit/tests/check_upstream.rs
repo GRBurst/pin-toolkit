@@ -9,7 +9,7 @@ mod upstream;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use support::{MARKER, ScriptedTerminal, digest_of, write};
+use support::{MARKER, ScriptedTerminal, digest_of, origin, write};
 use upstream::{Expect, FRESH, LIB, LIB_URL, Opts, PRIMARY, Ran, Read, STALE, Scene};
 
 /// The request for `file` of `project` at `git_ref` on the primary, without a
@@ -637,4 +637,81 @@ async fn upstream_token_only_to_its_host() {
     assert_eq!(ran.reads, want, "{stderr}");
     let refused = "GitLab was not asked (remote reads to d.example.com are not allowed)";
     assert_eq!(ran.lines(refused).len(), 1, "{stderr}");
+}
+
+/// D678, D679: of a component's two templates only the one that the copy has
+/// is asked for.
+#[tokio::test]
+async fn upstream_component_branch() {
+    let s = Scene::new("component-branch");
+    let template = "templates/build/template.yml";
+    s.checkout("lib", LIB_URL, None, &[(template, STALE)]);
+    s.serve(PRIMARY, LIB, template, 200, FRESH);
+    let include = format!("include:\n  - component: {PRIMARY}/{LIB}/build@main\n");
+    s.app(&format!("{include}{USES_TAG}"));
+    let on = &["--check-upstream"][..];
+    let ran = run(&s, "g/app", &["-v", "--check"], on, Expect::Upstream).await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert_eq!(ran.reads, [asked(LIB, "main", template)], "{stderr}");
+    assert!(
+        stdout.contains("$TAG is also used at "),
+        "{stdout}\n{stderr}"
+    );
+}
+
+/// D677: GitLab's text includes a file that no copy has: it is not asked for
+/// without `api-includes`, and the row says so.
+#[tokio::test]
+async fn upstream_new_nested_file_is_not_asked() {
+    let s = Scene::new("new-nested");
+    let fresh = format!("include:\n  - local: new.yml\n{FRESH}");
+    s.serve(PRIMARY, LIB, "build.yml", 200, &fresh);
+    s.serve(PRIMARY, LIB, "new.yml", 200, OTHER);
+    let on = &["-v", "--check", "--check-upstream"][..];
+    let ran = run(&s, "g/app", on, &[], Expect::Upstream).await;
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{stderr}");
+    let row = stdout.lines().find(|l| l.contains("gitlab-ci:image"));
+    let row = row.unwrap_or_default();
+    assert!(row.contains("api-includes = false"), "{stdout}\n{stderr}");
+    assert!(row.contains("local copy ../lib"), "{stdout}\n{stderr}");
+    let ran = run(&s, "g/app", on, &["--api-includes"], Expect::Any).await;
+    let want = [
+        asked(LIB, "HEAD", "build.yml"),
+        asked(LIB, "HEAD", "new.yml"),
+    ];
+    assert_eq!(ran.reads, want, "{}", ran.out.stderr);
+}
+
+/// D677: two projects of a group run include the file: one request, and on a
+/// failure one warning.
+#[tokio::test]
+async fn upstream_two_projects_one_request() {
+    let s = Scene::new("two-projects");
+    let commit = stale(&s);
+    let app = std::fs::read_to_string(s.path("g/app/.gitlab-ci.yml")).unwrap();
+    origin(
+        &s.path("g/app2"),
+        "https://gitlab.example.com/teama/app2.git",
+    );
+    write(&s.path("g/app2"), ".gitlab-ci.yml", &app);
+    let on = &["--check", "--check-upstream"][..];
+    for status in [200, 503] {
+        s.serve(PRIMARY, LIB, "build.yml", status, FRESH);
+        let ran = run(&s, "g", on, &[], Expect::Upstream).await;
+        let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+        assert_eq!(ran.reads, [asked(LIB, "HEAD", "build.yml")], "{stderr}");
+        for file in ["app/.gitlab-ci.yml", "app2/.gitlab-ci.yml"] {
+            assert!(stdout.contains(file), "{status}: {stdout}");
+        }
+        let warned = if status == 200 {
+            vec![]
+        } else {
+            vec![format!(
+                "pin-toolkit: warning: {}",
+                not_given(&commit, "HTTP 503")
+            )]
+        };
+        assert_eq!(ran.lines("warning: "), warned, "{status}: {stderr}");
+    }
 }
