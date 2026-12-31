@@ -88,3 +88,58 @@ async fn s53_check_goes_to_origin_host() {
         assert!(stdout.contains(SHARED), "{url}: {stdout}\n{stderr}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// T23: S69 (d), row 91 (VD71, VD75, D672)
+// ---------------------------------------------------------------------------
+
+/// The copy was read though the switch is on: no request, the default row,
+/// one `-v` note that says why, and no warning.
+fn not_asked(ran: &Ran, commit: &str, why: &str) {
+    let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+    assert!(stdout.contains(PINNED), "{stdout}\n{stderr}");
+    let line = copy_line(commit, &format!("was not asked ({why})"));
+    let note = format!("pin-toolkit: note: {line}");
+    assert_eq!(ran.lines("was not asked"), [note], "{stderr}");
+    assert_eq!(ran.lines("warning: "), [""; 0], "{stderr}");
+}
+
+#[tokio::test]
+async fn s69d_host_not_allowed_reads_copy() {
+    let s = Scene::new("s69d");
+    let commit = stale(&s);
+    s.global(&host(PRIMARY, "remote-reads = false"));
+    let ran = run(&s, ON, Expect::None).await;
+    let why = "remote reads to gitlab.example.com are not allowed";
+    not_asked(&ran, &commit, why);
+}
+
+#[tokio::test]
+async fn row91_path_not_covered_reads_copy() {
+    let s = Scene::new("row91");
+    let commit = stale(&s);
+    let paths = "remote-reads = true\nremote-read-paths = [\"teamb\"]";
+    s.global(&host(PRIMARY, paths));
+    let ran = run(&s, ON, Expect::None).await;
+    let why = "remote reads to gitlab.example.com are not allowed for teama/ci-lib";
+    not_asked(&ran, &commit, why);
+}
+
+/// §L Q1 (a): the checkout of a `sources` path is of a host that is in no
+/// resolve set, though the global config allows it.
+#[tokio::test]
+async fn upstream_host_not_enabled_reads_copy() {
+    let s = Scene::new("not-enabled");
+    let other = "other.example.com";
+    let url = "https://other.example.com/teama/ci-lib.git";
+    let commit = s.checkout("other", url, None, &[("build.yml", STALE)]);
+    let dir = s.path("g/other").display().to_string();
+    s.global(&format!(
+        "{}{}",
+        source(&dir),
+        host(other, "remote-reads = true")
+    ));
+    s.serve(other, LIB, "build.yml", 200, FRESH);
+    let ran = run(&s, ON, Expect::None).await;
+    not_asked(&ran, &commit, &format!("host not enabled: {other}"));
+}
