@@ -7,7 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::keys;
 
@@ -87,7 +87,11 @@ pub fn backoff(policy: &RetryPolicy, retry_no: u32, jitter: f64) -> Duration {
     b / 2 + b.mul_f64(jitter.clamp(0.0, 1.0)) / 2
 }
 
-/// Time source for the retry policy; tests inject `FakeClock`.
+/// Shows the time since its start, on any thread.
+pub type Stopwatch = Box<dyn Fn() -> Duration + Send>;
+
+/// Time source for the retry policy and the budget of a parse; tests inject
+/// `FakeClock`.
 pub trait Clock: Send + Sync {
     /// The current wall-clock time.
     fn now(&self) -> SystemTime;
@@ -95,6 +99,11 @@ pub trait Clock: Send + Sync {
     fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
     /// A uniform draw in [0, 1) for the backoff jitter.
     fn jitter(&self) -> f64;
+    /// A stopwatch started now, which no change of the wall clock moves.
+    fn stopwatch(&self) -> Stopwatch {
+        let start = Instant::now();
+        Box::new(move || start.elapsed())
+    }
 }
 
 /// The real clock: `tokio::time::sleep` and a hashed-counter jitter.

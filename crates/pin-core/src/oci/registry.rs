@@ -298,35 +298,8 @@ pub(crate) fn entry_to_creds(entry: &serde_json::Value) -> Option<HostCreds> {
     entry
         .get("auth")
         .and_then(serde_json::Value::as_str)
-        .and_then(decode_basic_auth)
+        .and_then(crate::net::http::decode_basic_auth)
         .map(|(user, password)| HostCreds::Basic { user, password })
-}
-
-/// `base64("user:password")` (standard alphabet, padding optional) ->
-/// `(user, password)`, split at the first `:`; anything else -> `None`.
-fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
-    let mut bits: u32 = 0;
-    let mut n = 0;
-    let mut out = Vec::with_capacity(b64.len() * 3 / 4);
-    for c in b64.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        bits = (bits << 6) | u32::from(v);
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    let text = String::from_utf8(out).ok()?;
-    let (user, password) = text.split_once(':')?;
-    (!user.is_empty()).then(|| (user.to_string(), password.to_string()))
 }
 
 /// Token cache key: `[host, realm, service, scope, cred_id]` (design §6.2).
@@ -1137,29 +1110,17 @@ fn check_helm_manifest(body: &[u8]) -> Result<(), RegError> {
     }
 }
 
-/// Reads a response body in chunks, failing as soon as it exceeds
-/// `limits.response_mib` (`{what}: response larger than N MiB`).
+/// [`read_capped`] for `what` (`{what}: response larger than N MiB`).
 async fn read_capped_body(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     limits: Limits,
     what: &str,
 ) -> Result<Vec<u8>, RegError> {
-    let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| RegError::Network(crate::net::http::transport_error(&e)))?
-    {
-        if body.len() + chunk.len() > limits.response_bytes() {
-            return Err(RegError::Unresolved(format!(
-                "{what}: response larger than {} MiB ({})",
-                limits.response_mib,
-                crate::keys::name::LIMITS_RESPONSE_MIB
-            )));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    use crate::net::http::{BodyError, read_capped, transport_error};
+    read_capped(resp, limits).await.map_err(|e| match e {
+        BodyError::Transport(e) => RegError::Network(transport_error(&e)),
+        BodyError::TooLarge(m) => RegError::Unresolved(format!("{what}: {m}")),
+    })
 }
 
 /// Parse a `Link` header, returning the URL whose `rel` is `"next"`.

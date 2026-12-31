@@ -2212,6 +2212,8 @@ fn walks_once(label: &str, text: &str) {
             parsed as f64 / text.len() as f64
         );
         assert_eq!(left, 0);
+        // at least one text: a counter that stops counting gives 0
+        assert!(parsed >= text.len(), "{parsed} of {}", text.len());
         assert!(parsed <= ONCE * text.len(), "{parsed} of {}", text.len());
         bound.took(secs);
     }

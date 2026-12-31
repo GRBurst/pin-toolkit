@@ -11,6 +11,7 @@ use pin_core::policy::{Decision, Style, Subject, Where};
 use pin_core::report::{Notice, ReasonClass, Skip};
 use pin_core::run::{AgePolicy, Ctx, ResolverEnv, UpdatePolicy};
 use pin_core::ver::docker;
+use pin_core::ver::semver::Constraint;
 use sha2::{Digest as _, Sha256};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -772,4 +773,79 @@ async fn chart_reason_classes() {
     let ctx = ctx(&s, UpdatePolicy::for_tests()).with_moved(moved(blocking()));
     let got = decide_chart(&ctx, &c, Some("1.0.0")).await;
     assert_eq!(skip_class(got), ReasonClass::Moved);
+}
+
+// --- M8b: version ranges ---
+
+async fn decide_range(s: &MockServer, n: &str, text: &str) -> Result<(String, String), Skip> {
+    let range = Constraint::parse(text).unwrap();
+    let ctx = ctx(s, UpdatePolicy::for_tests());
+    oci::decide_chart_range(&ctx, &chart(n, None, None), &range).await
+}
+
+fn picked(version: &str, digest: String) -> Result<(String, String), Skip> {
+    Ok((version.to_string(), digest))
+}
+
+/// Spec §14.1: a registry lists tags lexically, the pick is by version.
+#[tokio::test]
+async fn range_picks_highest_match_and_its_digest() {
+    let s = MockServer::start().await;
+    mount_repo(&s, "app", &["1.10.0", "1.2.0", "1.9.0"]).await;
+    let got = decide_range(&s, "app", "^1").await;
+    assert_eq!(got, picked("1.10.0", d("app", "1.10.0")));
+    // neither the first nor the last listed match
+    let got = decide_range(&s, "app", "<1.10").await;
+    assert_eq!(got, picked("1.9.0", d("app", "1.9.0")));
+}
+
+#[tokio::test]
+async fn range_with_build_metadata_requests_underscore() {
+    let s = MockServer::start().await;
+    mount_repo(&s, "app", &["1.2.0", "1.2.7_b1"]).await;
+    let got = decide_range(&s, "app", "~1.2").await;
+    assert_eq!(got, picked("1.2.7+b1", d("app", "1.2.7_b1")));
+    let paths = requested_paths(&s).await;
+    assert!(paths.contains(&"/v2/org/charts/app/manifests/1.2.7_b1".to_string()));
+}
+
+#[tokio::test]
+async fn range_without_match_is_unresolved() {
+    let s = server().await;
+    let got = decide_range(&s, "app", "~9").await;
+    assert_eq!(
+        got,
+        Err(Skip::new(
+            ReasonClass::Error,
+            "no version of org/charts/app matches ~9"
+        ))
+    );
+    assert_eq!(requested_paths(&s).await, ["/v2/org/charts/app/tags/list"]);
+}
+
+#[tokio::test]
+async fn range_tag_list_error_is_prefixed() {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/org/charts/app/tags/list"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&s)
+        .await;
+    let err = decide_range(&s, "app", "^1").await.unwrap_err();
+    assert!(err.text.starts_with("tag list: "), "{err:?}");
+    assert_eq!(err.class, ReasonClass::Error);
+}
+
+/// Only Helm's `Tags()` view counts: strict semver.
+#[tokio::test]
+async fn range_ignores_non_semver_tags() {
+    let s = MockServer::start().await;
+    mount_repo(
+        &s,
+        "app",
+        &["1.0.0", "v1.9.0", "1.5", "latest", "1.3.0-rc.1"],
+    )
+    .await;
+    let got = decide_range(&s, "app", "^1").await;
+    assert_eq!(got, picked("1.0.0", d("app", "1.0.0")));
 }

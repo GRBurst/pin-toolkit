@@ -192,6 +192,8 @@ pub fn tree_within(text: &str, left: &mut usize) -> Result<Vec<Doc>, ScanError> 
             docs_seen: 0,
             skip: None,
             nodes: Vec::new(),
+            flows: Vec::new(),
+            flow: None,
             breaks: Vec::new(),
             depth: 0,
             path_bytes: 0,

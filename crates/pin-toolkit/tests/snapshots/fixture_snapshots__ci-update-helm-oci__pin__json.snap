@@ -83,10 +83,9 @@ expression: redact(&stdout)
       "line": 22,
       "reference": "oci://ghcr.io/org/charts/app:~1.2",
       "old": "oci://ghcr.io/org/charts/app",
-      "new": null,
-      "status": "skipped",
-      "reason": "version range ~1.2",
-      "reason_class": "policy"
+      "new": "oci://ghcr.io/org/charts/app@sha256:d32608f87ac118d7bed32bf19cdc36a358626b8ebada92d61f5743f9b88c8eff",
+      "status": "pinned",
+      "reason": "--version ~1.2 -> 1.2.0"
     },
     {
       "plugin": "gitlab-ci",
@@ -134,19 +133,19 @@ expression: redact(&stdout)
     }
   ],
   "summary": {
-    "pinned": 8,
+    "pinned": 9,
     "ok": 1,
     "updated": 0,
-    "skipped": 3,
+    "skipped": 2,
     "unresolved": 0
   },
   "plugins": {
     "gitlab-ci": {
       "summary": {
-        "pinned": 8,
+        "pinned": 9,
         "ok": 1,
         "updated": 0,
-        "skipped": 3,
+        "skipped": 2,
         "unresolved": 0
       },
       "errors": []
@@ -167,10 +166,10 @@ expression: redact(&stdout)
       "group_files": [],
       "repo_file": null,
       "summary": {
-        "pinned": 8,
+        "pinned": 9,
         "ok": 1,
         "updated": 0,
-        "skipped": 3,
+        "skipped": 2,
         "unresolved": 0
       }
     }

@@ -95,7 +95,7 @@ fn pin_statuses() -> BTreeMap<u64, String> {
         (13, "pinned"),
         (16, "pinned"),
         (21, "pinned"),
-        (22, "skipped"),
+        (22, "pinned"),
         (23, "skipped"),
         (30, "ok"),
         (31, "skipped"),

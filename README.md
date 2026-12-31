@@ -246,7 +246,7 @@ is not built yet (`pin-toolkit plugins` shows the state of each).
 | Plugin | State | Pins |
 |---|---|---|
 | [gitlab-ci](#plugin-gitlab-ci) | built | images, services and OCI Helm charts in script lines to digests, components and includes to commit SHAs |
-| [helm](#plugin-helm) | built | images in Helm values files (`values-image`) to digests; Chart.yaml dependencies and helmfile releases (planned) |
+| [helm](#plugin-helm) | built | images in Helm values files (`values-image`) to digests; version ranges of chart dependencies (`chart-dependency`) to exact versions; helmfile releases (planned) |
 | [github-actions](#plugin-github-actions) | known, not built | actions, docker-action, container (planned) |
 
 ## Usage
@@ -1362,6 +1362,38 @@ read from local checkouts (see [Project sources](#project-sources)).
   long image names, went from 44 % to 91 % of the default. A project near the
   limit may now exceed it and must raise the setting.
 
+**Behaviour changes (M8b).** Version ranges of Helm charts are pinned (see
+[Chart dependencies](#chart-dependencies-chart-dependency)).
+
+- **New default files.** The helm plugin (kind `chart-dependency`, on by
+  default) now reads every `Chart.yaml` and `requirements.yaml`, vendored copies
+  under `charts/` included. `--check` can go from `0` to `1` on a range, and a run
+  without `--check` rewrites it. Opt-outs: `--pin helm:chart-dependency=off`, a
+  `[[pin.rules]]` entry with `what = "helm:chart-dependency"` and
+  `style = "off"`, or `files` of `[plugins.helm]`.
+- **`--update` changes exact chart versions.** With `--update` (or
+  `pin.update = true`), every exactly pinned dependency, vendored charts
+  included, now moves to the newest version of its major, which can collide
+  with Renovate. To opt out of updates alone, use a `[[pin.rules]]` entry with
+  `what = "helm:chart-dependency"` and `update = false`.
+- **Files that do not parse.** Such a file that is not valid YAML, or whose
+  templates span YAML structure (a chart skeleton), is now a per-file error
+  (exit `2`); the other files are still written. With the kind off it is not
+  parsed.
+- **`Chart.lock`.** After any change of a dependency, even to the version that is
+  locked, `helm dependency build` fails with `out of sync` until
+  `helm dependency update` ran. Review the `Chart.lock` diff: the pin is the
+  highest match of the range, not the locked version.
+- **Ranges in scripts.** `helm … oci://… --version ~1.2` was skipped and is now
+  rewritten to the exact version and its digest. The range is not kept, so a later
+  `--update` follows the major version (1.2.7 → 1.9.0), unless a rule with
+  `what = "gitlab-ci:helm-oci"` has `update = false`.
+- **Aliases and logins take effect.** `plugins.helm.aliases` and `[hosts]` entries
+  with `kind = "helm-repo"` were only validated before; now requests use them. A
+  private CA for such a host needs `SSL_CERT_FILE`.
+- **`--debug`.** A challenge that repeats the login it answers is printed as
+  `REDACTED`.
+
 
 ## Configuration
 
@@ -1416,10 +1448,10 @@ image-paths = ["spec.inputs.image.default"]   # more image-valued keys to pin (r
 gitlab-hosts = ["gitlab.com", "gitlab.example.com"]   # hosts to resolve; never credentials
 [walk]
 gitignore = true                              # false: also walk git-ignored files (= --no-gitignore)
-[plugins.helm]                                # values-image pins images; the other kinds and aliases have no effect yet
+[plugins.helm]                                # values-image and chart-dependency; helmfile-release is not built
 run = true
 values = { tag-digest = true }               # false: maps without a digest key are skipped (see Plugin: helm)
-aliases = { stable = "https://charts.helm.sh/stable" }
+aliases = { stable = "https://charts.helm.sh/stable" }   # for `repository: "@stable"`
 [plugins.github-actions]                      # accepted and validated, unused until built
 run = true
 ```
@@ -1521,9 +1553,9 @@ Each `[hosts.<host>]` table carries exactly the keys of its kind:
   other kind they exit `2`
   (``hosts."h".registry is only for kind = "gitlab"``).
 - `kind = "helm-repo"`: `username-env = "ENV"` and
-  `password-env = "ENV"` — variable names for a helm repository
-  (validated and shown by [`config show`](#config-show); no kind reads
-  them yet).
+  `password-env = "ENV"` — the **names** of the variables that hold the
+  login of a Helm repository on that host. It is sent over https only (see
+  [Chart dependencies](#chart-dependencies-chart-dependency)).
 - `kind = "oci"`: `ca-file = "PATH"` — an absolute path to a PEM file
   with the CA certificates of an OCI registry, trusted for that host
   only (see [TLS trust](#tls-trust)). A relative path exits `2`.
@@ -1712,7 +1744,8 @@ style = "off"                       # never touch project includes
   has:
   - `what` is a plugin (`gitlab-ci`, `helm`) or one of its kinds
     (`gitlab-ci:include`). The kinds are `image`, `service`, `component`,
-    `include` and `helm-oci` of gitlab-ci and `values-image` of helm
+    `include` and `helm-oci` of gitlab-ci, `values-image` and
+    `chart-dependency` of helm
     (`pin-toolkit plugins` lists them; the planned kinds of a plugin are
     accepted too); an unknown plugin or kind exits `2`.
   - `where` is where the pin of the reference lands: `literal` (the
@@ -1919,7 +1952,7 @@ plugins.gitlab-ci.api-includes = false
 plugins.gitlab-ci.api-sources = false
 plugins.gitlab-ci.check-upstream = false
 plugins.helm.run = true
-plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]
+plugins.helm.files = ["**/Chart.yaml", "**/requirements.yaml", "**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]
 plugins.helm.ignore = []
 plugins.helm.values.tag-digest = true
 ```
@@ -2284,8 +2317,8 @@ with a short version of this section.
 | `gitlab-host` | GitLab API requests (tag lists, branches, releases) and the GitLab token for the primary host | the primary GitLab host only | Not settable in a repository file; in CI (`CI_SERVER_HOST` set) the global value is ignored (a warning names both hosts when they differ); `--gitlab-host` and `PIN_TOOLKIT_GITLAB_HOST` still win in CI | G E C |
 | `hosts.<host>.kind` | nothing by itself: it selects how the host is used | — | only the global file has `[hosts]`; a repository file that sets it exits `2` | G |
 | `hosts.<host>.token-env` | the value of the named variable, as `PRIVATE-TOKEN` (`gitlab` kind) | that host only | a variable name only: a value that looks like a token exits `2` and is not printed; a binding grants a credential, not a lookup; the job-scoped CI secrets `CI_JOB_TOKEN`, `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD` and `CI_DEPLOY_PASSWORD` cannot be bound (exit `2`) | G |
-| `hosts.<host>.username-env` | the values of the named variables, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
-| `hosts.<host>.password-env` | the value of the named variable, for a helm repository (nothing is sent yet: no kind reads helm-repo hosts) | that host only | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env` | G |
+| `hosts.<host>.username-env` | the value of the named variable, as the user name of the login for the Helm repositories on that host (Basic, with `password-env`) | that host and port only, over https; not after a redirect to another host or port | variable names only; a token-shaped value or a job-scoped CI secret exits `2`, as for `token-env`; an `http` repository on that host is refused. A user name is not treated as a secret: put a token into `password-env` | G |
+| `hosts.<host>.password-env` | the value of the named variable, as the password of the login for the Helm repositories on that host | as for `username-env` | as for `username-env`; no credential helper sees the value | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
 | `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, `own-path-api`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
@@ -2307,7 +2340,7 @@ with a short version of this section.
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | F R E |
 | `pin.own` | nothing: it marks references on these registry prefixes as own for `whose` rules | — | own, not trusted: it never makes a registry a trusted destination; an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the entry index, never its value | F R |
 | `plugins.gitlab-ci.gitlab-hosts` | requests to each listed host, with the credential [Credentials](#credentials) gives that host (`CI_JOB_TOKEN` if it is `CI_SERVER_HOST`, else a `[hosts]` binding, else anonymous) | the listed hosts | a list carries no credential; a repository file can name a host but cannot bind one | F R |
-| `plugins.helm.aliases.<name>` | nothing yet: unused in this build (no kind reads it yet) | — | no credentials, query or fragment in the URL; `https`, `http` or `oci` only | F R |
+| `plugins.helm.aliases.<name>` | a request for the `index.yaml` (`https`, `http`) or the tag list (`oci`) of the repository, when a chart dependency names the alias; with the login that the global file or the Docker credential chain has for that host | the alias's host | no credentials, query or fragment in the URL; `https`, `http` or `oci` only; an alias can name a host but cannot bind a login | F R |
 | `debug` | stderr: request URLs (hosts, repository and project paths; user info and fragment removed, query values outside a fixed list redacted), retries, local file paths, and which source each credential came from — never a request header, a body or a credential value | whoever reads the terminal or CI log | off by default; see [Debugging](#debugging---debug) | E C |
 | `config.repo-file` | nothing sent; the file decides which hosts, plugins and guards apply | — | the file is reviewed with the code; it cannot bind a credential or set the primary host | E C |
 | `config.global-file` | nothing sent; its `[hosts]` bindings and `ca-file` are trusted | — | read only from `$XDG_CONFIG_HOME/pin-toolkit/config.toml` or `$HOME/.config/pin-toolkit/config.toml` (absolute paths) | — |
@@ -2347,7 +2380,9 @@ with a short version of this section.
   repository path) it is stored for, and for the token service that host names
   in its challenge, which may be another host (e.g. `auth.docker.io`).
   A redirect to another host or port is followed without the login, and so is
-  every hop after it; a redirect from https to http is refused.
+  every hop after it; a redirect from https to http is refused. A Helm
+  repository gets only the login of its `kind = "helm-repo"` binding, by the
+  same redirect rule.
   Credential helpers (`docker-credential-<name>`) run from absolute `PATH`
   directories with a reduced environment, only after a challenge from that
   host; see [Per-host logins](#per-host-logins).
@@ -2913,6 +2948,7 @@ one line.
 | credential helper | `helper docker-credential-pass for registry.example.com: not found on PATH (absolute directories only)` |
 | unusable entry | `/home/me/.docker/config.json auths["registry.example.com"]: unusable entry` |
 | GitLab credentials | `creds gitlab gitlab.example.com: CI_JOB_TOKEN (JOB-TOKEN)` |
+| Helm repository credentials | `creds helm-repo charts.example.com: anonymous ([hosts] helm-repo binding, variable unset or empty)` |
 | pinning decision | `policy .gitlab-ci.yml:2 gitlab-ci:image where=literal whose=- -> style=digest update=off major=off min-age-days=0 (defaults)` |
 
 - A `policy` line is printed once per reference that reaches the pinning
@@ -2930,7 +2966,9 @@ one line.
   `sort` is printed as `REDACTED`. A `www-authenticate` value has control, bidi and
   invisible format characters replaced by `?`, the query values of its
   `realm` URL redacted by the same rule (`realm="…/token?account=REDACTED"`),
-  and is cut at 512 bytes. A network error after a followed redirect
+  and is cut at 512 bytes. When the value repeats a credential sent with the
+  request (the password or token, not a user name), as sent or once decoded,
+  the whole value is printed as `REDACTED`. A network error after a followed redirect
   ends with ` (at <URL>)`, the hop that failed, redacted the same way:
   a TLS reason there is about that host's certificate (and `ca-file`),
   not the request host's.
@@ -2939,7 +2977,8 @@ one line.
 - A `creds` line is printed once per (host, repository), after the
   registry asked for credentials: the tier, the file and the step of
   [Per-host logins](#per-host-logins). A file that could not be used is
-  named with a fixed word: `missing`, `unreadable` or `invalid JSON`.
+  named with a fixed word: `missing`, `unreadable` or `invalid JSON`. For a
+  chart repository the line is printed when its `index.yaml` is read.
 - **Never printed:** request headers (`Authorization`, `PRIVATE-TOKEN`,
   `JOB-TOKEN`), request and response bodies (token responses, the
   refresh-token form), credential values, credential-helper output, and
@@ -2948,7 +2987,7 @@ one line.
 ### Rate limits
 
 Every HTTP request (registry, token endpoint, Docker Hub API, GitLab
-API) is retried on `429 Too Many Requests` and `503 Service
+API, chart repository) is retried on `429 Too Many Requests` and `503 Service
 Unavailable`; other statuses and network errors are not retried.
 
 - At most 4 attempts (1 + 3 retries).
@@ -3057,7 +3096,8 @@ Two deliberate divergences from `pin-ci-images.sh` (renovate + crane):
 published tags: a bump candidate must have been pushed at least N days
 before the run, per its Docker Hub push timestamp (`tag_last_pushed`,
 fallback `last_updated`) for images, or its GitLab tag creation date for
-components and includes.
+components and includes, or the `created` date in `index.yaml` for chart
+dependencies.
 
 - **Default off.** Without the flag, pin/update behaviour is unchanged —
   the newest stable tag is picked even if it was pushed minutes ago.
@@ -3924,6 +3964,12 @@ The version is the `--version` value or the `:tag` of the chart word (a
 either, the highest stable semver tag is pinned and written as
 `:{version}`.
 
+A **range** (`--version ~1.2`, `'>=1 <2'`, `1.x`) becomes the version that Helm
+would take now, and the digest of that version:
+`oci://h/c --version ~1.2` → `oci://h/c@sha256:<digest> --version 1.2.7`,
+reported as `pinned (--version ~1.2 -> 1.2.7)`. The range is not kept: a
+script line has no safe place for a comment.
+
 Not a target (no row): `helm push`, a chart in a variable
 (`helm install r $CHART`), wrapped helm (`sudo`, `env`, `timeout`,
 `xargs`, `bash -c`, `docker run … helm`), `echo "helm …"`, the value of
@@ -3932,8 +3978,8 @@ Not a target (no row): `helm push`, a chart in a variable
 Skipped without a registry request (the row says why), for example:
 
 - `templated reference` — `$…` in the chart word or `--version`
-- `version range ~1.2` — a range `--version` (until a later release
-  resolves ranges)
+- `version range ~1.2` — a range `--version` next to a tag or digest in the
+  chart word, or one that cannot be edited
 - `chart tag 1.1.0 and --version 1.0.0 differ`
 - `--version given twice`
 - `several charts share one --version`
@@ -3951,7 +3997,8 @@ A reference that answers but is not a chart is
 major (`--update-major` crosses it): the `--version` token and the digest
 are rewritten (`--version 1.0.0` → `--version 1.2.0`, reported as
 `updated (--version 1.0.0 -> 1.2.0)`); a `:tag` is bumped in the chart
-word. Ranges stay skipped. Chart tags carry no dates, so with
+word. A version that was a range follows the major version from then on.
+Chart tags carry no dates, so with
 `--min-age-days` and `pin.release-age-unknown = block` an update is
 `skipped (release age unknown (ghcr.io; pin.release-age-unknown = block))`.
 
@@ -4171,19 +4218,18 @@ semantics).
 
 ## Plugin: helm
 
-The helm plugin pins container images in Helm values files. It is built
-and on by default. The built kind is `values-image`; `chart-dependency`
-(Chart.yaml dependencies) and `helmfile-release` (helmfile) are planned and
-have no effect yet. `pin-toolkit helm` and the `pin-helm` alias run it alone.
+The helm plugin pins container images in Helm values files (`values-image`)
+and version ranges of chart dependencies (`chart-dependency`). It is on by
+default. `helmfile-release` (helmfile) is planned. `pin-toolkit helm` and the
+`pin-helm` alias run it alone.
 
 Default `files` (relative to the project root, as for every plugin):
-`**/values.yaml`, `**/values.yml`, `**/values[-.]*.yaml` and
-`**/values[-.]*.yml`, so `values-prod.yaml`, `values.prod.yml` and a
-vendored `charts/app/values.yaml` are read. Chart.yaml and helmfile files
-are not read yet. Images resolve through the same OCI path as gitlab-ci
+`**/Chart.yaml`, `**/requirements.yaml`, `**/values.yaml`,
+`**/values.yml`, `**/values[-.]*.yaml` and `**/values[-.]*.yml`, so `values-prod.yaml`, `values.prod.yml` and a
+vendored `charts/app/values.yaml` are read. Helmfile files are not read yet.
+Images resolve through the same OCI path as gitlab-ci
 images: the per-host credentials, the [release age](#release-age-guard) and
-[moved-tag](#moved-tags) guards and `--update` all apply. No new credential
-source is read.
+[moved-tag](#moved-tags) guards and `--update` all apply.
 
 ### Values images (values-image)
 
@@ -4305,7 +4351,7 @@ and the reference is the value as written (a map: the parts it has), so
 | `no digest key` | `tag-digest = false` and no digest key or tag digest |
 | `global.imageRegistry set` | a map without its own non-empty `registry` in a file that sets a non-empty top-level `global.imageRegistry` (see above) |
 
-**Limits of the scan.** Only values files are read. A chart template that
+**Limits of the scan.** Images are found in values files only. A chart template that
 reuses a value under another key (`{{ .Values.app.image.tag }}` in a worker
 template) renders an image the scan does not see. Whether a chart uses the
 digest that is written is a property of its templates, so check once per
@@ -4338,6 +4384,93 @@ by naming one plugin with a subcommand: `pin-toolkit helm .gitlab/ci/values.yml`
 `--skip helm`, a `[[pin.rules]]` entry with `what = "helm:values-image"` and
 `style = "off"`, or `--pin helm:values-image=off`. For vendored subcharts, narrow `files` or add
 an `ignore` pattern.
+
+### Chart dependencies (chart-dependency)
+
+A version range in `dependencies` of a `Chart.yaml` or `requirements.yaml`
+lets every `helm dependency update` take another chart. It becomes the exact
+version that Helm would take now; the range stays as a comment:
+
+```yaml
+dependencies:
+  - name: redis
+    version: ~18.1
+    repository: https://charts.bitnami.com/bitnami
+# →
+  - name: redis
+    version: 18.1.6  # ~18.1
+    repository: https://charts.bitnami.com/bitnami
+```
+
+Helm accepts no digest there, so nothing notices a repository that replaces
+the chart behind a version.
+
+- **Where versions come from.** `https://` and `http://`: the repository's
+  `index.yaml`, read once per run. `oci://`: the registry's tag list, with the
+  [logins](#per-host-logins) of images. `@name` and `alias:name`: the URL in
+  `plugins.helm.aliases` of the repository file or a group file.
+- **Exact versions** (`1.2.7`, `v1.2.7`, `=1.2.7`) are `ok` without a request.
+  With `https`, `1.2` is a range for Helm; with `oci://` it is the tag `1.2`.
+- **Ranges** follow Helm 3.19 and later. Older versions differ only in ranges
+  that name a prerelease, such as `>=1.0.0-0 <2.0.0`.
+- **`--update`** takes the newest version inside the range in the comment.
+  Without such a comment, or with one that the current version does not match,
+  it stays inside the major version (`--update-major` crosses it). The
+  [release age guard](#release-age-guard) uses the dates of `index.yaml`; tag
+  lists have none. It guards updates only: the first pin of a range takes what
+  Helm would take now, however recently it was published.
+- **Run Helm afterwards.** The report names the command
+  (`follow-up: helm dependency update charts/app`). Until it ran,
+  `helm dependency build` fails with `out of sync`. pin-toolkit neither reads
+  nor writes `Chart.lock`: the pin is the highest match, not the locked
+  version, so review the `Chart.lock` diff.
+- **Quote versions with two parts.** Helm reads an unquoted `1.10` as the number
+  1.1. Such a version is `skipped (unquoted number; quote the version)`.
+- **Build metadata.** On `https` repositories Helm ignores it when it looks a
+  version up, so `1.2.7+b1` names no unique build.
+- **Vendored charts** (`charts/redis/Chart.yaml`) are read too. Leave them out
+  with `files` or `ignore`, or switch the kind off with
+  `--pin helm:chart-dependency=off`.
+
+**Private repositories.** Bind the login in the
+[global config file](#global-config-file); a repository file cannot:
+
+```toml
+[hosts."charts.example.com"]
+kind = "helm-repo"
+username-env = "CHARTS_USER"
+password-env = "CHARTS_PASSWORD"
+```
+
+The login goes to exactly this host and port, over https only. An `http://`
+repository on a host with such a binding is `unresolved` without a request. A
+host has one `[hosts]` entry of one kind, so a `helm-repo` login cannot stand
+next to a `gitlab` token or an `oci` `ca-file` for the same host. For a private
+CA use `SSL_CERT_FILE` (see [TLS trust](#tls-trust)).
+
+**Limits of `index.yaml`.** At most `limits.response-mib` unpacked, 200 000
+versions, and 30 s of parsing. Repositories are parsed one after the other, so
+each hostile one can cost a run up to 30 s; the time limit of the CI job is the
+only limit for all of them.
+
+**Skipped rows** send no request:
+
+| Reason | When |
+|---|---|
+| `local chart` | no `repository`, or `file://…` |
+| `unknown alias` | `@name` or `alias:name` that `plugins.helm.aliases` does not have |
+| `unsupported repository URL` | another scheme (`git+https://…`), a query or a fragment |
+| `repository URL must not contain credentials` | `https://user:password@…`; use a `[hosts]` binding |
+| `existing comment; pinning would lose constraint ~1.2` | the line of a range has a comment, so the range has no place |
+| `several versions on one line`, `no safe place for comment` | flow style where the comment would be ambiguous, or would end up inside the braces |
+| `unquoted number; quote the version` | see above |
+| `escaped or multi-line version` | the version is not written as it reads |
+| `no name`, `no version`, `unparseable version`, `unparseable reference` | Helm would refuse it too, or the name is not one plain chart name |
+| `templated`, `anchored value`, `merge key`, `alias or tag`, `duplicate key` | as for values images; `duplicate key` also for two `dependencies` lists |
+
+**Not reported.** Helm also accepts other spellings of the keys (`Dependencies:`,
+`Version:`) and a `<<` at the top of the file that brings `dependencies`. Such
+dependencies get no row, or `no version`: a green `--check` does not cover them.
 
 ## Plugin: github-actions
 
@@ -4401,6 +4534,10 @@ accepted and validated; planned kinds: `action`, `docker-action`,
   against `crane digest`.
 - `PIN_CI_LIVE=1 cargo test -p pin-core --all-features --test live_gitlab` — opt-in
   live GitLab ref resolution against gitlab.com (cross-checked with `git ls-remote`).
+- `cargo test --release -p pin-core --all-features --test live_helm -- --ignored --nocapture`
+  — opt-in: the `index.yaml` files of eight public chart repositories parse (needs `curl`).
+- `nix shell nixpkgs#kubernetes-helm -c cargo test --release -p pin-helm --all-features --test live_deps -- --ignored --nocapture`
+  — opt-in: our pins equal what `helm dependency update` locks, before and after the edit.
 - `PIN_CI_ORACLE=1 cargo test -p pin-gitlab-ci --test oracle` — opt-in differential tests
   against the old pipeline, which runs `pin-ci-images.sh` as-is on a temp
   checkout:

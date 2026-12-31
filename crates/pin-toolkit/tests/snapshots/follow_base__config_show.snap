@@ -65,7 +65,7 @@ stdout:
 | plugins.gitlab-ci.image-paths = []  # default
 | plugins.gitlab-ci.gitlab-hosts = []  # default
 | plugins.helm.run = true  # default
-| plugins.helm.files = ["**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]  # default
+| plugins.helm.files = ["**/Chart.yaml", "**/requirements.yaml", "**/values.yaml", "**/values.yml", "**/values[-.]*.yaml", "**/values[-.]*.yml"]  # default
 | plugins.helm.ignore = []  # default
 | plugins.helm.values.tag-digest = true  # default
 stderr:

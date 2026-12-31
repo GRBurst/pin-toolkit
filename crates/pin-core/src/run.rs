@@ -23,6 +23,8 @@ use crate::files::Overlay;
 use crate::follow::{NotRead, include_line, overflow_summary, overflow_summary_upstream};
 #[cfg(feature = "gitlab")]
 use crate::gitlab::{GitLabClient, GitLabHosts};
+#[cfg(feature = "helm-repo")]
+use crate::helmrepo::{HelmRepoClient, Index, RepoUrl};
 use crate::moved::MovedPolicy;
 #[cfg(any(feature = "oci", feature = "gitlab"))]
 use crate::net::tls::Tls;
@@ -552,8 +554,7 @@ impl HelperEnv {
     /// Without every variable whose value is one of the non-empty
     /// `secrets`: an allowed name (e.g. a `[hosts]` token-env variable
     /// `AWS_…`) never carries one of pin-toolkit's tokens to a helper.
-    #[cfg_attr(not(feature = "oci"), allow(dead_code))]
-    pub(crate) fn without_values<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn without_values<'a>(mut self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
         let secrets: BTreeSet<&str> = secrets.into_iter().filter(|s| !s.is_empty()).collect();
         self.0.retain(|_, v| !secrets.contains(v.as_str()));
         self
@@ -586,6 +587,8 @@ pub struct BaseUrls {
     pub hub: Option<String>,
     /// GitLab host → API base (default `https://{host}/api/v4`).
     pub gitlab: BTreeMap<String, String>,
+    /// `RepoUrl::host_key` → base of a classic Helm repository's host.
+    pub helm: BTreeMap<String, String>,
 }
 
 /// Resource limits of the user's machine (spec §7.2 `[limits]`): set from
@@ -627,6 +630,20 @@ fn mib_bytes(mib: u32) -> usize {
     (mib as usize).saturating_mul(1024 * 1024)
 }
 
+/// The login of a `[hosts]` helm-repo binding.
+#[derive(Clone)]
+pub struct BasicAuth {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for BasicAuth {
+    /// Neither value: debug output must not show a secret (D125).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BasicAuth(..)")
+    }
+}
+
 /// What resolvers are built from: read once per run, from the env map the
 /// front-end passes (no process-env reads below the binary edge).
 #[derive(Debug, Clone, Default)]
@@ -645,6 +662,9 @@ pub struct ResolverEnv {
     pub tls: crate::net::tls::TlsEnv,
     /// Resource caps of the clients (`[limits]`); the front-end sets them.
     pub limits: Limits,
+    /// `[hosts]` helm-repo bindings by `host_key`; `None`: a variable is
+    /// unset or empty.
+    pub helm_repos: BTreeMap<String, Option<BasicAuth>>,
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub base_urls: BaseUrls,
@@ -670,6 +690,7 @@ impl ResolverEnv {
             net: crate::net::NetConfig::default(),
             tls: crate::net::tls::TlsEnv::from_vars(vars),
             limits: Limits::default(),
+            helm_repos: BTreeMap::new(),
             #[cfg(feature = "test-support")]
             base_urls: BaseUrls::default(),
         })
@@ -680,21 +701,30 @@ impl ResolverEnv {
     /// never the process env (PR-M2).
     #[cfg(feature = "oci")]
     pub(crate) fn creds(&self) -> Creds {
+        let mut loc = self.cred_locations.clone();
+        loc.helper_env = self.helper_env();
+        Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
+            .with_helper_timeout(self.net.helper_timeout)
+    }
+
+    /// What a credential helper sees of the environment.
+    #[cfg(feature = "oci")]
+    fn helper_env(&self) -> HelperEnv {
         // pin-toolkit's tokens never reach a helper, under any name
         // (`[hosts]` token-env variables included: only their values are
         // known here).
         let g = &self.gitlab;
         let registry = ["DOCKERHUB_TOKEN", "GITHUB_TOKEN"].map(|v| self.registry.get(v));
+        let helm = self.helm_repos.values().flatten();
         let tokens = [&g.gitlab_token, &g.ci_job_token]
             .into_iter()
             .chain(&registry)
             .flatten()
             .map(String::as_str)
-            .chain(g.bound.values().map(String::as_str));
-        let mut loc = self.cred_locations.clone();
-        loc.helper_env = loc.helper_env.without_values(tokens);
-        Creds::load(self.home.as_deref(), &loc, |v| self.registry.get(v))
-            .with_helper_timeout(self.net.helper_timeout)
+            .chain(g.bound.values().map(String::as_str))
+            .chain(helm.map(|login| login.password.as_str()));
+        let env = self.cred_locations.helper_env.clone();
+        env.without_values(tokens)
     }
 
     /// [`ResolverEnv::from_vars`] over the process environment (UTF-8
@@ -766,6 +796,9 @@ struct Memos {
     /// as above).
     #[cfg(feature = "gitlab")]
     gitlab_releases: Memo<(String, String), Result<BTreeMap<String, i64>, String>>,
+    /// Index URL → the parsed `index.yaml` (M8b, D740).
+    #[cfg(feature = "helm-repo")]
+    helm_index: Memo<String, Result<Rc<Index>, String>>,
 }
 
 /// One project's settings (P §8.9, §5.9; D198): its pinning policy, its
@@ -849,6 +882,8 @@ pub struct Ctx {
     oci: OnceCell<Result<RegistryClient, String>>,
     #[cfg(feature = "gitlab")]
     gitlab: OnceCell<Result<GitLabHosts, String>>,
+    #[cfg(feature = "helm-repo")]
+    helm: OnceCell<Result<HelmRepoClient, String>>,
     /// The run's diagnostics (D216, D447): the follow phase's warnings.
     diag: Option<Arc<Diagnostics>>,
     /// The `(label, text)` pairs warned about (D447); no label for a
@@ -913,6 +948,8 @@ impl Ctx {
             oci: OnceCell::new(),
             #[cfg(feature = "gitlab")]
             gitlab: OnceCell::new(),
+            #[cfg(feature = "helm-repo")]
+            helm: OnceCell::new(),
             diag: None,
             warned: Mutex::default(),
             noted: Mutex::default(),
@@ -1276,7 +1313,7 @@ impl Ctx {
     }
 
     /// The resolvers built so far (attempted, including construction
-    /// errors), in the order `oci`, `gitlab`.
+    /// errors), in the order `oci`, `gitlab`, `helm-repo`.
     pub fn resolvers_built(&self) -> Vec<&'static str> {
         #[allow(unused_mut)] // no resolver feature: nothing is pushed
         let mut v = Vec::new();
@@ -1287,6 +1324,10 @@ impl Ctx {
         #[cfg(feature = "gitlab")]
         if self.gitlab.get().is_some() {
             v.push("gitlab");
+        }
+        #[cfg(feature = "helm-repo")]
+        if self.helm.get().is_some() {
+            v.push("helm-repo");
         }
         v
     }
@@ -1467,6 +1508,38 @@ impl Ctx {
                     .await
             })
             .await
+    }
+
+    /// The client of classic Helm repositories, built from `env` on first
+    /// use; a construction error is cached.
+    #[cfg(feature = "helm-repo")]
+    fn helm(&self) -> Result<&HelmRepoClient, String> {
+        self.helm
+            .get_or_init(|| HelmRepoClient::new(&self.env, self.tls()?))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
+    /// The versions of `chart` in the classic Helm repository `repo`, in
+    /// file order, with their release times (unix seconds). The index is
+    /// memoised per index URL, for all its charts.
+    #[cfg(feature = "helm-repo")]
+    pub async fn helm_versions(
+        &self,
+        repo: &RepoUrl,
+        chart: &str,
+    ) -> Result<Vec<(String, Option<i64>)>, String> {
+        let index = self
+            .memo
+            .helm_index
+            .get(repo.index_url().into(), || async {
+                self.helm()?.index(repo).await.map(Rc::new)
+            })
+            .await?;
+        index
+            .versions(chart)
+            .map(<[_]>::to_vec)
+            .ok_or_else(|| format!("chart {chart} not in index.yaml"))
     }
 
     /// Resolve `git_ref` in `project` on GitLab `host` (`None` = the primary
@@ -3632,6 +3705,26 @@ mod tests {
         };
         assert_eq!(user, "unset|unset|p");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// As [`helper_env_drops_pin_toolkit_tokens`], for the password of a
+    /// `[hosts]` helm-repo binding.
+    #[cfg(feature = "oci")]
+    #[test]
+    fn helper_env_never_gets_helm_passwords() {
+        let vars = vars(&[
+            ("AWS_HELM_PASSWORD", "SECRET-VALUE-H"),
+            ("AWS_PROFILE", "p"),
+        ]);
+        let mut env = ResolverEnv::from_vars(&vars, None, BTreeSet::new()).unwrap();
+        let login = BasicAuth {
+            user: "u".into(),
+            password: "SECRET-VALUE-H".into(),
+        };
+        env.helm_repos = BTreeMap::from([("h".into(), Some(login)), ("g".into(), None)]);
+        let helper = env.helper_env();
+        assert_eq!(helper.get("AWS_HELM_PASSWORD"), None);
+        assert_eq!(helper.get("AWS_PROFILE"), Some("p"));
     }
 
     /// O5/D111: `creds()` passes `net.helper_timeout` to the helper runner

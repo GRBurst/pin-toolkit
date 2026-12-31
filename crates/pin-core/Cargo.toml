@@ -10,6 +10,9 @@ default = []
 oci = ["dep:reqwest", "dep:sha2", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 gitlab = ["dep:reqwest", "dep:rustls", "dep:rustls-native-certs", "dep:webpki-roots"]
 yaml = ["dep:saphyr-parser"]
+# The classic Helm repository client (M8b); gzip is for that client only
+# (D722, D723: every other client says `no_gzip`).
+helm-repo = ["oci", "yaml", "reqwest/gzip"]
 # Reading local checkouts (`git::read_at`, D642).
 local = ["dep:gix"]
 # Test hooks (base-URL overrides; raw registry/GitLab clients, preset Ctx
@@ -38,6 +41,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 wiremock = { workspace = true }
 rcgen = { workspace = true }
 tokio-rustls = { workspace = true }
+flate2 = { workspace = true }
 
 [[test]]
 name = "mock_registry"
@@ -90,6 +94,14 @@ required-features = ["oci", "gitlab", "test-support"]
 [[test]]
 name = "gitlab_remote_read"
 required-features = ["gitlab", "test-support"]
+
+[[test]]
+name = "helm_repo"
+required-features = ["helm-repo", "test-support"]
+
+[[test]]
+name = "live_helm"
+required-features = ["helm-repo", "test-support"]
 
 [[test]]
 name = "own_path"

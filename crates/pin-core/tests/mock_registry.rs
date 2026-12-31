@@ -50,6 +50,29 @@ async fn anon_digest_from_header() {
     assert_eq!(c.digest(&alpine()).await.unwrap(), DIGEST);
 }
 
+/// D723: the gzip feature that the helm repository client needs stays off
+/// for every other client.
+#[tokio::test]
+async fn registry_sends_no_accept_encoding() {
+    let server = MockServer::start().await;
+    mount_alpine_digest(&server, 200, false).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/library/alpine/tags/list"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"tags": ["3.20"]})),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server, Creds::none());
+    c.digest(&alpine()).await.unwrap();
+    c.list_tags(&alpine()).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for r in requests {
+        assert!(!r.headers.contains_key("accept-encoding"), "{:?}", r.url);
+    }
+}
+
 #[tokio::test]
 async fn bearer_flow_on_401() {
     let server = MockServer::start().await;

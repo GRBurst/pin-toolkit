@@ -790,6 +790,40 @@ fn readme_cited_sections_exist() {
     );
 }
 
+/// M8b.T28: the "Behaviour changes (M8b)" entry names what an upgrade changes
+/// and how to opt out, and nothing in the README still says that aliases and
+/// `helm-repo` logins do nothing (planted: put `no kind reads` back → red).
+#[test]
+fn readme_behaviour_changes_m8b() {
+    let text = readme();
+    let start = text
+        .find("**Behaviour changes (M8b).**")
+        .expect("M8b entry");
+    let entry = &text[start..];
+    let entry = &entry[..entry.find("\n## ").unwrap_or(entry.len())];
+    for phrase in [
+        "`chart-dependency`",
+        "`--pin helm:chart-dependency=off`",
+        "`out of sync`",
+        "exit `2`",
+        "`update = false`",
+        "`SSL_CERT_FILE`",
+    ] {
+        assert!(entry.contains(phrase), "M8b entry lacks {phrase}");
+    }
+    let section = section(&text, "### Chart dependencies (chart-dependency)");
+    for phrase in ["`Chart.lock`", "one after the other", "`Dependencies:`"] {
+        assert!(section.contains(phrase), "the section lacks {phrase}");
+    }
+    for stale in [
+        "no kind reads",
+        "unused in this build",
+        "Ranges stay skipped",
+    ] {
+        assert!(!text.contains(stale), "README still says `{stale}`");
+    }
+}
+
 /// V1e-1c.T32: the README's "Behaviour changes (V1e-1c)" entry names cases D
 /// and E as live, and no D or E text (README example, key table, registry
 /// one-liner) still says they are "parsed and shown" or "inert until V1e-1"

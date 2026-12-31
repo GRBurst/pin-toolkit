@@ -13,7 +13,9 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use saphyr_parser::{Event, Parser, ScalarStyle, Span, Tag};
 
 use crate::plugin::ScanError;
@@ -370,6 +372,15 @@ fn mask_templates(text: &str) -> (String, Vec<Range<usize>>) {
     (out, ranges)
 }
 
+/// What one pass over a text finds.
+#[derive(Debug)]
+struct Walked {
+    nodes: Vec<Node>,
+    /// See `Walker::breaks`.
+    breaks: Vec<Range<usize>>,
+    flows: Vec<Range<usize>>,
+}
+
 struct Walker<'a> {
     /// The original text: its char boundaries bound every span.
     text: &'a str,
@@ -387,6 +398,10 @@ struct Walker<'a> {
     /// was a mapping key)`.
     skip: Option<(usize, bool)>,
     nodes: Vec<Node>,
+    /// See [`flow_spans`].
+    flows: Vec<Range<usize>>,
+    /// The open outermost flow collection: its start and `depth` before it.
+    flow: Option<(usize, usize)>,
     /// The scalar tokens holding a line break that are no node: keys, and all
     /// below a local tag or a complex key (D639).
     breaks: Vec<Range<usize>>,
@@ -684,6 +699,33 @@ impl Walker<'_> {
         Ok(())
     }
 
+    /// Notes where the outermost flow collections start and end.
+    fn note_flow(&mut self, ev: &Event<'_>, span: &Span) -> Result<(), ScanError> {
+        match (ev, self.flow) {
+            (Event::MappingStart(..) | Event::SequenceStart(..), None) => {
+                let (s, e) = self.bytes(span)?;
+                let s = skip_props(self.src, s, e);
+                if s < e && matches!(self.src[s], b'{' | b'[') {
+                    self.flow = Some((s, self.depth));
+                }
+            }
+            (Event::MappingEnd | Event::SequenceEnd, Some((start, depth)))
+                if self.depth == depth + 1 =>
+            {
+                // the span runs past the bracket over blanks and a comment,
+                // and after a trailing comma a mapping ends at that comma
+                let mut at = self.bytes(span)?.0;
+                if self.src.get(at) == Some(&b',') {
+                    at = skip_blanks(self.src, at + 1, self.src.len());
+                }
+                self.flows.push(start..at + 1);
+                self.flow = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Keeps the token of a scalar that is no node when it spans lines
     /// (`breaks`); `props`: it has an anchor or a tag.
     fn no_node(&mut self, value: &str, style: ScalarStyle, props: bool, span: &Span) {
@@ -700,6 +742,7 @@ impl Walker<'_> {
     }
 
     fn event(&mut self, ev: Event<'_>, span: &Span) -> Result<(), ScanError> {
+        self.note_flow(&ev, span)?;
         match ev {
             Event::MappingStart(..) | Event::SequenceStart(..) if self.depth == MAX_DEPTH => {
                 return Err(ScanError {
@@ -767,6 +810,26 @@ impl Walker<'_> {
     }
 }
 
+/// A plain scalar that Go's YAML reads as a decimal number.
+pub fn is_number(plain: &str) -> bool {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$").expect("constant")
+    });
+    NUMBER.is_match(plain)
+}
+
+/// Whether Helm, which turns such a number back into a text, gets the same
+/// one (Go's `FormatInt` and `FormatFloat(f, 'g', -1, 32)`): `1.10` comes
+/// back as `1.1`.
+pub fn number_keeps_text(plain: &str) -> bool {
+    if plain.bytes().all(|b| b.is_ascii_digit()) {
+        return plain.parse::<u64>().is_ok_and(|n| n.to_string() == plain);
+    }
+    plain
+        .parse::<f32>()
+        .is_ok_and(|f| (1e-4..1e6).contains(&f) && f.to_string() == plain)
+}
+
 fn style_of(style: ScalarStyle) -> Style {
     match style {
         ScalarStyle::Plain => Style::Plain,
@@ -799,10 +862,6 @@ const TAB_AFTER_COLON: &str = "':' must be followed by a valid YAML whitespace";
 /// the walk built before it (D574).
 type Failure = (ScanError, Option<usize>, usize);
 
-/// The nodes of a text, and the tokens holding a line break that are none
-/// (`Walker::breaks`).
-type Walked = (Vec<Node>, Vec<Range<usize>>);
-
 /// One pass over the events of `src` (the text the parser sees; same bytes
 /// and chars as `text` except for masking and blanked tabs).
 fn walk(
@@ -824,6 +883,8 @@ fn walk(
         docs_seen: 0,
         skip: None,
         nodes: Vec::new(),
+        flows: Vec::new(),
+        flow: None,
         breaks: Vec::new(),
         depth: 0,
         path_bytes: 0,
@@ -846,7 +907,11 @@ fn walk(
             .event(ev, &span)
             .map_err(|e| (e, None, walker.path_bytes))?;
     }
-    Ok((walker.nodes, walker.breaks))
+    Ok(Walked {
+        nodes: walker.nodes,
+        breaks: walker.breaks,
+        flows: walker.flows,
+    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1069,7 +1134,14 @@ fn crossing_mask(
 /// `RETRY_BUDGET`. The spans index the original text; block indentation
 /// tabs stay errors.
 pub fn scan(text: &str, opts: ScanOpts) -> Result<Vec<Node>, ScanError> {
-    scan_within(text, opts, RETRY_BUDGET)
+    scan_within(text, opts, RETRY_BUDGET).map(|w| w.nodes)
+}
+
+/// The byte ranges, brackets included, of the outermost flow collections of
+/// `text`, in order. A line break inside one has more of it below: no comment
+/// fits there. Fails where [`scan`] does.
+pub fn flow_spans(text: &str, opts: ScanOpts) -> Result<Vec<Range<usize>>, ScanError> {
+    scan_within(text, opts, RETRY_BUDGET).map(|w| w.flows)
 }
 
 /// [`scan`] without masking, and the spans of the tokens holding a line break
@@ -1079,7 +1151,8 @@ pub fn scan_breaks(text: &str) -> Result<(Vec<Node>, Vec<Range<usize>>), ScanErr
     if let Some(err) = bare_cr(text) {
         return Err(err);
     }
-    scan_plain(text, &LineIndex::new(text), &mut { RETRY_BUDGET })
+    let walked = scan_plain(text, &LineIndex::new(text), &mut { RETRY_BUDGET })?;
+    Ok((walked.nodes, walked.breaks))
 }
 
 fn scan_plain(text: &str, lines: &LineIndex, budget: &mut usize) -> Result<Walked, ScanError> {
@@ -1093,13 +1166,13 @@ fn scan_plain(text: &str, lines: &LineIndex, budget: &mut usize) -> Result<Walke
 /// separators to seconds. Beyond it the parser's error is returned.
 const RETRY_BUDGET: usize = 64 << 20;
 
-fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node>, ScanError> {
+fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Walked, ScanError> {
     if let Some(err) = bare_cr(text) {
         return Err(err);
     }
     let lines = LineIndex::new(text);
     if !opts.mask_templates {
-        return scan_plain(text, &lines, &mut budget).map(|(nodes, _)| nodes);
+        return scan_plain(text, &lines, &mut budget);
     }
     let (masked, mask) = mask_templates(text);
     match parse(
@@ -1111,9 +1184,9 @@ fn scan_within(text: &str, opts: ScanOpts, mut budget: usize) -> Result<Vec<Node
         MAX_PATH_BYTES,
         None,
     ) {
-        Ok(((nodes, _), src)) => match crossing_mask(text, &src, &nodes, &mask, &lines) {
+        Ok((walked, src)) => match crossing_mask(text, &src, &walked.nodes, &mask, &lines) {
             Some(err) => Err(err),
-            None => Ok(nodes),
+            None => Ok(walked),
         },
         Err(err) if !mask.is_empty() => unmasked(text, &lines, &mask, &mut budget).ok_or(err),
         Err(err) => Err(err),
@@ -1180,8 +1253,8 @@ fn unmasked(
     lines: &LineIndex,
     mask: &[Range<usize>],
     budget: &mut usize,
-) -> Option<Vec<Node>> {
-    let ((nodes, _), _) = parse(
+) -> Option<Walked> {
+    let (walked, _) = parse(
         text,
         text.to_string(),
         lines,
@@ -1191,7 +1264,8 @@ fn unmasked(
         None,
     )
     .ok()?;
-    let mut tokens: Vec<&Range<usize>> = nodes
+    let mut tokens: Vec<&Range<usize>> = walked
+        .nodes
         .iter()
         .filter_map(|n| match n {
             Node::Scalar(s) if !s.span.is_empty() => Some(&s.span),
@@ -1203,7 +1277,7 @@ fn unmasked(
         let i = tokens.partition_point(|t| t.start <= m.start);
         i.checked_sub(1).is_some_and(|i| m.end <= tokens[i].end)
     };
-    mask.iter().all(inside).then_some(nodes)
+    mask.iter().all(inside).then_some(walked)
 }
 
 #[cfg(test)]
@@ -1357,6 +1431,54 @@ mod tests {
                 line: Some(2),
                 msg: "invalid YAML: mapping values are not allowed in this context".into()
             })
+        );
+    }
+
+    #[test]
+    fn flow_spans_table() {
+        let masked = ScanOpts {
+            mask_templates: true,
+        };
+        let rows: &[(&str, &[&str])] = &[
+            ("", &[]),
+            ("a: 1\nb:\n- c\n- \"[d]\"\n# [e]\nf: |\n  [g]\n", &[]),
+            ("a: [1, {b: c}]\nd: {}\n", &["[1, {b: c}]", "{}"]),
+            (
+                "a: {\n  b: [1,\n  2]\n  }\nc: d\n",
+                &["{\n  b: [1,\n  2]\n  }"],
+            ),
+            (
+                "- {a: 1} # }\n- - [x]\n  - [y: z]\n",
+                &["{a: 1}", "[x]", "[y: z]"],
+            ),
+            ("[a, 'b]']\n", &["[a, 'b]']"]),
+            ("ä: [ö]\r\nb: [\r\n ]\r\n", &["[ö]", "[\r\n ]"]),
+            (
+                "a: &x [1]\nb: !t {c: 1}\nd: &y !t [ ]\n",
+                &["[1]", "{c: 1}", "[ ]"],
+            ),
+            // after a trailing comma, the end of a mapping is not at its bracket
+            ("a: {b: 1, }\nc: [1, ]\n", &["{b: 1, }", "[1, ]"]),
+            (
+                "- {b: {c: 1,},\n   # }\n\t\r\n  }\n- d\n",
+                &["{b: {c: 1,},\n   # }\n\t\r\n  }"],
+            ),
+            // keys, and what no node is made of
+            ("{a: 1}: b\n? [c]\n: [d]\n", &["{a: 1}", "[c]", "[d]"]),
+            ("a: [1]\n---\nb: [2]\n", &["[1]", "[2]"]),
+            (
+                "a:\t[1]\nb: {{ .x }}\nc: [\"{{ .y }}]\"]\n",
+                &["[1]", "[\"{{ .y }}]\"]"],
+            ),
+        ];
+        for (text, want) in rows {
+            let spans = flow_spans(text, masked).unwrap_or_else(|e| panic!("{text:?}: {e:?}"));
+            let got: Vec<&str> = spans.into_iter().map(|r| &text[r]).collect();
+            assert_eq!(got, *want, "{text:?}");
+        }
+        assert_eq!(
+            flow_spans("a: [1\n", masked),
+            Err(scan("a: [1\n", masked).unwrap_err())
         );
     }
 
@@ -2071,6 +2193,39 @@ mod tests {
         }
     }
 
+    /// What Helm makes of an unquoted version (D747).
+    #[test]
+    fn number_text_table() {
+        for keeps in ["0", "1", "12", "1.2", "0.1", "2024.12"] {
+            assert!(is_number(keeps), "{keeps}");
+            assert!(number_keeps_text(keeps), "{keeps}");
+        }
+        let loses = [
+            "1.0",
+            "1.10",
+            "010",
+            "01",
+            "1e3",
+            "1.",
+            ".5",
+            "+1",
+            "-1.5",
+            "0.00001",
+            "1000000.5",
+            "1.23456789",
+            "18446744073709551616",
+        ];
+        for loses in loses {
+            assert!(is_number(loses), "{loses}");
+            assert!(!number_keeps_text(loses), "{loses}");
+        }
+        for text in [
+            "1.2.3", "~1.2", "v1", "", ".", "1.2 ", "1.x", "1e", "\u{0661}",
+        ] {
+            assert!(!is_number(text), "{text}");
+        }
+    }
+
     /// Review M2: a line break inside a scalar token is not a place for a
     /// comment; the end of the token's own line (or of a one-line sibling)
     /// is.
@@ -2149,31 +2304,45 @@ mod tests {
 
     /// Linear: the crossing check finds each mask's line in one lookup, not
     /// by a scan back to the line start (1 MiB of templates on one line).
-    /// Thread CPU time; the wait only ends a hang.
+    /// 4 times the text may take at most 8 times the thread CPU time
+    /// (linear is about 4, quadratic about 16; best of 3, whatever the
+    /// load), and 1 MiB has a 5 s bound. The wait only ends a hang.
     #[test]
     fn crossing_check_is_linear() {
         const MIB: usize = 1 << 20;
-        let texts = [
-            format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(MIB / 7)),
-            format!("a: x{}\nb: c\n", "{{ x }}".repeat(MIB / 7)),
+        fn cpu(t: &std::sync::Arc<String>) -> f64 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = t.clone();
+            std::thread::spawn(move || {
+                let start = crate::test_clock::thread_cpu();
+                let got = scan(&t, mask_on()).map(|n| n.len());
+                let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
+            });
+            let (got, secs) = rx
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .expect("scan did not finish within 120 s");
+            assert_eq!(got, Ok(2));
+            secs
+        }
+        let shapes: [fn(usize) -> String; 2] = [
+            |len| format!("a: \"{}\"\nb: c\n", "{{ x }}".repeat(len / 7)),
+            |len| format!("a: x{}\nb: c\n", "{{ x }}".repeat(len / 7)),
         ];
-        for (i, t) in texts.into_iter().enumerate() {
-            let t = std::sync::Arc::new(t);
+        for (i, shape) in shapes.into_iter().enumerate() {
+            let small = std::sync::Arc::new(shape(MIB / 4));
+            let big = std::sync::Arc::new(shape(MIB));
             let mut bound = crate::test_clock::CpuBound::new(&format!("text {i}"), 5.0);
-            while bound.again() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let t = t.clone();
-                std::thread::spawn(move || {
-                    let start = crate::test_clock::thread_cpu();
-                    let got = scan(&t, mask_on()).map(|n| n.len());
-                    let _ = tx.send((got, crate::test_clock::thread_cpu() - start));
-                });
-                let (got, secs) = rx
-                    .recv_timeout(std::time::Duration::from_secs(120))
-                    .expect("scan did not finish within 120 s");
-                assert_eq!(got, Ok(2));
+            let (mut small_best, mut big_best) = (f64::INFINITY, f64::INFINITY);
+            for _ in 0..3 {
+                small_best = small_best.min(cpu(&small));
+                let secs = cpu(&big);
+                big_best = big_best.min(secs);
                 bound.took(secs);
             }
+            assert!(
+                big_best <= 8.0 * small_best + 0.05,
+                "text {i}: 1 MiB {big_best:.3} s CPU, 256 KiB {small_best:.3} s"
+            );
             bound.check();
         }
     }

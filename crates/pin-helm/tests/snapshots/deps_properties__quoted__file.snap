@@ -1,0 +1,25 @@
+---
+source: crates/pin-helm/tests/deps_properties.rs
+expression: visible(&after)
+---
+dependencies:
+- "name": "redis"
+  "version": "1.2.7"  # ~1.2
+  "repository": "https://r/x"
+- name: 'redis'
+  version: '1.9.0'  # >=1 <2
+  repository: 'https://r/x'
+- name: redis
+  version: "2.0.0"  # *
+  repository: https://r/x
+# Helm reads the first as the number 1.1, the second as written
+- name: redis
+  version: 1.10
+  repository: https://r/x
+- name: redis
+  version: "1.10"
+  repository: https://r/x
+- repository: https://r/x
+  name: redis
+  version: "1.9.0"  # ^1 || ^3
+[no newline at end of file]

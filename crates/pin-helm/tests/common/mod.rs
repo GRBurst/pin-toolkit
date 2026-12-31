@@ -12,7 +12,7 @@ use pin_core::plugin::{DynPlugin, Finding, KindSet, Plugin, Selection};
 use pin_core::report::Row;
 use pin_core::run::{Ctx, ResolverEnv, RunOptions, UpdatePolicy, now_unix, pin_file};
 use pin_helm::values::ValuesTarget;
-use pin_helm::{Helm, KINDS};
+use pin_helm::{Helm, HelmTarget, KINDS};
 use wiremock::matchers::path_regex;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -239,9 +239,9 @@ impl Registry {
             .expect("the fixture parses");
         for t in &targets {
             let reference = match t {
-                ValuesTarget::Inline { value, .. } => value,
-                ValuesTarget::Map(m) => &m.reference,
-                ValuesTarget::Skip { .. } => continue,
+                HelmTarget::Values(ValuesTarget::Inline { value, .. }) => value,
+                HelmTarget::Values(ValuesTarget::Map(m)) => &m.reference,
+                HelmTarget::Values(ValuesTarget::Skip { .. }) | HelmTarget::Dep(_) => continue,
             };
             let host = ImageRef::parse(reference).map(|r| r.host_str().to_string());
             assert!(

@@ -291,6 +291,15 @@ impl Location {
         Self::registry(host, port, c.repo.clone())
     }
 
+    /// The location of chart `name` in a classic Helm repository: trust
+    /// entries match host and path as for `oci://` charts (D744).
+    #[cfg(feature = "helm-repo")]
+    pub fn helm_chart(repo: &crate::helmrepo::RepoUrl, name: &str) -> Location {
+        let (host, port) = registry_host(&repo.host_key());
+        let path = format!("{}/{name}", repo.path());
+        Self::registry(host, port, path.trim_start_matches('/').to_string())
+    }
+
     /// The GitLab project `path` on `host[:port]`.
     pub fn project(host: &str, path: &str) -> Location {
         let (host, port) = split_host(host);
@@ -619,6 +628,32 @@ mod tests {
             registry("docker.io", None, "library/alpine")
         );
         assert!(entry("docker.io/myorg").matches(&image("index.docker.io:443/myorg/app:1")));
+    }
+
+    #[cfg(feature = "helm-repo")]
+    #[test]
+    fn location_of_helm_repository_charts() {
+        for (repo, host, port, path) in [
+            ("https://H.example/x/", "h.example", None, "x/redis"),
+            ("https://h.example:443", "h.example", None, "redis"),
+            (
+                "http://h.example:8080/a/b",
+                "h.example",
+                Some(8080),
+                "a/b/redis",
+            ),
+        ] {
+            let repo = crate::helmrepo::RepoUrl::parse(repo).unwrap();
+            assert_eq!(
+                Location::helm_chart(&repo, "redis"),
+                Location {
+                    host: host.into(),
+                    port,
+                    path: path.into(),
+                    kind: LocationKind::Registry,
+                }
+            );
+        }
     }
 
     #[test]

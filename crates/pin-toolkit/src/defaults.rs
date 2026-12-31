@@ -139,8 +139,11 @@ pub const PLUGINS: [PluginDefaults; 3] = [
     PluginDefaults {
         id: "helm",
         run: true,
-        // Values files at any depth (globs, D134).
+        // At any depth: what Helm reads dependencies from (D727), and values
+        // files (globs, D134).
         files: &[
+            "**/Chart.yaml",
+            "**/requirements.yaml",
             "**/values.yaml",
             "**/values.yml",
             "**/values[-.]*.yaml",
@@ -322,11 +325,16 @@ mod tests {
         b.build().unwrap()
     }
 
-    /// D134: values files at any depth; nothing else.
+    /// D134, D727: values files and what Helm reads dependencies from, at any
+    /// depth; nothing else (`requirements.yml` is Ansible's).
     #[test]
     fn helm_files_glob_table() {
         let set = helm_set();
         for yes in [
+            "Chart.yaml",
+            "charts/a/Chart.yaml",
+            "requirements.yaml",
+            "charts/a/requirements.yaml",
             "values.yaml",
             "values.yml",
             "charts/app/values.yaml",
@@ -336,7 +344,10 @@ mod tests {
             assert!(set.is_match(yes), "{yes} must match");
         }
         for no in [
-            "Chart.yaml",
+            "Chart.yml",
+            "Chart.lock",
+            "requirements.txt",
+            "requirements.yml",
             "myvalues.yaml",
             "values_x.yaml",
             "values.yaml.gotmpl",

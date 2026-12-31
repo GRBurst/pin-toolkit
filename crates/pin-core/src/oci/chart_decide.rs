@@ -11,6 +11,7 @@ use crate::policy::{Decision, Style};
 use crate::report::{Notice, ReasonClass, Skip};
 use crate::run::{AgePolicy, Ctx};
 use crate::ver::docker;
+use crate::ver::semver::{Constraint, Dated, highest_match};
 
 /// What to do with one chart reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,10 +112,7 @@ async fn decide_with(
             new: &digest,
         });
     if may_bump && d.update.enabled && docker::parse(&version).is_some() {
-        let tags = ctx
-            .oci_tags(&c.image_ref(None))
-            .await
-            .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))?;
+        let tags = tag_list(ctx, c).await?;
         let cands = stable_versions(&chart_versions(&tags));
         if let Some(p) = docker::pick_latest_stable(&version, &cands, d.update.allow_major)
             && p != version
@@ -166,16 +164,47 @@ async fn decide_with(
     })
 }
 
+/// Pin of a version range (C5, M8b): the highest version of the chart's tag
+/// list that satisfies `range`, and its digest. The caller has checked the
+/// policy (`style`). `Err` is the `unresolved` reason.
+pub async fn decide_chart_range(
+    ctx: &Ctx,
+    c: &ChartRef,
+    range: &Constraint,
+) -> Result<(String, String), Skip> {
+    let versions: Vec<_> = chart_versions(&tag_list(ctx, c).await?)
+        .into_iter()
+        .map(|v| (v, None))
+        .collect();
+    let version = highest_match(range, &Dated::list(&versions))
+        .map(|v| v.as_str().to_string())
+        .ok_or_else(|| {
+            Skip::new(
+                ReasonClass::Error,
+                format!("no version of {} matches {}", c.repo, range.as_str()),
+            )
+        })?;
+    let digest = ctx
+        .oci_chart_digest(c, &tag_of(&version))
+        .await
+        .map_err(reg_error)?;
+    Ok((version, digest))
+}
+
+/// The tag list of the chart's repository.
+async fn tag_list(ctx: &Ctx, c: &ChartRef) -> Result<Vec<String>, Skip> {
+    ctx.oci_tags(&c.image_ref(None))
+        .await
+        .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))
+}
+
 /// No version at all: a digest-only reference is current (nothing to verify,
 /// no request); otherwise pin the highest stable version of the tag list.
 async fn tagless(ctx: &Ctx, c: &ChartRef) -> Result<ChartDecision, Skip> {
     if c.digest.is_some() {
         return Ok(ChartDecision::Current);
     }
-    let tags = ctx
-        .oci_tags(&c.image_ref(None))
-        .await
-        .map_err(|e| Skip::new(ReasonClass::Error, format!("tag list: {e}")))?;
+    let tags = tag_list(ctx, c).await?;
     let version = highest_stable(&chart_versions(&tags)).ok_or_else(|| {
         Skip::new(
             ReasonClass::Error,

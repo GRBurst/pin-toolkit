@@ -756,3 +756,57 @@ async fn gitlab_token_never_leaves_its_origin_on_a_chain() {
         }
     }
 }
+
+/// RUSTSEC-2026-0592: `Url::origin()` of url <= 2.5.8 recursed once per
+/// `blob:` prefix, and the refusal text takes the origin of the server's
+/// `Location`. A stack overflow aborts the whole process, so the lookup runs
+/// in a child process (this test binary, this test only) on a small stack.
+#[test]
+fn deeply_nested_blob_redirect_is_refused() {
+    const NAME: &str = "deeply_nested_blob_redirect_is_refused";
+    const CHILD: &str = "PIN_TEST_NESTED_BLOB_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(nested_blob_redirect());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child {}:\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+async fn nested_blob_redirect() {
+    let a = MockServer::start().await;
+    let location = format!("{}https://example.com/", "blob:".repeat(10_000));
+    Mock::given(method("GET"))
+        .and(path("/projects/g%2Fp/repository/tags/v1"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", location))
+        .expect(1)
+        .mount(&a)
+        .await;
+    let c = GitLabClient::new(a.uri(), None, false);
+    let err = c.resolve("g/p", "v1").await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "gitlab api: 302 Found: redirect to null refused (credentials stay on their origin)"
+    );
+}

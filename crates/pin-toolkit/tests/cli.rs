@@ -189,7 +189,7 @@ fn helm_defaults() -> &'static str {
     if cfg!(feature = "helm") {
         concat!(
             "plugins.helm.run = true\n",
-            "plugins.helm.files = [\"**/values.yaml\", \"**/values.yml\", \"**/values[-.]*.yaml\", \"**/values[-.]*.yml\"]\n",
+            "plugins.helm.files = [\"**/Chart.yaml\", \"**/requirements.yaml\", \"**/values.yaml\", \"**/values.yml\", \"**/values[-.]*.yaml\", \"**/values[-.]*.yml\"]\n",
             "plugins.helm.ignore = []\n",
             "plugins.helm.values.tag-digest = true\n",
         )

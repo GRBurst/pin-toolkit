@@ -38,6 +38,10 @@ pub(crate) enum Redirects {
     /// the cross-origin hop, without credentials or body (D761).
     #[cfg_attr(not(feature = "oci"), allow(dead_code))] // only the registry uses it
     Registry,
+    /// Client of classic Helm repositories: the rule of `Registry` (D739).
+    /// The only one that asks for gzip (D723).
+    #[cfg_attr(not(feature = "helm-repo"), allow(dead_code))] // only that client uses it
+    HelmRepo,
     /// GitLab client: same origin only (its custom token headers would
     /// survive any cross-origin hop), plus the same-host http -> https
     /// upgrade (same host, same port or both defaults).
@@ -83,7 +87,7 @@ pub(crate) fn follow(
         return true;
     }
     match kind {
-        Redirects::Registry => matches!(status, 301..=303 | 307 | 308),
+        Redirects::Registry | Redirects::HelmRepo => matches!(status, 301..=303 | 307 | 308),
         Redirects::Token => (301..=303).contains(&status),
         Redirects::SameOrigin => same_host_upgrade(prev, next),
         Redirects::Never => false,
@@ -196,6 +200,35 @@ pub(crate) fn refused_redirect(kind: Redirects, resp: &reqwest::Response) -> Str
         .unwrap_or_default()
 }
 
+/// Why [`read_capped`] gave no body.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // as `read_capped`
+pub(crate) enum BodyError {
+    Transport(reqwest::Error),
+    /// `response larger than N MiB (limits.response-mib)`.
+    TooLarge(String),
+}
+
+/// Reads a response body in chunks, failing as soon as it exceeds
+/// `limits.response_mib`. Unpacked bytes count, not those on the wire.
+#[cfg_attr(not(feature = "oci"), allow(dead_code))] // the registry and helm clients use it
+pub(crate) async fn read_capped(
+    mut resp: reqwest::Response,
+    limits: crate::run::Limits,
+) -> Result<Vec<u8>, BodyError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(BodyError::Transport)? {
+        if body.len() + chunk.len() > limits.response_bytes() {
+            return Err(BodyError::TooLarge(format!(
+                "response larger than {} MiB ({})",
+                limits.response_mib,
+                crate::keys::name::LIMITS_RESPONSE_MIB
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// The client builder for registry and GitLab clients: the default timeout
 /// (`keys::DEFAULT_HTTP_TIMEOUT_SECS`), the redirect policy of `kind`, no
 /// `Referer` on a followed redirect, the run's TLS trust `tls` (F3). A build error is `"http client: {e}"`.
@@ -237,7 +270,12 @@ pub(crate) fn client(kind: Redirects, tls: &Tls) -> Result<reqwest::Client, Stri
             if go_on { a.follow() } else { a.stop() }
         }),
     };
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if kind != Redirects::HelmRepo {
+        // On by default with the `gzip` feature of another client (D723).
+        builder = builder.no_gzip();
+    }
+    builder
         .use_preconfigured_tls(tls.rustls())
         .timeout(Duration::from_secs(crate::keys::DEFAULT_HTTP_TIMEOUT_SECS))
         .referer(false)
@@ -422,6 +460,7 @@ async fn execute(
     trace: &Trace,
     http: &dyn Fn() -> String,
 ) -> reqwest::Result<reqwest::Response> {
+    let sent = credentials(&request);
     let (result, hop) = HOPS
         .scope(RefCell::default(), async {
             let result = follow_all(client, request).await;
@@ -436,7 +475,8 @@ async fn execute(
             trace.emit(|| {
                 let at = hop
                     .as_ref()
-                    .map(|hop| format!(" (at {})", redact_url(hop)))
+                    .map(|hop| hide_echo(hop.as_str(), &redact_url(hop), &sent))
+                    .map(|hop| format!(" (at {hop})"))
                     .unwrap_or_default();
                 format!("{} -> error: {}{at}", http(), transport_error(&e))
             });
@@ -451,13 +491,100 @@ async fn execute(
         let www = resp
             .headers()
             .get(reqwest::header::WWW_AUTHENTICATE)
-            .map(|v| sanitise_www(&redact_www(&String::from_utf8_lossy(v.as_bytes()))));
+            .map(|v| String::from_utf8_lossy(v.as_bytes()))
+            // Cut after the check: a cut could split an echoed credential.
+            .map(|v| sanitise_www(&hide_echo(&v, &redact_www(&v), &sent)));
         match www {
             Some(www) => format!("{} -> {status} www-authenticate: {www}", http()),
             None => format!("{} -> {status}", http()),
         }
     });
     Ok(resp)
+}
+
+/// `base64("user:password")` (standard alphabet, padding optional) ->
+/// `(user, password)`, split at the first `:`; anything else -> `None`.
+pub(crate) fn decode_basic_auth(b64: &str) -> Option<(String, String)> {
+    let mut bits: u32 = 0;
+    let mut n = 0;
+    let mut out = Vec::with_capacity(b64.len() * 3 / 4);
+    for c in b64.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    let (user, password) = text.split_once(':')?;
+    (!user.is_empty()).then(|| (user.to_string(), password.to_string()))
+}
+
+/// The credentials in `request` as its server could send them back: the
+/// login without its scheme or padding, the password of a Basic login, and
+/// the refresh token of a token request (D752).
+fn credentials(request: &reqwest::Request) -> Vec<String> {
+    let header = |name: &str| {
+        let value = request.headers().get(name)?;
+        Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+    };
+    let mut found = Vec::new();
+    if let Some(login) = header("authorization") {
+        let login = login.split_once(' ').map_or(&*login, |(_, login)| login);
+        found.extend(decode_basic_auth(login).map(|(_, password)| password));
+        found.push(login.trim_end_matches('=').to_string());
+    }
+    found.extend(
+        ["private-token", "job-token"]
+            .into_iter()
+            .filter_map(header),
+    );
+    if let Some(form) = request.body().and_then(reqwest::Body::as_bytes) {
+        let mut url = request.url().clone();
+        url.set_query(Some(&String::from_utf8_lossy(form)));
+        let tokens = url
+            .query_pairs()
+            .filter(|(name, _)| name == "refresh_token");
+        found.extend(tokens.map(|(_, token)| token.into_owned()));
+    }
+    found
+}
+
+/// `shown`, the debug-line form of the server's `text`; `REDACTED` when
+/// either repeats one of the credentials `sent` to it, `shown` also once
+/// decoded: [`redact_url`] undoes encodings and drops tabs. As a whole: a gap
+/// would show where a short password occurs.
+fn hide_echo(text: &str, shown: &str, sent: &[String]) -> String {
+    let decoded = form_decoded(shown);
+    let echoes = |secret: &String| {
+        !secret.is_empty()
+            && [text, shown, &decoded]
+                .iter()
+                .any(|t| t.contains(secret.as_str()))
+    };
+    match sent.iter().any(echoes) {
+        true => "REDACTED".to_string(),
+        false => shown.to_string(),
+    }
+}
+
+/// The names and values of `text` read as a query string, decoded.
+fn form_decoded(text: &str) -> String {
+    let mut url: reqwest::Url = "http://h/".parse().expect("a URL");
+    url.set_query(Some(text));
+    url.query_pairs()
+        .flat_map(|(name, value)| [name, value])
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The debug-line form of a request URL (design §5): no userinfo, no
@@ -626,6 +753,51 @@ mod tests {
         reqwest::Url::parse(s).unwrap()
     }
 
+    /// D752: what a server could send back.
+    #[test]
+    fn credentials_of_a_request() {
+        let client = reqwest::Client::new();
+        let get = || client.get("https://h.example/");
+        let form = "grant_type=refresh_token&service=s&refresh_token=r%2Bt";
+        for (request, want) in [
+            (get(), &[][..]),
+            (get().header("accept", "a/b"), &[]),
+            (get().basic_auth("me", Some("p:w")), &["p:w", "bWU6cDp3"]),
+            (get().basic_auth("me", Some("pw")), &["pw", "bWU6cHc"]),
+            (get().bearer_auth("tok.en"), &["tok.en"]),
+            (get().header("PRIVATE-TOKEN", "glpat-1"), &["glpat-1"]),
+            (get().header("JOB-TOKEN", "a b"), &["a b"]),
+            (client.post("https://h.example/").body(form), &["r+t"]),
+        ] {
+            assert_eq!(credentials(&request.build().unwrap()), want);
+        }
+    }
+
+    #[test]
+    fn echoed_credentials_are_hidden() {
+        let sent = ["pw".to_string(), String::new()];
+        assert_eq!(hide_echo("a pw b", "shown", &sent), "REDACTED");
+        assert_eq!(hide_echo("a p w b", "shown", &sent), "shown");
+        assert_eq!(hide_echo("a pw b", "shown", &[]), "shown");
+
+        // Our own printing undoes encodings, and drops a tab (D752).
+        let sent = ["s3cr3t-pa55", "p@ss w", "bWU6cHc"].map(String::from);
+        for realm in [
+            "https://h/t?service=%733cr3t-pa55",
+            "https://h/t?service=p%40ss%20%77",
+            "https://h/t?service=bWU6\tcHc",
+        ] {
+            let www = format!("Bearer realm=\"{realm}\"");
+            assert_eq!(
+                hide_echo(&www, &redact_www(&www), &sent),
+                "REDACTED",
+                "{www:?}"
+            );
+            let hop = redact_url(&u(realm));
+            assert_eq!(hide_echo(realm, &hop, &sent), "REDACTED", "{realm:?}");
+        }
+    }
+
     /// O5/D111: the request carries the configured timeout.
     #[test]
     fn send_applies_the_configured_timeout() {
@@ -712,11 +884,14 @@ mod tests {
             (Registry, a, b, 302, 10, true),
         ];
         for (kind, prev, next, status, hops, want) in rows {
+            let follows = |kind| follow(kind, &u(prev), &u(next), status, hops);
             assert_eq!(
-                follow(kind, &u(prev), &u(next), status, hops),
+                follows(kind),
                 want,
                 "{kind:?} {prev} -> {next} {status} hops {hops}"
             );
+            // D739: one rule for both.
+            assert_eq!(follows(Registry), follows(Redirects::HelmRepo));
         }
     }
 
@@ -919,6 +1094,7 @@ mod tests {
         assert!(client(Redirects::SameOrigin).is_ok());
         assert!(client(Redirects::Token).is_ok());
         assert!(client(Redirects::Never).is_ok());
+        assert!(client(Redirects::HelmRepo).is_ok());
     }
 
     /// VD76: a remote-read client follows nothing, not even a same-origin
