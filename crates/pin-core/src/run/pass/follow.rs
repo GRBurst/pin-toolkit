@@ -130,8 +130,14 @@ pub(super) async fn phase<'a, P: Plugin>(
                     // Only a read takes a slot (D504), one set for all routes
                     // (D478, D653).
                     Ok((a, v)) if keys.len() < MAX_REQUESTS || keys.contains(&file_key(&a)) => {
+                        let Some(read) = first_read(env, &a, v, r.local.take()) else {
+                            // Not reached: `route` gives a `Via::Local` read
+                            // its copy.
+                            let why = NotRead::Unreadable(NO_LOCAL_COPY.into());
+                            not_read(ctx, &mut f, &w, &w.alternatives[at.stage], why);
+                            continue;
+                        };
                         keys.insert(file_key(&a));
-                        let read = first_read(env, &a, r.local.take());
                         batch.push((w, at, a, v, r.used, read))
                     }
                     Ok(_) => {
@@ -299,25 +305,25 @@ enum Read {
     },
 }
 
-/// The read of the address `a` that the route decided on. `local`: its copy,
-/// for a [`Via::Local`] read, whose `a` passed no host test: it is sent only
-/// if [`upstream`] admits it.
-fn first_read(env: &ProjectEnv, a: &Admitted, local: Option<Found>) -> Read {
+/// The read of the address `a` that the route `via` decided on. `local`: its
+/// copy, for a [`Via::Local`] read, whose `a` passed no host test: it is sent
+/// only if [`upstream`] admits it, and `None`, no read, without its copy.
+fn first_read(env: &ProjectEnv, a: &Admitted, via: Via, local: Option<Found>) -> Option<Read> {
     let Some(copy) = local else {
-        return Read::Request {
+        return (via != Via::Local).then(|| Read::Request {
             a: a.clone(),
             copy: None,
-        };
+        });
     };
     let refused = match upstream(env, a, &copy.1) {
         Upstream::Local => None,
         Upstream::Ask(a) => {
             let copy = Some(copy);
-            return Read::Request { a, copy };
+            return Some(Read::Request { a, copy });
         }
         Upstream::Refused(why) => Some(why),
     };
-    Read::Copy { copy, refused }
+    Some(Read::Copy { copy, refused })
 }
 
 /// The text of the copy that has the file `a`, which GitLab did not give, and
@@ -2503,6 +2509,23 @@ mod tests {
             let f = run(&fake, &ctx, &env, &files).await;
             assert_eq!(rec(&f, &ext("x.yml")), Some(Ok("l: 1\n".into())));
             assert_eq!(bytes(lib.0.root()), before);
+        }
+
+        /// A [`Via::Local`] address passed no host test: without its copy
+        /// nothing is sent (D687).
+        #[test]
+        fn first_read_local_without_copy_sends_nothing() {
+            let env = ProjectEnv {
+                api_includes: true,
+                ..check_env()
+            };
+            let a = crate::follow::admit(&env, &ext("x.yml")).expect("admitted");
+            assert!(first_read(&env, &a, Via::Local, None).is_none());
+            // The routes that admit an address send it.
+            for via in [Via::Api, Via::Url] {
+                let read = first_read(&env, &a, via, None);
+                assert!(matches!(read, Some(Read::Request { .. })), "{via:?}");
+            }
         }
 
         // `check-upstream` (VD58, D670): `lib` is a stale copy of `a/b` or
