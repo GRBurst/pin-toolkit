@@ -19,10 +19,12 @@ run() { # run <report> <args...>: exit code must be 0; show the report either wa
 }
 
 run "$out/pin.txt"
-grep -qx 'pinned: 4, ok: 0, updated: 0, skipped: 0, unresolved: 0' "$out/pin.txt" \
-  || fail "first run: expected 4 pinned"
+grep -qx 'pinned: 5, ok: 0, updated: 0, skipped: 0, unresolved: 0' "$out/pin.txt" \
+  || fail "first run: expected 5 pinned"
 has 'image: public\.ecr\.aws/docker/library/alpine:3\.20@sha256:[0-9a-f]{64}'
 has 'component: gitlab\.com/components/secret-detection/secret-detection@[0-9a-f]{40}  # 2\.4\.0'
+has '  - component: gitlab\.com/components/secret-detection/secret-detection@[0-9a-f]{40}  # 2\.4\.0'
+has '      stage: test'
 has '    ref: [0-9a-f]{40}  # main'
 has '    ref: b63c04bea5c4376d34f9597cd357271bc654fb30  # v0\.1\.0'
 # main pipelines: `main` usually resolves to the commit this pipeline runs for.
@@ -34,6 +36,6 @@ if [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH:-main}" ] && [ -n "${CI_COMM
 fi
 
 run "$out/check.txt" --check
-grep -qx 'pinned: 0, ok: 4, updated: 0, skipped: 0, unresolved: 0' "$out/check.txt" \
-  || fail "second run: expected a clean --check with 4 ok"
+grep -qx 'pinned: 0, ok: 5, updated: 0, skipped: 0, unresolved: 0' "$out/check.txt" \
+  || fail "second run: expected a clean --check with 5 ok"
 echo "smoke: OK"

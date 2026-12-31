@@ -31,7 +31,7 @@ variables:
   GIT_DEPTH: "1"
 
 dogfood:
-  image: ghcr.io/grburst/pin-toolkit:0.1.1@sha256:10e561e75a7c2f3c5929cf5dc4a6d561fcb133bff285bf3bcf23bb40827a42a6
+  image: ghcr.io/grburst/pin-toolkit:0.2.1@sha256:ca8daa723ae394e369f7ecdc5dc1862f153c6083ff990886099b5801f081a5f4
   rules:
     - if: $CI_COMMIT_BRANCH
   script:
@@ -50,7 +50,7 @@ dogfood:
 # ci/smoke/{smoke.sh,pins.yml} at the new tag into ci/smoke/released/ and
 # update VERSION (checks.gitlab-ci compares it with the image tag).
 smoke:
-  image: ghcr.io/grburst/pin-toolkit:0.1.1@sha256:10e561e75a7c2f3c5929cf5dc4a6d561fcb133bff285bf3bcf23bb40827a42a6
+  image: ghcr.io/grburst/pin-toolkit:0.2.1@sha256:ca8daa723ae394e369f7ecdc5dc1862f153c6083ff990886099b5801f081a5f4
   rules:
     - if: $CI_COMMIT_BRANCH
   script:
