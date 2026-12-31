@@ -25,7 +25,7 @@ V1e-2a a default run reads local copies (siblings, run repositories, `sources` p
 | V1e-2a | `v1e2a` | `pin_core::git::read_at` with `gix` (VD40, VD50; R13): exact-dir isolated open, ref order, reftable/SHA-256/missing-object detection, tree entries regular blobs only, size caps; the dependency's acceptance (`deny.toml` `Zlib`, `cargo deny check`, `nix build .#pin-toolkit-static`); ownership (VD49 through the D182 seam); the three local sources in VD39's order: (1) `sources` paths from the global or a trusted group file (VD48; D480's note becomes a read), (2) run repositories, (3) direct children of `ProjectEnv.group_dirs` (D606, D609); `<local>` failure texts (V §6.1 L2; V1e-1c D500's rest); file host = the checkout's origin host (VD59 rev. 5, row 74); the verbose read note (VD40) | local sources work end to end, offline, guarded | D640–D659, overflow D660–D669 |
 | V1e-2b | `v1e2b` (from `v1e2a` after merge) | `check-upstream` (VD58, P §9.8): key in every file layer, `PIN_TOOLKIT_CHECK_UPSTREAM`, `--check-upstream`/`--no-check-upstream`, default `false` (no `ByCi`); `REMOTE_READ_SWITCHES`, `SWITCH_FIELDS`, `remoteReadSwitches` and a `hosts` function (M-R carry-over); branch-like detection in the local copy, the API first on the file host (the origin host), host test (VD71), redirects off (VD76), the local-copy fallback warning and the no-credential note (r4 L3); the CI-twin property's `check-upstream` exception (V §10); the V1e-1b N1 widening **if the owner approves it** (§7 Q2) | check-upstream opt-in, gated | D670–D684, overflow D685–D694 |
 
-**[x] V1e-2a built.** **[ ] V1e-2b built.**
+**[x] V1e-2a built.** **[x] V1e-2b built** (D670–D687; `docs/plans/v1e2b-check-upstream.md`).
 
 Why this order: `check-upstream` asks only for files that have a local copy (P §9.8), so it needs 2a's local reads and
 branch-like detection needs `locate`. The dependency's static/deny acceptance goes with the part that adds `gix` (2a,
@@ -93,7 +93,7 @@ resolvable (amends VD44/D40), with its planted violation (a repository-slot entr
 | S32, S41, S64 | V1e-2a T17, T18 | V1e-2a lane A2 |
 | S53 (default, `--api-includes`), row 74; guard through local reads | V1e-2a T20 | V1e-2a lane A3 |
 | S33, D606/D609, CI (`group_dirs` empty) | V1e-2a T13 | V1e-2a lane A4 |
-| S48, S49, S53 (`check-upstream` variant), S69 (d), PT-C22 (`check-upstream`), CI-twin exception | V1e-2b | V1e-2b |
+| S48, S49, S53 (`check-upstream` variant), S69 (d), PT-C22 (`check-upstream`), CI-twin property (no exception, D684) | V1e-2b | V1e-2b |
 | `cargo deny check`, `nix build .#pin-toolkit-static` | — | V1e-2a T3 (first), T37 (again) |
 
 ## 5. Carry-overs
@@ -108,7 +108,7 @@ resolvable (amends VD44/D40), with its planted violation (a repository-slot entr
 | M-G D593 / V1e-1b §J: a trusted group file's local `sources` path (accepted, noted) becomes a read | V1e-2a (T10, T14; lane A1 T26b reads a group-file entry; S31 itself is the sibling form) |
 | V1e-1b close-out N1 / M-G close-out 2: widen VD44 for trusted-slot URL hosts bound in the global `[hosts]` (owner decision; V1e-1c plan §L L4: "decided with V1e-2") | §7 Q2; built in V1e-2b only if approved |
 | M-R: each new switch adds `REMOTE_READ_SWITCHES`, `SWITCH_FIELDS`, `remoteReadSwitches` rows and a `hosts` function | V1e-2b (`check-upstream`) |
-| V §10: CI-twin property exception for the `check-upstream` default (fixtures set it) | V1e-2b |
+| V §10: CI-twin property: no exception for `check-upstream`, whose default is off in and outside CI (D684; V §10 rev. 6 removed rev. 4's exception) | V1e-2b (`ci_twin_check_upstream`) |
 | R13 / V §10 coverage gap: `nix build .#pin-toolkit-static` with `gix`; `cargo deny check` | V1e-2a |
 | V §10 coverage gap: real reftable and partial-clone repositories made by `git`, a real foreign-owned checkout | V1e-2a §J (human, once per `gix` upgrade) |
 | M-G close-out 3–7 (`primary_source`, `repo-file` under `--config`, M-H citation, HM store links, N2/N4) | not V1e-2 (unchanged) |
