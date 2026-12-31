@@ -143,3 +143,71 @@ async fn upstream_host_not_enabled_reads_copy() {
     let ran = run(&s, ON, Expect::None).await;
     not_asked(&ran, &commit, &format!("host not enabled: {other}"));
 }
+
+// ---------------------------------------------------------------------------
+// T24: PT-C34 (k), redirects (VD76, PD71); review 1 M1
+// ---------------------------------------------------------------------------
+
+/// The primary answers 301 to the project's new address, which would give
+/// GitLab's text.
+fn moved(name: &str) -> (Scene, String) {
+    let s = Scene::new(name);
+    let commit = stale(&s);
+    let to = "/api/v4/projects/123/repository/files/build.yml/raw?ref=HEAD";
+    s.redirect(PRIMARY, LIB, "build.yml", to);
+    s.serve(upstream::REDIRECTED, "123", "build.yml", 200, FRESH);
+    (s, commit)
+}
+
+/// VD76, PD71: a redirect is not followed: the copy is read, and only a `-v`
+/// note says why, also with a token and through a `sources` path, whose entry
+/// is not passed over.
+#[tokio::test]
+async fn ptc34k_moved_reads_copy() {
+    for way in ["run repository", "sources path"] {
+        let (s, commit) = moved("moved");
+        if way == "sources path" {
+            s.global(&source(&s.path("g/lib").display().to_string()));
+        }
+        for env in [&[][..], &[("GITLAB_TOKEN", "pt")]] {
+            let opts = |argv| Opts {
+                argv,
+                env,
+                expect: Expect::Upstream,
+                ..Opts::default()
+            };
+            let ran = s.run(opts(ON)).await;
+            let (stdout, stderr) = (&ran.out.stdout, &ran.out.stderr);
+            assert_eq!(ran.reads.len(), 1, "{way}: {stderr}");
+            let followed = ran.requests.iter().find(|r| r.contains("/projects/123/"));
+            assert_eq!(followed, None, "{way}");
+            assert!(stdout.contains(PINNED), "{way}: {stdout}\n{stderr}");
+            let line = copy_line(&commit, "could not be asked (project moved)");
+            let note = format!("pin-toolkit: note: {line}");
+            assert_eq!(ran.lines("project moved"), [note], "{way}: {stderr}");
+            assert_eq!(ran.lines("warning: "), [""; 0], "{way}: {stderr}");
+            assert_eq!(ran.lines("is not used"), [""; 0], "{way}: {stderr}");
+            let quiet = s.run(opts(&["--check", "--check-upstream"])).await;
+            assert_eq!(quiet.reads.len(), 1, "{way}");
+            assert_eq!(quiet.lines("local copy"), [""; 0], "{way}");
+        }
+    }
+}
+
+/// Review 1 M1 (b): `token-env` names a variable that is not set: there is no
+/// credential, so a 404 is a `-v` note with the hint to bind one.
+#[tokio::test]
+async fn upstream_unset_token_env_is_a_note() {
+    let s = Scene::new("unset-token");
+    let commit = stale(&s);
+    s.global(&host(PRIMARY, "token-env = \"UNSET_TOKEN\""));
+    s.serve(PRIMARY, LIB, "build.yml", 404, "");
+    let ran = run(&s, ON, Expect::Upstream).await;
+    let stderr = &ran.out.stderr;
+    assert_eq!(ran.reads, [build()], "{stderr}");
+    let line = copy_line(&commit, "could not be asked (HTTP 404; bind it in ");
+    let start = format!("pin-toolkit: note: {}", line);
+    let said = ran.lines("could not be asked");
+    assert!(said.len() == 1 && said[0].starts_with(&start), "{stderr}");
+    assert_eq!(ran.lines("warning: "), [""; 0], "{stderr}");
+}
