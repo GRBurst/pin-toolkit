@@ -1161,6 +1161,9 @@ What else a run prints changes:
   many slow-to-parse followed files ends sooner, with `could not be read (…)`
   rows.
 
+**New since 0.2.0:** the blocks V1e-1d, V1e-2a, M8b and V1e-2b below. "CI
+variables are resolved", which stands between them, came with 0.2.0.
+
 **Behaviour changes (V1e-1d).** The `# <tag>` comment of a pin is kept right,
 and one comment can list several tags.
 
@@ -1313,8 +1316,9 @@ texts and limits are in [CI variables](#ci-variables); the changes are:
   Unix the pass does not run and every file is pinned on its own; a note says
   so.
 
-The global file has a `[plugins]` table, which takes only
-`gitlab-ci.strict-resolution`; another key there is an error that names it.
+The global file has a `[plugins]` table, which takes only `gitlab-ci` with
+`strict-resolution`, `api-includes`, `api-sources`, `check-upstream` and
+`sources`; another key there is an error that names it.
 
 **Behaviour changes (V1e-2a).** Included files of other projects are now
 read from local checkouts (see [Project sources](#project-sources)).
@@ -1372,6 +1376,13 @@ read from local checkouts (see [Project sources](#project-sources)).
   without `--check` rewrites it. Opt-outs: `--pin helm:chart-dependency=off`, a
   `[[pin.rules]]` entry with `what = "helm:chart-dependency"` and
   `style = "off"`, or `files` of `[plugins.helm]`.
+- **New requests and a new exit `1`.** A default run now asks the chart
+  repository (`index.yaml` over `http` or `https`, or the OCI tag list) that a
+  read `Chart.yaml` or `requirements.yaml` names for a range, vendored copies
+  included. When the repository cannot be reached or needs a login you have not
+  set up, the row is `unresolved` (for example `index.yaml: error sending
+  request`) and the run exits `1`, also without `--check`. Without `--update`,
+  exact versions ask nothing.
 - **`--update` changes exact chart versions.** With `--update` (or
   `pin.update = true`), every exactly pinned dependency, vendored charts
   included, now moves to the newest version of its major, which can collide
@@ -1401,7 +1412,7 @@ checkout is read, and a `sources` URL of your own config works on more hosts
 
 - **New switch `check-upstream`, off by default:** `[plugins.gitlab-ci]
   check-upstream`, `PIN_TOOLKIT_CHECK_UPSTREAM`, `--check-upstream` /
-  `--no-check-upstream`. Without it no run makes a new request.
+  `--no-check-upstream`. Without it, this switch adds no request.
 - **Branches are asked first.** With it, a file that a local checkout has at a
   branch (or at the default branch) is asked of the checkout's GitLab host
   first, and GitLab's text is used. Tags and commit ids are still read from the
@@ -1433,8 +1444,10 @@ checkout is read, and a `sources` URL of your own config works on more hosts
 - **Limits.** A file over 1 MiB in your checkout is not asked. Of a
   component's two possible files only the one your checkout has is asked.
 - **When GitLab does not answer** (VPN off), 10 asked files take about 90
-  seconds and the 150 that one project can have about 19 minutes;
-  `--no-check-upstream` skips them (see [Remote reads](#remote-reads)).
+  seconds and the 150 that one project can have about 19 minutes. These are
+  the least: a nested include is asked only after its parent was read, so each
+  level of nesting waits again. `--no-check-upstream` skips the requests (see
+  [Remote reads](#remote-reads)).
 
 ## Configuration
 
@@ -1549,7 +1562,18 @@ layer. A missing file is simply no
 layer; an unreadable or invalid one exits `2` naming the path (shown
 relative to the current directory, like the repo file).
 
-The file may set only `version`, `json`, `concurrency`, `gitlab-host`, `trusted-registries`, `trust-gitlab-registry` and `own-path-api`, `trusted-groups` and `group-config-in-ci`, and the `[walk]`, `[limits]` and `[hosts]` tables — not `[pin]`, `[moved-tags]` or `[plugins]` (those are repository-level; an unknown key exits `2`):
+The file may set only these keys:
+
+- `version`, `json`, `verbosity`, `summary`, `concurrency`, `gitlab-host`,
+  `strict-resolution`, `trusted-registries`, `trust-gitlab-registry`,
+  `own-path-api`, `send-followed-text`, `trusted-groups` and
+  `group-config-in-ci`;
+- the tables `[walk]`, `[limits]`, `[hosts]` and `[repo-remote-reads]`;
+- in `[plugins.gitlab-ci]` only `strict-resolution`, `api-includes`,
+  `api-sources`, `check-upstream` and `sources`.
+
+It may not set `[pin]` or `[moved-tags]`, which are repository-level. An
+unknown key exits `2`. For example:
 
 ```toml
 version = 1              # required, must be 1
@@ -1611,8 +1635,8 @@ at all. Environment tokens win over bindings — `GITLAB_TOKEN` still goes
 to the primary host, `CI_JOB_TOKEN` still to `CI_SERVER_HOST` only.
 
 Exit `2` (the message names the file) for: a missing `version` or one
-other than `1`; an unknown key (including `pin`, `moved-tags` and `plugins`)
-or host kind; a key that does not belong to the table's kind;
+other than `1`; an unknown key (including `pin`, `moved-tags` and any other
+`[plugins]` key) or host kind; a key that does not belong to the table's kind;
 a `*-env` value that is not a variable name of at most 64 characters,
 looks like a token, or names a job-scoped CI secret (`CI_JOB_TOKEN`,
 `CI_REGISTRY_PASSWORD`, `CI_DEPENDENCY_PROXY_PASSWORD`,
@@ -2362,7 +2386,7 @@ with a short version of this section.
 | `hosts.<host>.password-env` | the value of the named variable, as the password of the login for the Helm repositories on that host | as for `username-env` | as for `username-env`; no credential helper sees the value | G |
 | `hosts.<host>.ca-file` | nothing secret; the certificates in the file are trusted for that host | that host only | an absolute path; a relative path exits `2`; see [TLS trust](#tls-trust) | G |
 | `hosts.<host>.registry` | registry lookups whose text comes from followed files may go to `{registry}/{project path}` of a project on that GitLab host (its own registry path in a local run) | that registry path | `kind = "gitlab"` only; `host[:port]`; a public registry, a secret-looking value or a binding of gitlab.com exits `2`; errors name the key, never the value | G |
-| `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, `own-path-api`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
+| `hosts.<host>.remote-reads` | remote reads (requests a repository's files turn on, such as `own-path-api` or `plugins.gitlab-ci.api-includes`) with the token bound to that host, if any | that GitLab host | `kind = "gitlab"` only; without it only the primary GitLab host is allowed, and not gitlab.com (a shared SaaS host); `false` refuses the primary; `config show` prints the allowed hosts as `# remote-read-hosts` | G |
 | `hosts.<host>.remote-read-paths` | remote reads to that host, only for projects below one of the prefixes | that GitLab host | `kind = "gitlab"` only; whole path segments, no globs or percent-decoding; an invalid entry, `[]` or `remote-reads = false` exits `2` without printing the entry; set, it implies `remote-reads = true` (shown as `# global (remote-read-paths)`); recommended on gitlab.com | G |
 | `trusted-groups` | nothing by itself: it names the folders whose group `.pin-toolkit.toml` files (outside a repository) configure the repositories below them, their `trusted-registries` and `trust-gitlab-registry` included, and whose direct child checkouts serve includes locally, whoever owns them | — | global file only (a repository file that sets it exits `2`); entries are folders below `$HOME`; group files are ignored in CI unless `group-config-in-ci` is on | G |
 | `group-config-in-ci` | nothing by itself: in CI it lets the group files of trusted folders above the checkout configure the run | — | off by default; needs a global config named with `--global-config` or `PIN_TOOLKIT_GLOBAL_CONFIG`; anyone who can write a `.pin-toolkit.toml` there configures your CI runs | G E C |
@@ -2375,8 +2399,8 @@ with a short version of this section.
 | `plugins.gitlab-ci.check-upstream` | GitLab Files API requests for included files at a branch that a local copy has, with that host's credential | the GitLab host of the copy's `origin`, only if it is allowed for remote reads | off by default; a repository file's `true` applies only as `repo-remote-reads` decides; a redirect is not followed; when GitLab cannot be asked, the copy is read | G F R E C |
 | `plugins.gitlab-ci.sources.<project>` | nothing by itself: with `api-sources`, included files of that project are read from the URL's GitLab host, with that host's credential | the URL's GitLab host, only if it is allowed for remote reads | `https` only; no credentials, query, fragment or `.git` suffix; a repository file names URLs only (a local path exits `2`); merged per project key; errors and notes name the key, never the value; `config show` prints the value | G F R |
 | `send-followed-text` | registry lookups whose text comes from followed files may go to registries that are not trusted | those registries | off by default; global file only; a `trust` warning names the hosts it was sent to | G E C |
-| `repo-remote-reads.mode` | nothing by itself: it decides whether a repository's own remote-read switch (`own-path-api`) may send a request | — | a repository file that sets it exits `2`; `allow` is the default; see [Remote reads](#remote-reads) | G E C |
-| `repo-remote-reads.allow` | nothing by itself: the repositories it names may have their remote-read switches (`own-path-api`) turned on without a prompt | — | global file only (a repository file that sets it exits `2`); an entry is checked when the file is read; see [Remote reads](#remote-reads) | G |
+| `repo-remote-reads.mode` | nothing by itself: it decides whether a repository's own remote-read switch (`own-path-api`, `plugins.gitlab-ci.api-includes`, `api-sources`, `check-upstream`) may send a request | — | a repository file that sets it exits `2`; `allow` is the default; see [Remote reads](#remote-reads) | G E C |
+| `repo-remote-reads.allow` | nothing by itself: the repositories it names may have their remote-read switches (those four) turned on without a prompt | — | global file only (a repository file that sets it exits `2`); an entry is checked when the file is read; see [Remote reads](#remote-reads) | G |
 | `repo-remote-reads.deny` | nothing by itself: the repositories it names have their remote-read switches refused | — | global file only (a repository file that sets it exits `2`); a deny entry wins over an allow entry; see [Remote reads](#remote-reads) | G |
 | `pin.release-age-releases` | a request to the GitLab Releases API for each project, with that host's token | the host of the tag list (same token) | `false` turns it off; only requested with `--update`, `--min-age-days` > 0 and a candidate tag | F R E |
 | `pin.own` | nothing: it marks references on these registry prefixes as own for `whose` rules | — | own, not trusted: it never makes a registry a trusted destination; an entry naming a whole public registry (`docker.io`, `*.gcr.io`, …) without a path exits `2`; errors name the entry index, never its value | F R |
@@ -2649,8 +2673,10 @@ by default and a host list limits where they may go.
   - **When GitLab does not answer** (VPN off), each asked file waits for
     `limits.http-timeout-secs` (30 s), `concurrency` (4) at a time: 10 files
     take about 90 seconds, the 150 that one project can have about 19 minutes,
-    and each further project adds its own files. `--no-check-upstream` skips
-    that.
+    and each further project adds its own files. These times are for files
+    asked together and are the least: a nested include is asked only after its
+    parent was read, so each level of nesting waits again.
+    `--no-check-upstream` skips that.
   - A repository's `true` applies only as `repo-remote-reads` decides. A
     checkout in a run folder is trusted as the run is: with the switch on it
     can cause a request for the project its `origin` names, at an allowed host,
