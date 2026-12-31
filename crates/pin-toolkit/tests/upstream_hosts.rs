@@ -343,3 +343,74 @@ async fn upstream_sources_dir_never_printed() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// T26: the gate end to end (P §9.10, PT-C22)
+// ---------------------------------------------------------------------------
+
+const REPO_ON: &str = "[plugins.gitlab-ci]\ncheck-upstream = true\n";
+
+/// The global config that sets the gate's mode.
+fn mode(s: &Scene, m: &str) {
+    s.global(&format!("[repo-remote-reads]\nmode = \"{m}\"\n"));
+}
+
+/// The switch only in the repository's file: the gate decides, and names
+/// `check-upstream` and the host it would ask.
+#[tokio::test]
+async fn gate_check_upstream_modes() {
+    let s = Scene::new("gate");
+    let argv = &["-v", "--check"][..];
+    let default = run(&s, argv, Expect::None).await.out.stdout;
+    let flag = run(&s, ON, Expect::Upstream).await.out.stdout;
+    assert_ne!(default, flag);
+    s.repo_config(REPO_ON);
+    for (m, expect, want) in [
+        ("deny", Expect::None, &default),
+        ("ask", Expect::None, &default),
+        ("allow", Expect::Upstream, &flag),
+    ] {
+        mode(&s, m);
+        let ran = run(&s, argv, expect).await;
+        let stderr = &ran.out.stderr;
+        let reads = if expect == Expect::None {
+            vec![]
+        } else {
+            vec![build()]
+        };
+        assert_eq!(ran.reads, reads, "{m}: {stderr}");
+        assert_eq!(&ran.out.stdout, want, "{m}: {stderr}");
+        let gate = ran.lines("check-upstream");
+        assert_eq!(gate.len(), 1, "{m}: {stderr}");
+        assert!(gate[0].contains(PRIMARY), "{m}: {}", gate[0]);
+    }
+}
+
+/// `ask` on a terminal: the prompt names the read and its host (P l.1731);
+/// `y` allows it.
+#[tokio::test]
+async fn gate_prompt_names_check_upstream() {
+    let s = Scene::new("gate-prompt");
+    s.repo_config(REPO_ON);
+    mode(&s, "ask");
+    let term = support::ScriptedTerminal::tty(&["y"]);
+    let ran = s
+        .run(Opts {
+            argv: &["-v", "--check"],
+            term: Some(term),
+            expect: Expect::Upstream,
+            ..Opts::default()
+        })
+        .await;
+    let asked = &ran.transcript;
+    let row = "pin-toolkit:   check-upstream ";
+    let line = asked.lines().find(|l| l.starts_with(row));
+    let line = line.unwrap_or_default();
+    let what = "ask GitLab first for branch includes that have a local copy";
+    assert!(line.ends_with(what), "{asked}");
+    assert!(
+        asked.contains("they may contact: gitlab.example.com ("),
+        "{asked}"
+    );
+    assert_eq!(ran.reads, [build()], "{}", ran.out.stderr);
+}
