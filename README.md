@@ -2637,9 +2637,9 @@ by default and a host list limits where they may go.
     GitLab was not asked (<why>)` for an include written in a run file. For a
     nested include nothing is printed, also with `-v`, so a run can check only
     part of a pipeline without saying so.
-  - **Lines.** With `-v` such a run-file include gets two notes: one names the
-    file, the checkout and the ref, the other why the text is not GitLab's.
-    When the limit of 50 `follow` warnings hides one of the warnings above, the
+  - **Lines.** With `-v`, a run-file include whose copy is read this way has
+    two lines: the note that names the file, the checkout and the ref, and the
+    line that says why the text is not GitLab's. When the limit of 50 `follow` warnings hides one of the warnings above, the
     summary says `<n> more follow warning(s) not shown; some say that a file
     was read from the local copy, as GitLab could not be asked`.
   - **Limits.** A file over 1 MiB in the checkout is not asked (`could not be

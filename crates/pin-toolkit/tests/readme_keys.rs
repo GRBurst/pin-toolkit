@@ -870,7 +870,7 @@ fn readme_behaviour_changes_v1e2b() {
         "not followed",
         "`token-env`",
         "nested include",
-        "two notes",
+        "two lines",
         "some say that a file was read from the local copy",
         "19 minutes",
     ] {
