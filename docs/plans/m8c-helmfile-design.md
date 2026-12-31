@@ -1,6 +1,6 @@
 # M8c design: helmfile releases
 
-Status: draft, waiting for the owner's approval. This is a design, not a plan: no tasks, no tests yet.
+Status: approved by the owner (2026-12-25; direct `oci://` charts get a digest by default). This is a design, not a plan: no tasks, no tests yet.
 Date: 2026-12-25. Decisions: D770–D789. Builds on M8b (`docs/plans/m8b-helm-deps.md` on branch `m8b-plan`, approved, not
 built yet); M8c starts after M8b is merged.
 Spec: `docs/superpowers/specs/2026-11-09-pin-toolkit-design.md` §4 H3/H4, §6.9 (masking), §10 row M8c, D21–D23, D30, D120, D141.
